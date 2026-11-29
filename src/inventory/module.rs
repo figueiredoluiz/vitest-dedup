@@ -3,7 +3,8 @@
 use super::reach::ReachIndex;
 use super::{
     ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, ModuleExports, Modules,
-    ProjectImports, Provenance, Reach, Setting, Site, SiteKind, ON_LOAD, UNREADABLE_FIXTURE,
+    ProjectImports, Provenance, Reach, Setting, Site, SiteKind, ON_LOAD, RECEIVER_TRACKED,
+    UNREADABLE_FIXTURE,
 };
 use crate::framework::{Chain, Formatting, Mocking, Registers};
 use crate::lang::{
@@ -13,17 +14,28 @@ use crate::lang::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
+
+/// The global bindings that hold the global object.
+const GLOBAL_OBJECTS: [&str; 4] = ["globalThis", "global", "window", "self"];
 
 #[cfg(test)]
 thread_local! {
     static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MOCK_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LINKED_SUMMARIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Return and clear the number of mock receiver bindings classified on this thread.
 #[cfg(test)]
 pub(crate) fn take_mock_bindings() -> usize {
     MOCK_BINDINGS.with(|bindings| bindings.replace(0))
+}
+
+/// Reset and return the export summaries this thread's modules have retained for their links.
+#[cfg(test)]
+pub(super) fn take_linked_summaries() -> usize {
+    LINKED_SUMMARIES.with(|summaries| summaries.replace(0))
 }
 
 /// Reset and return this thread's resolver entries for deterministic work regressions.
@@ -63,6 +75,25 @@ enum RegistrationBinding {
     FrameworkImport,
     /// A value with registration provenance, and its declarator when it holds the callable.
     Alias(Option<NodeId>),
+}
+
+/// A followed static link's export summary and what its resolution proved about the edge.
+#[derive(Clone)]
+struct Linked {
+    /// Shared by repeated links to one specifier.
+    names: Rc<HashMap<String, Export>>,
+    conditional: ConditionalLoad,
+    /// A unique relative import of a safe dependency whose transform config is known.
+    admitted: bool,
+}
+
+/// Whether a module this module loads may hold the framework receiver out of this module's sight.
+#[derive(Clone, Copy)]
+enum Link {
+    /// A builtin, the framework, or a followed module whose own receivers are all tracked.
+    Trusted,
+    /// Anything this analysis cannot vouch for.
+    Untracked,
 }
 
 /// Which registration results may participate while alias origins settle.
@@ -183,6 +214,17 @@ struct Module<'s> {
     root_conditional: ConditionalLoad,
     /// The single root import that evaluates the proved conditional namespace helper.
     selected_namespace_import: Option<NodeId>,
+    /// The export summary of each followed static module link, read once and shared by repeated
+    /// links to one specifier.
+    linked: HashMap<NodeId, Option<Linked>>,
+    /// What each runtime module link proves about the framework receiver.
+    links: HashMap<NodeId, Link>,
+    /// Static links the TypeScript transform removes: they neither load nor expose anything.
+    erased_links: HashSet<NodeId>,
+    /// Whether every holder of the framework receiver is tracked, once computed.
+    receivers: Option<bool>,
+    /// Stored fixture builders turned into opaque wrappers because a receiver is untracked.
+    demoted: HashSet<SymbolId>,
 }
 
 /// The inventory of a module, and the export names whose value registers when called with what
@@ -223,20 +265,39 @@ pub(super) fn analyse(
         conditional_dependency: ConditionalLoad::None,
         root_conditional: ConditionalLoad::None,
         selected_namespace_import: None,
+        linked: HashMap::new(),
+        links: HashMap::new(),
+        erased_links: HashSet::new(),
+        receivers: None,
+        demoted: HashSet::new(),
     };
     module.redeclared = module.redeclarations();
     module.evaluates = super::direct_eval(parsed);
     module.rewritten_globals = module.global_writes();
-    let (mut stored_builders, imported_eager_load) =
-        module.collect_origins(modules, depth, imports);
+    module.collect_links(modules, depth, imports);
+    let (mut stored_builders, imported_eager_load) = module.collect_origins(depth);
     module.alias_phase = AliasPhase::Settled;
-    let inline_builder_load = module.collect_stored_sequence_task_calls(&mut stored_builders);
+    let inline_builder_load =
+        module.collect_stored_sequence_task_calls(&mut stored_builders, depth);
+    module.demote_untracked_builders(depth);
     let found = module.registrations();
     let ModuleExports {
         names: mut exports,
         mut conditional,
         ..
     } = module.exports(modules, depth, &found, imports, &stored_builders);
+    // String-literal export names may spell a marker; only this module's own proof sets it. A
+    // spelled `\0` name would also hide a value from the importer's namespace check.
+    exports.remove(RECEIVER_TRACKED);
+    if depth > 0
+        && module.receivers_tracked()
+        && !module
+            .spelled_exports()
+            .iter()
+            .any(|name| name.starts_with('\0'))
+    {
+        exports.insert(RECEIVER_TRACKED.to_owned(), Export::Wrapper(Reach::Hooks));
+    }
     if imported_eager_load
         || inline_builder_load
         || found.iter().any(|(call, _, kind, ..)| {
@@ -1568,12 +1629,7 @@ impl<'s> Module<'s> {
     /// Records which imported bindings are the API, its namespace, or a wrapper another module
     /// exports, then the aliases derived from them. Returns proved stored imports and the eager
     /// task effect of loading a dependency or calling an imported builder during evaluation.
-    fn collect_origins(
-        &mut self,
-        modules: &mut Modules,
-        depth: usize,
-        imports: &mut ProjectImports,
-    ) -> (HashSet<SymbolId>, bool) {
+    fn collect_origins(&mut self, depth: usize) -> (HashSet<SymbolId>, bool) {
         let tree = self.tree;
         let mut stored_imports = Vec::new();
         let mut eager_dependency = false;
@@ -1592,27 +1648,20 @@ impl<'s> Module<'s> {
             let api = self.setting.dialect.is_api_module(source);
             let specifiers = tree.list(statement, "specifiers");
             let offset = tree.span(statement).start;
-            if !api && !self.import_retained(&specifiers, modules) {
+            if self.erased_links.contains(&statement) {
                 self.safe_links.insert(statement);
                 continue;
             }
             let proof = if api {
                 None
             } else {
-                modules.project_exports(self.path, source, self.setting, depth + 1, imports)
+                self.linked.get(&statement).cloned().flatten()
             };
             let (wrapper_exports, conditional) = if let Some(proof) = proof {
                 let empty_named = specifiers.is_empty() && !self.parsed.is_bare_import(offset);
-                // A cached summary computed before this module was a candidate re-checks its
-                // transform config here, where the link finally depends on it. Only a fully
-                // admitted edge may carry the dependency's conditional into this module's own.
-                let admitted = imports.last_unique_relative
-                    && proof.safe_dependency
-                    && imports.last_resolved.as_deref().is_some_and(|dependency| {
-                        modules.sources.transform_config_known(dependency)
-                    })
-                    && !empty_named;
-                if admitted {
+                // Only a fully admitted edge may carry the dependency's conditional into this
+                // module's own.
+                if proof.admitted && !empty_named {
                     self.safe_links.insert(statement);
                 }
                 (Some(proof.names), proof.conditional)
@@ -1640,7 +1689,11 @@ impl<'s> Module<'s> {
             } else {
                 self.conditional_dependency.absorb(&conditional);
             }
-            if !api && wrapper_exports.as_ref().is_none_or(HashMap::is_empty) {
+            if !api
+                && wrapper_exports
+                    .as_ref()
+                    .is_none_or(|exports| exports.is_empty())
+            {
                 continue;
             }
             if let Some(load) = load {
@@ -1787,19 +1840,27 @@ impl<'s> Module<'s> {
     }
 
     /// Record initialized local calls and report whether an inline export registers on load.
-    fn collect_stored_sequence_task_calls(&mut self, builders: &mut HashSet<SymbolId>) -> bool {
+    fn collect_stored_sequence_task_calls(
+        &mut self,
+        builders: &mut HashSet<SymbolId>,
+        depth: usize,
+    ) -> bool {
         let tree = self.tree;
-        let scopes = &self.parsed.scopes;
-        let mut checked_uses = false;
         let mut registers_on_load = false;
         for declarator in tree.nodes() {
             let Some(symbol) = self.stored_sequence_builder_binding(declarator) else {
                 continue;
             };
-            if !checked_uses && !self.registration_receivers_have_tracked_uses(None) {
-                break;
+            if !self.receivers_tracked() {
+                if depth == 0 {
+                    break;
+                }
+                // A loaded module's builder whose receiver may be replaced is opaque: each call,
+                // on load or by an importer, may register tests.
+                self.wrappers.insert(symbol, Reach::Tasks);
+                continue;
             }
-            checked_uses = true;
+            let scopes = &self.parsed.scopes;
             let binding = scopes.symbol(symbol);
             if binding.top_level {
                 builders.insert(symbol);
@@ -1825,13 +1886,280 @@ impl<'s> Module<'s> {
         registers_on_load
     }
 
+    /// Read every module link once: the export summaries the import and export passes reuse, and
+    /// what each runtime link proves about the framework receiver.
+    fn collect_links(&mut self, modules: &mut Modules, depth: usize, imports: &mut ProjectImports) {
+        let tree = self.tree;
+        let dialect = self.setting.dialect;
+        let mut shared: HashMap<&str, Rc<HashMap<String, Export>>> = HashMap::new();
+        for statement in tree.list(tree.root(), "body").into_iter().flatten() {
+            let Some(source) = tree
+                .child(statement, "source")
+                .and_then(|source| tree.text(source, "value"))
+            else {
+                continue;
+            };
+            // The same links the import and export passes have always followed.
+            let erased = match tree.kind(statement) {
+                "ImportDeclaration" => {
+                    !dialect.is_api_module(source)
+                        && !self.import_retained(&tree.list(statement, "specifiers"), modules)
+                }
+                // Inline types are erased by the transform. An explicit empty list
+                // retains the dependency load.
+                "ExportNamedDeclaration" => {
+                    specifiers(tree, statement).is_empty()
+                        && !tree.list(statement, "specifiers").is_empty()
+                }
+                _ => false,
+            };
+            if erased {
+                self.erased_links.insert(statement);
+                continue;
+            }
+            let followed = match tree.kind(statement) {
+                "ImportDeclaration" => {
+                    tree.text(statement, "importKind") != Some("type")
+                        && !dialect.is_api_module(source)
+                }
+                "ExportNamedDeclaration" => {
+                    !type_only(tree, statement) && !dialect.api_modules.contains(&source)
+                }
+                "ExportAllDeclaration" => {
+                    !type_only(tree, statement)
+                        && tree.child(statement, "exported").is_none()
+                        && !dialect.api_modules.contains(&source)
+                }
+                _ => false,
+            };
+            if followed {
+                let exports = modules
+                    .project_exports(self.path, source, self.setting, depth + 1, imports)
+                    .map(|proof| {
+                        // Read the resolution this call recorded before the next link replaces it.
+                        let admitted = imports.last_unique_relative
+                            && proof.safe_dependency
+                            && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                                modules.sources.transform_config_known(dependency)
+                            });
+                        let names = match shared.get(source) {
+                            Some(held) if **held == proof.names => Rc::clone(held),
+                            _ => {
+                                #[cfg(test)]
+                                LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
+                                let names = Rc::new(proof.names);
+                                shared.insert(source, Rc::clone(&names));
+                                names
+                            }
+                        };
+                        Linked {
+                            names,
+                            conditional: proof.conditional,
+                            admitted,
+                        }
+                    });
+                self.linked.insert(statement, exports);
+            }
+        }
+        for node in tree.nodes() {
+            let link = match tree.kind(node) {
+                "ImportDeclaration" | "ExportNamedDeclaration" | "ExportAllDeclaration" => {
+                    let Some(source) = tree.child(node, "source") else {
+                        continue;
+                    };
+                    if tree.erased_declaration(node) || self.erased_links.contains(&node) {
+                        continue;
+                    }
+                    self.static_link(node, source)
+                }
+                "ImportExpression" => self.dynamic_link(node),
+                _ => continue,
+            };
+            self.links.insert(node, link);
+        }
+    }
+
+    /// A static link is trusted when its target cannot reach the framework, or was followed and
+    /// proved its receivers tracked without exposing a framework value to a namespace read here.
+    /// A framework re-export of the mocking namespace, or of everything, hands the importer a
+    /// receiver its own mocking checks cannot see.
+    fn static_link(&self, statement: NodeId, source: NodeId) -> Link {
+        let tree = self.tree;
+        if self.literal_framework_module(source) {
+            let forwards_untracked = match tree.kind(statement) {
+                "ExportAllDeclaration" => true,
+                "ExportNamedDeclaration" => {
+                    let dialect = self.setting.dialect;
+                    specifiers(tree, statement).into_iter().any(|(local, _)| {
+                        dialect.mocking_namespace.is_some()
+                            && dialect.namespace(&export_name(tree, local))
+                                == dialect.mocking_namespace
+                    })
+                }
+                _ => false,
+            };
+            return if forwards_untracked {
+                Link::Untracked
+            } else {
+                Link::Trusted
+            };
+        }
+        let Some(spelling) = tree.text(source, "value") else {
+            return Link::Untracked;
+        };
+        let namespace = tree
+            .list(statement, "specifiers")
+            .into_iter()
+            .flatten()
+            .any(|specifier| {
+                tree.kind(specifier) == "ImportNamespaceSpecifier"
+                    && tree.text(specifier, "importKind") != Some("type")
+            });
+        match self.linked.get(&statement) {
+            Some(Some(linked)) => linked_link(&linked.names, namespace),
+            _ if crate::lang::packages::cannot_reach_framework(spelling) => Link::Trusted,
+            _ => Link::Untracked,
+        }
+    }
+
+    /// A dynamic import is trusted when it cannot hand back the framework's namespace. A project
+    /// module is not followed: following it would spend the importer's analysis budget.
+    fn dynamic_link(&self, node: NodeId) -> Link {
+        let tree = self.tree;
+        let retained = !self.result_is_discarded(node);
+        let Some(source) = tree.child(node, "source").map(|source| tree.inner(source)) else {
+            return Link::Untracked;
+        };
+        if self.literal_framework_module(source) {
+            return if retained {
+                Link::Untracked
+            } else {
+                Link::Trusted
+            };
+        }
+        match (tree.kind(source), tree.text(source, "value")) {
+            ("Literal", Some(spelling))
+                if crate::lang::packages::cannot_reach_framework(spelling) =>
+            {
+                Link::Trusted
+            }
+            _ => Link::Untracked,
+        }
+    }
+
+    /// Whether a runtime module link may hold the framework receiver out of sight.
+    fn untracked_link(&self, node: NodeId) -> bool {
+        match self.tree.kind(node) {
+            "ImportDeclaration"
+            | "ExportNamedDeclaration"
+            | "ExportAllDeclaration"
+            | "ImportExpression" => self
+                .links
+                .get(&node)
+                .is_some_and(|link| matches!(link, Link::Untracked)),
+            _ => false,
+        }
+    }
+
+    /// Every runtime holder of the framework receiver this module can run is tracked: its own
+    /// uses, and every module it loads. Computed once, after origins settle.
+    fn receivers_tracked(&mut self) -> bool {
+        if let Some(known) = self.receivers {
+            return known;
+        }
+        let tracked = !self.evaluates
+            && self.registration_receivers_have_tracked_uses(|node| self.untracked_link(node));
+        self.receivers = Some(tracked);
+        tracked
+    }
+
+    /// Stored fixture builders, and every alias derived from one, stop being registration values
+    /// when a framework receiver may have been replaced out of sight: each read of one is an
+    /// escape that may register tests this file does not spell. Only a root module demotes, so its
+    /// exports, which importers never read, need no demoted form.
+    fn demote_untracked_builders(&mut self, depth: usize) {
+        let builders = self.stored_fixture_builders();
+        // An imported module keeps its registrations: they are what it registers on load.
+        if depth > 0 || builders.is_empty() || self.receivers_tracked() {
+            return;
+        }
+        for symbol in builders {
+            self.origins.remove(&symbol);
+            self.registration_bindings.remove(&symbol);
+            self.demoted.insert(symbol);
+        }
+    }
+
+    /// Bindings initialized with a fixture extension of the API (`test.extend({})`), and the
+    /// API aliases initialized from one of them. Sequence-selected builders have their own
+    /// admission.
+    fn stored_fixture_builders(&self) -> HashSet<SymbolId> {
+        let tree = self.tree;
+        let dialect = self.setting.dialect;
+        let mut builders = HashSet::new();
+        loop {
+            let before = builders.len();
+            for (_, id, init) in self.initialized_declarators() {
+                let Some(symbol) = (tree.kind(id) == "Identifier")
+                    .then(|| self.declares(id))
+                    .flatten()
+                    .filter(|symbol| matches!(self.origins.get(symbol), Some(Origin::Api(_))))
+                else {
+                    continue;
+                };
+                // Either arm of a conditional may be the one bound. A logical value is never an API
+                // origin, so it never reaches here.
+                let mut pending = vec![tree.inner(init)];
+                let mut derived = false;
+                while let Some(mut value) = pending.pop() {
+                    let mut extends = false;
+                    let root = loop {
+                        match tree.kind(value) {
+                            "CallExpression" => value = tree.inner(self.callee(value)),
+                            "MemberExpression" => {
+                                extends |= member_name(tree, value).is_some_and(|member| {
+                                    dialect.chain_member(member) == Some(Chain::FixtureExtension)
+                                });
+                                let Some(object) = tree.child(value, "object") else {
+                                    break None;
+                                };
+                                value = tree.inner(object);
+                            }
+                            "ConditionalExpression" => {
+                                pending.extend(
+                                    ["consequent", "alternate"]
+                                        .into_iter()
+                                        .filter_map(|arm| tree.child(value, arm))
+                                        .map(|arm| tree.inner(arm)),
+                                );
+                                break None;
+                            }
+                            "Identifier" => break self.read(value),
+                            _ => break None,
+                        }
+                    };
+                    derived |= extends || root.is_some_and(|root| builders.contains(&root));
+                }
+                if derived {
+                    builders.insert(symbol);
+                }
+            }
+            if builders.len() == before {
+                return builders;
+            }
+        }
+    }
+
     /// A registration receiver may be changed when it is written or passed to untracked code.
-    fn registration_receivers_have_tracked_uses(&self, builder_provider: Option<&str>) -> bool {
+    fn registration_receivers_have_tracked_uses(
+        &self,
+        untracked_link: impl Fn(NodeId) -> bool,
+    ) -> bool {
         let tree = self.tree;
         if !self.mocking_receivers_have_tracked_uses()
             || tree
                 .nodes()
-                .any(|node| self.untracked_framework_access(node, builder_provider))
+                .any(|node| self.untracked_local_access(node) || untracked_link(node))
         {
             return false;
         }
@@ -1998,6 +2326,7 @@ impl<'s> Module<'s> {
                         .is_some_and(|enclosing| tree.kind(enclosing) == "ExportNamedDeclaration")
             })
         {
+            // An exported alias hands the receiver to importers, whose reads this module cannot see.
             let Some(symbol) = tree
                 .child(parent, "id")
                 .filter(|&id| tree.kind(id) == "Identifier")
@@ -2013,22 +2342,28 @@ impl<'s> Module<'s> {
             && matches!(tree.text(parent, "operator"), Some("typeof" | "void" | "!"))
     }
 
-    /// Accept only tracked loader and global stub calls with discarded results.
+    /// Accept inert helpers whose result cannot be the namespace, and the tracked loader and global
+    /// stub calls with discarded results. A module mock is not accepted: a manual mock or a
+    /// factory may supply another receiver.
     fn mocking_member_use_is_tracked(&self, member: NodeId, name: Option<&str>) -> bool {
         let tree = self.tree;
         let Some(call) = tree
             .outer_parent(member)
             .and_then(|parent| callee_link(tree, parent))
-            .filter(|call| {
-                call.kind == CalleeLinkKind::Call
-                    && tree.inner(call.input) == member
-                    && self.result_is_discarded(call.node)
-            })
+            .filter(|call| call.kind == CalleeLinkKind::Call && tree.inner(call.input) == member)
         else {
             return false;
         };
         let argument = tree.list(call.node, "arguments").first().copied().flatten();
         let dialect = self.setting.dialect;
+        // A receiver handed to the call is a read the receiver proof refuses on its own.
+        if let Some(name) = name.filter(|name| dialect.inert_mocking_members.contains(name)) {
+            return !dialect.chaining_mocking_members.contains(&name)
+                || self.result_is_discarded(call.node);
+        }
+        if !self.result_is_discarded(call.node) {
+            return false;
+        }
         match name {
             Some(name) if self.setting.globals && dialect.global_stub == Some(name) => argument
                 .map(|key| tree.inner(key))
@@ -2045,16 +2380,20 @@ impl<'s> Module<'s> {
         }
     }
 
-    /// Whether a module link or local access may replace the framework receiver.
-    fn untracked_framework_access(&self, node: NodeId, builder_provider: Option<&str>) -> bool {
+    /// Whether any module link other than the builder's provider may load project code.
+    fn untracked_provider_link(&self, node: NodeId, builder_provider: &str) -> bool {
         let tree = self.tree;
         match tree.kind(node) {
-            "ImportDeclaration" | "ExportNamedDeclaration" | "ExportAllDeclaration" => {
-                self.static_project_module(node).is_some_and(|source| {
-                    builder_provider.is_none() || tree.text(source, "value") != builder_provider
-                })
+            "ImportDeclaration" | "ExportNamedDeclaration" | "ExportAllDeclaration" => self
+                .static_project_module(node)
+                .is_some_and(|source| tree.text(source, "value") != Some(builder_provider)),
+            "ImportExpression" => {
+                !tree
+                    .child(node, "source")
+                    .is_some_and(|source| self.literal_framework_module(source))
+                    || !self.result_is_discarded(node)
             }
-            _ => self.untracked_runtime_access(node),
+            _ => false,
         }
     }
 
@@ -2077,6 +2416,82 @@ impl<'s> Module<'s> {
             }
             _ => false,
         }
+    }
+
+    /// Whether a local access may replace or hand out the framework receiver.
+    fn untracked_local_access(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        match tree.kind(node) {
+            "TSImportEqualsDeclaration" => tree.text(node, "importKind") != Some("type"),
+            // `require`, and the evaluators a direct-`eval` check misses: `(0, eval)(...)`,
+            // `new Function(...)`.
+            "Identifier"
+                if matches!(
+                    tree.text(node, "name"),
+                    Some("require" | "eval" | "Function")
+                ) =>
+            {
+                self.runtime_global(node)
+            }
+            // The global that holds the framework's API namespace, bare or as a member.
+            "Identifier" if self.names_api_global(tree.text(node, "name")) => {
+                self.runtime_global(node)
+            }
+            "MemberExpression" => self.names_api_global(member_name(tree, node)),
+            // Under globals the global object holds the registration functions; without them it
+            // still holds the API global, so only a static member read of another name is safe.
+            "Identifier" if self.global_object(node) => {
+                self.runtime_global(node)
+                    && (self.setting.globals || !self.reads_other_global_member(node))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `node` reads a name no scope declares, outside a type position.
+    fn runtime_global(&self, node: NodeId) -> bool {
+        !self.type_name(node) && self.parsed.scopes.is_global_at(self.tree.span(node).start)
+    }
+
+    /// Whether the identifier `node` names a type, which erasure removes: `cb: Function`,
+    /// `typeof run`, `implements`, or the head of a qualified name in one.
+    fn type_name(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        let mut name = node;
+        while let Some(parent) = tree
+            .parent(name)
+            .filter(|&p| tree.kind(p) == "TSQualifiedName")
+        {
+            name = parent;
+        }
+        tree.parent(name).is_some_and(|parent| {
+            matches!(
+                tree.kind(parent),
+                "TSTypeReference" | "TSTypeQuery" | "TSClassImplements" | "TSInterfaceHeritage"
+            )
+        })
+    }
+
+    /// Whether the global object `node` is the object of a static member read naming anything but
+    /// the API global or the global object again.
+    fn reads_other_global_member(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        tree.outer_parent(node).is_some_and(|parent| {
+            tree.kind(parent) == "MemberExpression"
+                && !tree.flag(parent, "computed")
+                && tree
+                    .child(parent, "object")
+                    .map(|object| tree.inner(object))
+                    == Some(node)
+                && member_name(tree, parent).is_some_and(|name| {
+                    !self.names_api_global(Some(name)) && !GLOBAL_OBJECTS.contains(&name)
+                })
+        })
+    }
+
+    /// Whether `name` is the global that holds the framework's API namespace.
+    fn names_api_global(&self, name: Option<&str>) -> bool {
+        name.is_some() && name == self.setting.dialect.api_global
     }
 
     /// The runtime non-framework source of a static module link.
@@ -2103,8 +2518,11 @@ impl<'s> Module<'s> {
                 .flatten()
                 .find_map(|statement| self.static_project_module(statement))?;
             let spelling = tree.text(provider, "value")?;
-            (!self.evaluates && self.registration_receivers_have_tracked_uses(Some(spelling)))
-                .then_some(provider)
+            (!self.evaluates
+                && self.registration_receivers_have_tracked_uses(|node| {
+                    self.untracked_provider_link(node, spelling)
+                }))
+            .then_some(provider)
         });
         tree.text(provider?, "value")
     }
@@ -2276,21 +2694,15 @@ impl<'s> Module<'s> {
         loop {
             let before = self.origins.clone();
             let mut learned_callable_alias = false;
-            for node in tree.nodes() {
-                if tree.kind(node) != "VariableDeclarator" {
-                    continue;
-                }
-                let (Some(id), Some(init)) = (tree.child(node, "id"), tree.child(node, "init"))
-                else {
-                    continue;
-                };
+            for (node, id, init) in self.initialized_declarators() {
                 let origin = self.value_origin(init);
                 if matches!(origin, Some(Origin::Api(_))) {
                     self.values.insert(tree.inner(init));
                 }
                 match tree.kind(id) {
                     "Identifier" => {
-                        let Some(symbol) = self.declares(id) else {
+                        let Some(symbol) = self.declares(id).filter(|s| !self.demoted.contains(s))
+                        else {
                             continue;
                         };
                         if let Some(origin) = origin {
@@ -2696,10 +3108,10 @@ impl<'s> Module<'s> {
     /// A global-object spelling without a local binding.
     fn global_object(&self, node: NodeId) -> bool {
         self.tree.kind(node) == "Identifier"
-            && matches!(
-                self.tree.text(node, "name"),
-                Some("globalThis" | "global" | "window" | "self")
-            )
+            && self
+                .tree
+                .text(node, "name")
+                .is_some_and(|name| GLOBAL_OBJECTS.contains(&name))
             && self.read(node).is_none()
     }
 
@@ -3297,18 +3709,46 @@ impl<'s> Module<'s> {
                     | ValueRole::UnaryOperand
             );
             if escaped && !self.accounted_sequence_read(read, calls, default_wrapper) {
-                let span = tree.span(current);
-                escapes.push(Escape {
-                    offset: span.start,
-                    text: self.source[span.start as usize..span.end as usize]
-                        .chars()
-                        .take(80)
-                        .collect(),
-                });
+                escapes.push(self.escape(current));
+            }
+        }
+        // A demoted builder may hold anything: each runtime read of one may register tests.
+        let scopes = &self.parsed.scopes;
+        for read in self
+            .demoted
+            .iter()
+            .flat_map(|&symbol| scopes.symbol(symbol).references.iter())
+            .filter_map(|reference| reference.node)
+        {
+            if !self.type_name(read)
+                && !matches!(self.registration_read_use(read).1, ValueRole::Exported)
+            {
+                escapes.push(self.escape(read));
             }
         }
         escapes.sort_by_key(|escape| escape.offset);
         escapes
+    }
+
+    /// The read at `node`, as an escape: where it is and its text, cut to 80 characters.
+    fn escape(&self, node: NodeId) -> Escape {
+        let span = self.tree.span(node);
+        Escape {
+            offset: span.start,
+            text: self.source[span.start as usize..span.end as usize]
+                .chars()
+                .take(80)
+                .collect(),
+        }
+    }
+
+    /// Every variable declarator with an initializer: the declarator, its pattern and its init.
+    fn initialized_declarators(&self) -> Vec<(NodeId, NodeId, NodeId)> {
+        let tree = self.tree;
+        tree.nodes()
+            .filter(|&node| tree.kind(node) == "VariableDeclarator")
+            .filter_map(|node| Some((node, tree.child(node, "id")?, tree.child(node, "init")?)))
+            .collect()
     }
 
     /// Every name this module spells in an export of its own, value or type: whether one replaces
@@ -3445,20 +3885,10 @@ impl<'s> Module<'s> {
                             }
                             continue;
                         }
-                        let Some(theirs) = modules.project_exports(
-                            self.path,
-                            source,
-                            self.setting,
-                            depth + 1,
-                            imports,
-                        ) else {
+                        let Some(theirs) = self.linked.get(&statement).cloned().flatten() else {
                             continue;
                         };
-                        let admitted_edge = imports.last_unique_relative
-                            && theirs.safe_dependency
-                            && imports.last_resolved.as_deref().is_some_and(|dependency| {
-                                modules.sources.transform_config_known(dependency)
-                            });
+                        let admitted_edge = theirs.admitted;
                         if admitted_edge {
                             safe_export_links.push(statement);
                         }
@@ -3621,28 +4051,24 @@ impl<'s> Module<'s> {
                             })
                             .collect()
                     } else {
-                        modules
-                            .project_exports(self.path, source, self.setting, depth + 1, imports)
+                        self.linked
+                            .get(&statement)
+                            .cloned()
+                            .flatten()
                             .map(|proof| {
-                                let admitted_edge = imports.last_unique_relative
-                                    && proof.safe_dependency
-                                    && imports.last_resolved.as_deref().is_some_and(|dependency| {
-                                        modules.sources.transform_config_known(dependency)
-                                    });
-                                if admitted_edge {
+                                if proof.admitted {
                                     safe_export_links.push(statement);
-                                }
-                                // Providers behind an unproved star edge stay uncounted.
-                                if admitted_edge {
+                                    // Providers behind an unproved star edge stay uncounted.
                                     conditional.absorb(&proof.conditional);
                                 }
-                                proof.names
+                                Rc::unwrap_or_clone(proof.names)
                             })
                             .unwrap_or_default()
                     };
                     for (name, export) in theirs {
                         if export != Export::StoredSequenceBuilder
                             && name != "default"
+                            && name != RECEIVER_TRACKED
                             && name != unreadable_fixture_export("default")
                         {
                             let forwarded = export.through_star(
@@ -3717,6 +4143,17 @@ fn direct_call(tree: &Tree, callee: NodeId) -> Option<NodeId> {
         && tree.inner(call.input) == callee
         && !tree.flag(call.node, "optional"))
     .then_some(call.node)
+}
+
+/// What a followed module's export summary proves: its receivers are tracked, and, when this
+/// module reads its namespace object, it exports no value that may be the framework's.
+fn linked_link(exports: &HashMap<String, Export>, namespace: bool) -> Link {
+    let exposes = || exports.keys().any(|name| !name.starts_with('\0'));
+    if exports.contains_key(RECEIVER_TRACKED) && !(namespace && exposes()) {
+        Link::Trusted
+    } else {
+        Link::Untracked
+    }
 }
 
 /// Whether an export statement or specifier is erased: it loads nothing and exports no value.

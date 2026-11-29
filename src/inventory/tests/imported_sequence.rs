@@ -231,12 +231,13 @@ fn stored_builder_transport_requires_an_isolated_dependency_chain() {
         ),
         1
     );
+    // A producer whose receivers are untracked exports its builder as an opaque wrapper.
     assert_eq!(
         task_wrappers(
             "import {run} from './cycle'; run('unproved', () => {});",
             "import './cycle'; import {test as api} from 'vitest'; export const run = (0, api.extend({}));",
         ),
-        0
+        1
     );
 }
 

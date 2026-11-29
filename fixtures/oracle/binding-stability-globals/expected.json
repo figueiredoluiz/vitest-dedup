@@ -20,6 +20,26 @@
         "testsExcluded": 2
       }
     },
+    "stored-builder-function-replace.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
+    "stored-builder-process-replace.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
     "stored-builder-global-alias.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
@@ -40,7 +60,32 @@
       "wrapperSites": [],
       "next": {}
     },
+    "stored-builder-stub-alias-export.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
+    "stored-builder-stub-reexport-plain.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
     "stored-builder-stub-reexport.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "stored-builder-stub-star-reexport.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
       "next": {}

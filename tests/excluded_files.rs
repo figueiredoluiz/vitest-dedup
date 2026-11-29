@@ -388,7 +388,7 @@ fn independent_context_reasons_are_both_listed() {
             ),
         ],
         &[],
-        &[Expect { path: "both.test.ts", reason: "mock-factory-unreadable", others: &["fixture-unreadable"], excluded: 1, total: 1 }],
+        &[Expect { path: "both.test.ts", reason: "mock-factory-unreadable", others: &["fixture-unreadable", "registered-elsewhere"], excluded: 1, total: 1 }],
     );
 }
 
