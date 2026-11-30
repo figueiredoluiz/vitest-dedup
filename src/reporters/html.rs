@@ -227,7 +227,7 @@ fn render(result: &AnalysisResult, sources: &BTreeMap<PathBuf, String>) -> Resul
     let findings_body = if result.findings.is_empty() {
         r#"<p class="empty-state">No findings. Every test the analyzer could compare looked unique under the rules that ran.</p>"#.to_string()
     } else {
-        render_groups(result, sources)
+        render_groups(result, sources, REPORT_SNIPPET_BYTES)
     };
 
     let report_json = json_for_html(
@@ -281,7 +281,11 @@ fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {
 /// the other. Rule order follows [`Rule::ALL`]'s declaration order (via `BTreeMap`'s derived
 /// `Ord`) rather than first-seen order, so the grouping is stable across runs regardless of the
 /// order findings happen to be produced in.
-fn render_groups(result: &AnalysisResult, sources: &BTreeMap<PathBuf, String>) -> String {
+fn render_groups(
+    result: &AnalysisResult,
+    sources: &BTreeMap<PathBuf, String>,
+    mut remaining_snippet_bytes: usize,
+) -> String {
     let mut by_rule: BTreeMap<Rule, Vec<&Finding>> = BTreeMap::new();
     for finding in &result.findings {
         by_rule.entry(finding.rule).or_default().push(finding);
@@ -302,7 +306,7 @@ fn render_groups(result: &AnalysisResult, sources: &BTreeMap<PathBuf, String>) -
                 html_escape(&display_path),
             ));
             for finding in findings {
-                out.push_str(&render_card(finding, sources));
+                out.push_str(&render_card(finding, sources, &mut remaining_snippet_bytes));
             }
             out.push_str("</div>");
         }
@@ -313,7 +317,11 @@ fn render_groups(result: &AnalysisResult, sources: &BTreeMap<PathBuf, String>) -
 
 /// Renders one finding as a self-contained `<article>` carrying the `data-rule` and
 /// `data-severity` attributes the page's filter controls key off of.
-fn render_card(finding: &Finding, sources: &BTreeMap<PathBuf, String>) -> String {
+fn render_card(
+    finding: &Finding,
+    sources: &BTreeMap<PathBuf, String>,
+    remaining_snippet_bytes: &mut usize,
+) -> String {
     let severity = severity_label(finding.severity);
     let mut locations = String::new();
     for (location, title) in finding.locations.iter().zip(&finding.titles) {
@@ -323,7 +331,7 @@ fn render_card(finding: &Finding, sources: &BTreeMap<PathBuf, String>) -> String
             location.span.start.line,
             location.span.start.column,
             html_escape(&crate::lang::text::display(title)),
-            snippet_html(sources, location),
+            snippet_html(sources, location, remaining_snippet_bytes),
         ));
     }
     // A second badge beside the severity one, never instead of it: a baselined finding keeps the
@@ -362,24 +370,17 @@ fn render_card(finding: &Finding, sources: &BTreeMap<PathBuf, String>) -> String
     )
 }
 
-/// Renders one participant's source snippet for the card, from the run's retained sources.
-///
-/// Three outcomes, each visible on the page as itself:
-///
-/// - The default construction (no retained sources) renders nothing at all — the card keeps
-///   exactly the shape it had before snippets existed, rather than growing an unavailability
-///   note per finding. Retention is all-or-nothing per run, so "no map" means "no snippets by
-///   design", which needs no apology on the page.
-/// - A retained file plus an in-bounds byte span renders `<details><summary>lines a-b</summary>`
-///   with the sliced text, escaped by [`html_escape`] like every other analyzed-repository
-///   string — a test body is no less attacker-controlled than a title, and a snippet that
-///   spans many lines is a strictly better injection vehicle than a one-line title if it were
-///   ever interpolated raw.
-/// - A retained run whose location cannot be sliced (file missing from the map, or the byte
-///   span outside it — impossible while both come from the same read, defended anyway so a
-///   future divergence fails visibly) renders an explicit note. Silence here would teach a
-///   reader to trust an absence.
-fn snippet_html(sources: &BTreeMap<PathBuf, String>, location: &Location) -> String {
+/// Maximum source bytes displayed from one participant, before escaping.
+const LOCATION_SNIPPET_BYTES: usize = 4 * 1024;
+/// Shared across every finding on the page, including repeated declarations.
+const REPORT_SNIPPET_BYTES: usize = 256 * 1024;
+
+/// Displays a retained source excerpt or explains why it was shortened or unavailable.
+fn snippet_html(
+    sources: &BTreeMap<PathBuf, String>,
+    location: &Location,
+    remaining_snippet_bytes: &mut usize,
+) -> String {
     if sources.is_empty() {
         return String::new();
     }
@@ -393,11 +394,23 @@ fn snippet_html(sources: &BTreeMap<PathBuf, String>, location: &Location) -> Str
         return r#"<p class="snippet-unavailable">span falls outside the retained source</p>"#
             .to_string();
     };
+    let limit = LOCATION_SNIPPET_BYTES.min(*remaining_snippet_bytes);
+    let shown = text.floor_char_boundary(limit.min(text.len()));
+    if shown == 0 && !text.is_empty() {
+        return r#"<p class="snippet-unavailable">source excerpt omitted (report limit)</p>"#
+            .to_string();
+    }
+    *remaining_snippet_bytes -= shown;
+    let note = if shown < text.len() {
+        " (excerpt shortened)"
+    } else {
+        ""
+    };
     format!(
-        r#"<details class="snippet"><summary>lines {}&#8211;{}</summary><pre><code>{}</code></pre></details>"#,
+        r#"<details class="snippet"><summary>lines {}&#8211;{}{note}</summary><pre><code>{}</code></pre></details>"#,
         location.span.start.line,
         location.span.end.line,
-        html_escape(text),
+        html_escape(&text[..shown]),
     )
 }
 
@@ -911,6 +924,66 @@ mod tests {
         assert!(output.contains(r#"<details class="snippet"><summary>lines 10&#8211;10</summary>"#));
         assert!(output.contains("<pre><code>abcde</code></pre>"));
         assert!(!output.contains(r#"class="snippet-unavailable""#));
+    }
+
+    #[test]
+    /// A shortened excerpt ends on a character boundary and keeps both row identities.
+    fn snippet_limit_preserves_unicode_and_participants() {
+        let path = "rows.test.ts";
+        let prefix = "a".repeat(4095);
+        for (suffix, shortened) in [("", false), ("b", false), ("é", true)] {
+            let text = format!("{prefix}{suffix}");
+            let mut finding = finding_with_title(Rule::DuplicateEachRow, path, "row");
+            for location in &mut finding.locations {
+                location.span.end_byte = text.len() as u32;
+            }
+            let result = rendered_result(vec![finding]);
+            let output = render(&result, &sources_with(path, &text)).unwrap();
+            let expected = if shortened { &prefix } else { &text };
+            assert_eq!(
+                output
+                    .matches(&format!("<pre><code>{expected}</code></pre>"))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                output.matches("excerpt shortened").count(),
+                if shortened { 2 } else { 0 }
+            );
+            assert!(output.contains(r#"<span class="title">row</span>"#));
+            assert!(output.contains(r#"<span class="title">row (copy)</span>"#));
+        }
+    }
+
+    #[test]
+    /// Findings in different groups draw from the same byte allowance, even for repeated spans.
+    fn snippet_allowance_is_shared_across_rule_groups() {
+        let path = "rows.test.ts";
+        let result = rendered_result(vec![
+            finding_with_title(Rule::DuplicateTest, path, "first"),
+            finding_with_title(Rule::DuplicateEachRow, path, "second"),
+        ]);
+        let sources = sources_with(path, "<row>");
+        let groups = render_groups(&result, &sources, 12);
+        assert_eq!(
+            groups
+                .matches("<pre><code>&lt;row&gt;</code></pre>")
+                .count(),
+            2
+        );
+        assert_eq!(groups.matches("<pre><code>&lt;r</code></pre>").count(), 1);
+        assert_eq!(groups.matches("excerpt shortened").count(), 1);
+        assert_eq!(
+            groups
+                .matches("source excerpt omitted (report limit)")
+                .count(),
+            1
+        );
+        for finding in &result.findings {
+            for title in &finding.titles {
+                assert!(groups.contains(&format!(r#"<span class="title">{title}</span>"#)));
+            }
+        }
     }
 
     #[test]
