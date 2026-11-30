@@ -80,6 +80,17 @@ impl Sources {
             .then_some(file)
     }
 
+    /// Import emission settings for this source view, absent when configuration could not be read.
+    pub(crate) fn emit_options(&self, from: &Path, root: &Path) -> Option<super::EmitOptions> {
+        let Some(tree) = &self.0 else {
+            return resolve::emit_options(from, root);
+        };
+        let fs = CommittedFs(Some(Arc::clone(tree)));
+        let resolver = ResolverGeneric::new_with_file_system(fs.clone(), resolve::options());
+        let from = tree.canonicalize(from).unwrap_or_else(|_| from.to_owned());
+        super::nuxt::emit_options(&resolver, &fs, &from, root).ok()
+    }
+
     /// How a static import names its module in a key: the file it resolves to, root-relative so
     /// one tree keys alike wherever it lies, or its spelling when it resolves to none, each tagged
     /// so a project path never reads as a package spelling. The resolver drops a `?query` or

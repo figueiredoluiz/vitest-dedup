@@ -536,7 +536,7 @@ pub fn file(
     setting: Setting,
     run: &mut Run,
 ) -> Result<FileCorpus, Refusal> {
-    let parsed = lang::parse(path, source)?;
+    let parsed = lang::parse_project(path, source, &run.sources, setting.root)?;
     read_parsed(path, source, setting, run, &parsed, None)
 }
 

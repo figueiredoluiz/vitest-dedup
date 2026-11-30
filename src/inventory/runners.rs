@@ -428,7 +428,8 @@ impl Reader<'_> {
         if let Some(remaining) = self.remaining.as_deref_mut() {
             *remaining = remaining.checked_sub(source.len()).ok_or(Refusal::Limit)?;
         }
-        let parsed = lang::parse(path, &source).map_err(|_| Refusal::Parse)?;
+        let parsed = lang::parse_project(path, &source, self.sources, self.setting.root)
+            .map_err(|_| Refusal::Parse)?;
         if parsed.parse_errors != 0 {
             return Err(Refusal::Parse);
         }

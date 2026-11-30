@@ -7,6 +7,108 @@ fn parsed(source: &str) -> Parsed {
     parse(Path::new("a.test.ts"), source).expect("parses")
 }
 
+/// A JSX node creates implicit value uses only for the selected factory bindings in scope.
+#[test]
+fn jsx_imports_follow_the_selected_factory_and_scope() {
+    let imports = "import { h, Fragment, Unused } from './helper'";
+    for (header, body, mode, expected) in [
+        ("", "<div />", "react", &["h"][..]),
+        ("", "<></>", "react", &["h", "Fragment"][..]),
+        ("", "const view = null", "react", &[][..]),
+        ("", "<div />", "react-jsx", &[][..]),
+        (
+            "",
+            "function View(h: unknown) { return <div /> }",
+            "react",
+            &[][..],
+        ),
+        (
+            "",
+            "function View() { type h = number; return <div /> }",
+            "react",
+            &[][..],
+        ),
+        ("/** @jsx Unused */", "<div />", "react", &["Unused"][..]),
+        ("/**@jsx Unused*/", "<div />", "react", &["Unused"][..]),
+        ("/** @jsxRuntime automatic */", "<div />", "react", &[][..]),
+        (
+            "/** @jsxRuntime classic @jsx h @jsxFrag Unused */",
+            "<></>",
+            "react-jsx",
+            &["h", "Unused"][..],
+        ),
+        (
+            "/** @jsx h */",
+            "function View(h: unknown) { return <div /> }",
+            "react",
+            &["h"][..],
+        ),
+        ("/** @jsx h */", "const view = null", "react", &[][..]),
+        ("", "/** @jsx Unused */\n<div />", "react", &["h"][..]),
+    ] {
+        let settings = super::EmitOptions {
+            jsx: Some(mode.to_owned()),
+            factory: Some("h".to_owned()),
+            fragment: Some("Fragment".to_owned()),
+            ..super::EmitOptions::default()
+        };
+        let parsed = super::parse_with_emit(
+            Path::new("a.test.tsx"),
+            &format!("{header}\n{imports}\n{body}"),
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(parsed.parse_errors, 0);
+        let names: Vec<_> = parsed
+            .jsx_imports
+            .into_iter()
+            .flatten()
+            .map(|symbol| parsed.scopes.symbol(symbol).name.as_str())
+            .collect();
+        assert_eq!(names, expected, "{header} {body} ({mode})");
+    }
+}
+
+/// Metadata reads the direct annotation root in the decorated declaration's lexical scope.
+#[test]
+fn emitted_metadata_imports_use_decorated_direct_types() {
+    let imports = "import { Marker, Other } from './helper'; const decorate = () => {};";
+    for (body, keeps_marker) in [
+        ("class Box { @decorate field!: Marker }", true),
+        ("class Box { @decorate field!: (Marker) }", true),
+        ("class Box { @decorate field!: Marker.Deep.Nested }", true),
+        (
+            "@decorate class Box { constructor(public marker: Marker) {} }",
+            true,
+        ),
+        ("class Box { @decorate method(): Marker { throw 0 } }", true),
+        (
+            "class Box { method(@decorate value: Marker = null!) {} }",
+            true,
+        ),
+        (
+            "class Box { method(value: Marker): Marker; method(value: unknown) {} }",
+            false,
+        ),
+        ("class Box { @decorate field!: Array<Marker> }", false),
+        ("class Box { @decorate field!: typeof Marker }", false),
+        ("class Box { @decorate field!: Marker | undefined }", false),
+        ("class Box { @decorate field!: Marker & Other }", false),
+        ("@decorate class Box {}; type Alias = Marker", false),
+        (
+            "type Alias = Marker; class Box { @decorate field!: Alias }",
+            false,
+        ),
+    ] {
+        let parsed = parsed(&format!("{imports} {body}"));
+        assert_eq!(parsed.parse_errors, 0, "{body}");
+        let symbols = parsed.decorator_metadata_imports();
+        let marker = parsed.scopes.top_level("Marker").unwrap();
+        assert_eq!(symbols.contains(&marker), keeps_marker, "{body}");
+        assert_eq!(symbols.len(), usize::from(keeps_marker), "{body}");
+    }
+}
+
 /// The first node of `kind`.
 fn first(parsed: &Parsed, kind: &str) -> super::NodeId {
     parsed

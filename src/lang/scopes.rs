@@ -51,6 +51,8 @@ pub struct Reference {
     pub span: Span,
     /// Whether it assigns the symbol.
     pub write: bool,
+    /// Whether the reference uses the binding as a value.
+    pub value: bool,
 }
 
 /// A declared binding.

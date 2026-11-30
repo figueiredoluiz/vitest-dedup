@@ -54,7 +54,9 @@ function documentation(source, line, rust, offset) {
 
 /** Parse named JS/TS functions without mistaking regexes, JSX or type bodies for code blocks. */
 function javascriptFunctions(path, source) {
-  const ast = parse(source, { sourceType: 'unambiguous', plugins: [...(/\.[cm]?tsx?$/.test(path) ? ['typescript'] : []), ...(/\.[jt]sx$/.test(path) ? ['jsx'] : [])] })
+  const plugins = /\.[cm]?tsx?$/.test(path) ? ['typescript', 'decorators-legacy'] : []
+  if (/\.[jt]sx$/.test(path)) plugins.push('jsx')
+  const ast = parse(source, { sourceType: 'unambiguous', plugins })
   const stack = [{ node: ast }], result = []
   while (stack.length) {
     const { node, parent, variable } = stack.pop()

@@ -648,7 +648,8 @@ fn a_refused_manifest_behind_a_shared_helper_reaches_every_importer() {
             ),
         ]
     );
-    // A file whose only import is the helper, with no test of its own, still reads in part.
+    // A side-effect import needs the manifest even in a file with no tests.
+    // An unused TypeScript binding to the same helper is erased.
     let lone = tempfile::tempdir().unwrap();
     write(lone.path(), "clean.test.ts", CLEAN);
     write(
@@ -668,17 +669,22 @@ fn a_refused_manifest_behind_a_shared_helper_reaches_every_importer() {
     );
     write(
         lone.path(),
-        "only.test.ts",
+        "erased.test.ts",
         "import { unused } from './helper';\n",
     );
+    write(lone.path(), "only.test.ts", "import './helper';\n");
     let result = analyze(lone.path(), &[]);
-    assert_eq!(result.json["incomplete"], true, "{:#}", result.json);
-    assert!(result.json["excludedFiles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|entry| entry["path"] == "only.test.ts"
-            && entry["reason"] == "package-manifest-unreadable"));
+    assert_eq!(result.json["testsAnalyzed"], 1);
+    assert_listed(
+        &result,
+        &[Expect {
+            path: "only.test.ts",
+            reason: "package-manifest-unreadable",
+            others: &[],
+            excluded: 0,
+            total: 0,
+        }],
+    );
 }
 
 /// The analyzer's reasons for a test it leaves unresolved, one file each, beside a clean file

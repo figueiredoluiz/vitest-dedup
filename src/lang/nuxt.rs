@@ -35,8 +35,49 @@ pub(super) fn resolve_file<F: FileSystem + Clone + 'static>(
     if resolver.find_tsconfig(from)?.is_some() {
         return resolver.resolve_file(from, specifier);
     }
+    match generated_resolver(fs, from, root)? {
+        Some(generated) => generated.resolve_file(from, specifier),
+        None => resolver.resolve_file(from, specifier),
+    }
+}
+
+/// Read the selected TypeScript configuration's import emission settings.
+pub(super) fn emit_options<F: FileSystem + Clone + 'static>(
+    resolver: &ResolverGeneric<F>,
+    fs: &F,
+    from: &Path,
+    root: &Path,
+) -> Result<super::EmitOptions, ResolveError> {
+    let from = resolver_path(from);
+    let from = from.as_ref();
+    let config = if let Some(config) = resolver.find_tsconfig(from)? {
+        Some(config)
+    } else if let Some(generated) = generated_resolver(fs, from, root)? {
+        generated.find_tsconfig(from)?
+    } else {
+        None
+    };
+    Ok(config.map_or_else(super::EmitOptions::default, |config| {
+        let options = &config.compiler_options;
+        super::EmitOptions {
+            verbatim: options.verbatim_module_syntax == Some(true),
+            jsx: options.jsx.clone(),
+            factory: options.jsx_factory.clone(),
+            fragment: options.jsx_fragment_factory.clone(),
+            decorator_metadata: options.experimental_decorators == Some(true)
+                && options.emit_decorator_metadata == Some(true),
+        }
+    }))
+}
+
+/// A resolver with Nuxt's generated configuration when normal discovery found none.
+fn generated_resolver<F: FileSystem + Clone + 'static>(
+    fs: &F,
+    from: &Path,
+    root: &Path,
+) -> Result<Option<ResolverGeneric<GeneratedConfig<F>>>, ResolveError> {
     let Some(project) = project(fs, from, root)? else {
-        return resolver.resolve_file(from, specifier);
+        return Ok(None);
     };
     // A legacy Nuxt server config can exist on its own. App/shared/node configurations mark
     // the solution layout; all four references must load, just as in Nuxt's documented root.
@@ -56,7 +97,7 @@ pub(super) fn resolve_file<F: FileSystem + Clone + 'static>(
     let generated = ResolverGeneric::new_with_file_system(fs, super::resolve::options());
     // Auto discovery skips I/O failures; validate the generated graph before selecting ownership.
     generated.resolve_tsconfig(project.join("tsconfig.json"))?;
-    generated.resolve_file(from, specifier)
+    Ok(Some(generated))
 }
 
 /// The closest recognized project, bounded by the analysis root and nested package boundaries.

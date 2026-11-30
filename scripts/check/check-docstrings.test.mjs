@@ -106,6 +106,8 @@ test('regex literals, JSX and TS object return types cannot hide a touched funct
   assert.equal(report.passed, false)
   const jsx = '/** Return the view. */\nfunction view() { return <div>{"}"}</div> }'
   assert.equal(functionsIn('case.tsx', jsx)[0].documented, true)
+  const decorated = 'class Box { @dec field!: Marker }\nfunction named() {}'
+  assert.deepEqual(functionsIn('case.ts', decorated).map(fn => [fn.name, fn.documented]), [['named', false]])
   const inline = '/** Return one. */ export function first() { return 1 }'
   assert.equal(functionsIn('case.js', inline)[0].documented, true)
 }))

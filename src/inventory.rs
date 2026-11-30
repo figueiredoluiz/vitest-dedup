@@ -60,13 +60,15 @@ pub enum Export {
     Wrapper(Reach),
     /// A stable sequence-selected fixture builder, usable through an isolated module chain.
     StoredSequenceBuilder,
+    /// An eager task registration effect, stored only under `ON_LOAD`.
+    EagerLoad,
 }
 
 impl Export {
     /// A later star needs the same proven terminal binding, not merely the same reach.
     fn through_star(self, prior: Option<Self>, first: bool, spelled: bool) -> Self {
         match self {
-            Self::Wrapper(_) => self,
+            Self::Wrapper(_) | Self::EagerLoad => self,
             _ if !spelled
                 && (first || (matches!(self, Self::Api { .. }) && prior == Some(self))) =>
             {
@@ -81,6 +83,7 @@ impl Export {
     fn widest(self, other: Self) -> Self {
         match (self, other) {
             (Self::Wrapper(left), Self::Wrapper(right)) => Self::Wrapper(left.max(right)),
+            (Self::EagerLoad, _) | (_, Self::EagerLoad) => Self::EagerLoad,
             (Self::StoredSequenceBuilder, other) | (other, Self::StoredSequenceBuilder) => other,
             (left, right) if left == right => left,
             _ => Self::Wrapper(Reach::Tasks),
@@ -303,8 +306,8 @@ const MAX_IMPORT_ANALYSES: usize = 64;
 const MAX_IMPORT_ANALYSIS_PASSES: usize = 3;
 /// Source bytes admitted to uncached import analysis by one root inventory reading.
 const MAX_IMPORT_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-/// Estimated syntax, text and entry bytes retained for repeated imports in one pass.
-const MAX_IMPORT_PARSED_BYTES: usize = 8 * 1024 * 1024;
+/// Estimated parse and export-summary bytes retained for repeated imports in one pass.
+const MAX_IMPORT_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which bounded import resource stopped one root's inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +383,9 @@ struct ProjectImports {
     resolved_first: Option<Option<PathBuf>>,
 }
 
+/// A cycle result belongs to its sorted active ancestors and resolved dependency.
+type CycleContext = (Vec<PathBuf>, PathBuf);
+
 /// Work already spent by one root reading; a refusal stops its remaining import analyses.
 #[derive(Debug)]
 struct ImportWork {
@@ -389,13 +395,19 @@ struct ImportWork {
     analyses: usize,
     /// Aggregate imported source bytes admitted by every pass over this root.
     bytes: usize,
+    /// Lookups that cut or reused a cut on an active path. Their ancestors are partial.
+    cycle_cuts: usize,
+    /// Cycle-cut summaries scoped to this root reading and its retries.
+    cycle_exports: HashMap<CycleContext, HashMap<String, Export>>,
+    /// The part of retained_bytes that may be carried through a retry.
+    cycle_bytes: usize,
     refusal: Option<ImportLimit>,
     /// Source paths the parser refused on a source limit in this pass.
     source_limit_refusals: HashSet<PathBuf>,
     /// Owned syntax for successfully parsed ancestors of unreadable imports.
     parsed_imports: HashMap<PathBuf, ParsedImport>,
-    /// Estimated bytes retained for these entries, including any in use by an active analysis.
-    parsed_import_bytes: usize,
+    /// Estimated bytes retained for parses and cycle summaries, including entries in active use.
+    retained_bytes: usize,
     /// Export replay validations attempted in this pass, separately bounded by the analysis cap.
     replay_checks: usize,
     /// Whether completed cache entries are the only lasting effects of this pass.
@@ -408,10 +420,13 @@ impl Default for ImportWork {
             prior_analyses: 0,
             analyses: 0,
             bytes: 0,
+            cycle_cuts: 0,
+            cycle_exports: HashMap::new(),
+            cycle_bytes: 0,
             refusal: None,
             source_limit_refusals: HashSet::new(),
             parsed_imports: HashMap::new(),
-            parsed_import_bytes: 0,
+            retained_bytes: 0,
             replay_checks: 0,
             retry_safe: true,
         }
@@ -427,7 +442,7 @@ pub struct Modules {
     /// Advances only when a new complete module proof enters `cache`.
     cache_generation: usize,
     active: HashSet<PathBuf>,
-    /// Reset for each pass over a root; incomplete ancestor proofs never enter the shared cache.
+    /// Reset between roots; incomplete ancestor proofs never enter the shared cache.
     work: ImportWork,
 }
 
@@ -580,9 +595,9 @@ impl Modules {
                 self.work.parsed_imports.insert(key, entry);
                 return Ok(exports);
             }
-            self.work.parsed_import_bytes -= entry.bytes;
+            self.work.retained_bytes -= entry.bytes;
         }
-        let parsed = crate::lang::parse(path, &source)?;
+        let parsed = crate::lang::parse_project(path, &source, &self.sources, setting.root)?;
         let confined_before = crate::lang::confinement_refusals();
         let refused_before = crate::lang::manifest_refusals();
         let unread_before = UNREAD_IMPORTS.with(std::cell::Cell::get);
@@ -595,7 +610,7 @@ impl Modules {
                 .saturating_add(source.capacity())
                 .saturating_add(key.capacity())
                 .saturating_add(std::mem::size_of::<(PathBuf, ParsedImport)>());
-            let remaining = MAX_IMPORT_PARSED_BYTES - self.work.parsed_import_bytes;
+            let remaining = MAX_IMPORT_RETAINED_BYTES - self.work.retained_bytes;
             if bytes <= remaining {
                 let refused_exports = imports.sole_source_limit.and_then(|edge| {
                     let retained = edge
@@ -626,10 +641,17 @@ impl Modules {
                         bytes,
                     },
                 );
-                self.work.parsed_import_bytes += bytes;
+                self.work.retained_bytes += bytes;
             }
         }
         Ok(exports)
+    }
+
+    /// The current active ancestors, in a stable order, and the requested module.
+    fn cycle_context(&self, path: &Path) -> CycleContext {
+        let mut active: Vec<_> = self.active.iter().cloned().collect();
+        active.sort_unstable();
+        (active, path.to_path_buf())
     }
 
     /// The registering exports of the module at `path`, with what each may register, analysed
@@ -643,6 +665,14 @@ impl Modules {
         if let Some(found) = self.cache.get(&key) {
             return found.clone();
         }
+        let context = (!self.work.cycle_exports.is_empty()).then(|| self.cycle_context(path));
+        if let Some(found) = context
+            .as_ref()
+            .and_then(|context| self.work.cycle_exports.get(context))
+        {
+            self.work.cycle_cuts += 1;
+            return found.clone();
+        }
         if depth > MAX_DEPTH {
             self.refuse(ImportLimitKind::Depth, path, setting, depth);
             return HashMap::new();
@@ -652,6 +682,7 @@ impl Modules {
             return HashMap::new();
         }
         if !self.active.insert(path.to_path_buf()) {
+            self.work.cycle_cuts += 1;
             return HashMap::new();
         }
         if self.work.analyses >= MAX_IMPORT_ANALYSES {
@@ -660,6 +691,7 @@ impl Modules {
             return HashMap::new();
         }
         self.work.analyses += 1;
+        let cycle_cuts_before = self.work.cycle_cuts;
         let confined_before = crate::lang::confinement_refusals();
         let refused_before = crate::lang::manifest_refusals();
         let unread_before = UNREAD_IMPORTS.with(std::cell::Cell::get);
@@ -699,11 +731,23 @@ impl Modules {
         if !reusable {
             self.work.retry_safe = false;
         }
-        if self.work.refusal.is_none()
-            && reusable
-            && self.cache.insert(key, exports.clone()).is_none()
-        {
-            self.cache_generation = self.cache_generation.saturating_add(1);
+        if self.work.refusal.is_none() && reusable {
+            if self.work.cycle_cuts == cycle_cuts_before {
+                if self.cache.insert(key, exports.clone()).is_none() {
+                    self.cache_generation = self.cache_generation.saturating_add(1);
+                }
+            } else {
+                let context = context.unwrap_or_else(|| self.cycle_context(path));
+                let bytes = context
+                    .heap_bytes()
+                    .saturating_add(exports.heap_bytes())
+                    .saturating_add(std::mem::size_of::<(CycleContext, HashMap<String, Export>)>());
+                if bytes <= MAX_IMPORT_RETAINED_BYTES - self.work.retained_bytes {
+                    self.work.cycle_exports.insert(context, exports.clone());
+                    self.work.cycle_bytes += bytes;
+                    self.work.retained_bytes += bytes;
+                }
+            }
         }
         exports
     }
@@ -729,11 +773,17 @@ pub fn inventory(
 ) -> Inventory {
     let mut prior_analyses = 0usize;
     let mut bytes = 0usize;
+    let mut cycle_exports = HashMap::new();
+    let mut cycle_bytes = 0;
     for pass in 1..=MAX_IMPORT_ANALYSIS_PASSES {
         let cache_generation = modules.cache_generation;
+        let cycle_entries = cycle_exports.len();
         modules.work = ImportWork {
             prior_analyses,
             bytes,
+            cycle_exports,
+            cycle_bytes,
+            retained_bytes: cycle_bytes,
             ..ImportWork::default()
         };
         let found = module::analyse(
@@ -750,7 +800,8 @@ pub fn inventory(
             modules.work.refusal.as_ref().map(|limit| limit.kind),
             Some(ImportLimitKind::Analyses)
         );
-        let cache_progress = modules.cache_generation > cache_generation;
+        let cache_progress = modules.cache_generation > cache_generation
+            || modules.work.cycle_exports.len() > cycle_entries;
         if !analysis_refusal
             || !cache_progress
             || !modules.work.retry_safe
@@ -758,11 +809,15 @@ pub fn inventory(
         {
             modules.work.source_limit_refusals = HashSet::new();
             modules.work.parsed_imports = HashMap::new();
-            modules.work.parsed_import_bytes = 0;
+            modules.work.cycle_exports = HashMap::new();
+            modules.work.cycle_bytes = 0;
+            modules.work.retained_bytes = 0;
             return found;
         }
         prior_analyses = prior_analyses.saturating_add(modules.work.analyses);
         bytes = modules.work.bytes;
+        cycle_exports = std::mem::take(&mut modules.work.cycle_exports);
+        cycle_bytes = modules.work.cycle_bytes;
     }
     unreachable!("the bounded import retry loop always returns")
 }
@@ -774,7 +829,7 @@ impl crate::memory::HeapBytes for Export {
     /// Cached registration reach is inline; exhaustively account for every export kind.
     fn heap_bytes(&self) -> usize {
         match self {
-            Self::Namespace | Self::StoredSequenceBuilder => 0,
+            Self::Namespace | Self::StoredSequenceBuilder | Self::EagerLoad => 0,
             Self::Api { registers, .. } | Self::Derived(registers) => registers.heap_bytes(),
             Self::Wrapper(Reach::Hook | Reach::Hooks | Reach::Tasks) => 0,
         }

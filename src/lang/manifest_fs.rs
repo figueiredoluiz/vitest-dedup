@@ -40,7 +40,31 @@ impl ManifestResolver {
         specifier: &str,
         root: &Path,
     ) -> Result<Resolution, ResolveError> {
-        let result = super::nuxt::resolve_file(&self.resolver, &self.fs, file, specifier, root);
+        self.finish_lookup(super::nuxt::resolve_file(
+            &self.resolver,
+            &self.fs,
+            file,
+            specifier,
+            root,
+        ))
+    }
+
+    /// Read the same TypeScript configuration as a project import resolution.
+    pub(crate) fn emit_options(
+        &self,
+        file: &Path,
+        root: &Path,
+    ) -> Result<super::EmitOptions, ResolveError> {
+        self.finish_lookup(super::nuxt::emit_options(
+            &self.resolver,
+            &self.fs,
+            file,
+            root,
+        ))
+    }
+
+    /// A refusal discovered during a lookup also invalidates the resolver's cached fallback.
+    fn finish_lookup<T>(&self, result: Result<T, ResolveError>) -> Result<T, ResolveError> {
         let refused = self
             .refused
             .lock()
