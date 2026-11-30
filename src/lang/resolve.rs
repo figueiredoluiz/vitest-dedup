@@ -1,6 +1,6 @@
 //! Module resolution: the project source file an import names.
 
-use oxc_resolver::{ResolveOptions, Resolver, TsconfigDiscovery};
+use oxc_resolver::{ResolveError, ResolveOptions, Resolver, TsconfigDiscovery};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,20 +39,7 @@ pub fn resolve(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf> {
 /// file), resolved as [`resolve`] does; `None` for a package, a file under `node_modules` or one
 /// outside `root`.
 pub fn resolve_file(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf> {
-    // Package manifests are read through the bounded reader: a FIFO, a device or an oversized
-    // `package.json` is refused, never opened and waited on.
-    static RESOLVER: LazyLock<super::manifest_fs::ManifestResolver> = LazyLock::new(|| {
-        super::manifest_fs::ManifestResolver::new(options(), record_manifest_refusal)
-    });
-    // The resolver keeps one refusal slot per lookup: a lookup and the drain of its slot run under
-    // one lock, so threads resolving at once cannot take each other's refusal.
-    static LOOKUP: Mutex<()> = Mutex::new(());
-    let resolved = {
-        let _lookup = LOOKUP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        RESOLVER.resolve_file(from, specifier, root)
-    };
+    let resolved = lookup(|resolver| resolver.resolve_file(from, specifier, root));
     if let Err(error) = &resolved {
         record_gap(from, specifier, error);
     }
@@ -66,6 +53,25 @@ pub fn resolve_file(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf
         flag_confinement(from, specifier, &file);
     }
     projected
+}
+
+/// Import emission settings selected for working source, absent when the lookup failed.
+pub(super) fn emit_options(from: &Path, root: &Path) -> Option<super::EmitOptions> {
+    lookup(|resolver| resolver.emit_options(from, root)).ok()
+}
+
+/// Serialize bounded manifest lookups with the drain of their refusal slot.
+fn lookup<T>(
+    read: impl FnOnce(&super::manifest_fs::ManifestResolver) -> Result<T, ResolveError>,
+) -> Result<T, ResolveError> {
+    static RESOLVER: LazyLock<super::manifest_fs::ManifestResolver> = LazyLock::new(|| {
+        super::manifest_fs::ManifestResolver::new(options(), record_manifest_refusal)
+    });
+    static LOOKUP: Mutex<()> = Mutex::new(());
+    let _lookup = LOOKUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    read(&RESOLVER)
 }
 
 thread_local! {

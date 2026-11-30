@@ -41,6 +41,16 @@ pub use tree::{Field, NodeId, Span, Tree};
 
 use std::path::Path;
 
+/// The selected TypeScript options relevant to static import emission.
+#[derive(Debug, Default)]
+pub(crate) struct EmitOptions {
+    pub(crate) verbatim: bool,
+    pub(crate) jsx: Option<String>,
+    pub(crate) factory: Option<String>,
+    pub(crate) fragment: Option<String>,
+    pub(crate) decorator_metadata: bool,
+}
+
 /// A parsed module.
 #[derive(Debug)]
 pub struct Parsed {
@@ -48,6 +58,10 @@ pub struct Parsed {
     pub tree: Tree,
     /// Its bindings and references.
     pub scopes: Scopes,
+    /// Whether the parser read TypeScript syntax.
+    pub typescript: bool,
+    /// Import bindings used implicitly by a JSX factory or fragment.
+    pub(crate) jsx_imports: [Option<SymbolId>; 2],
     /// Errors the parser recovered from; the tree holds what parsed.
     pub parse_errors: usize,
 }
@@ -82,13 +96,33 @@ pub enum Refusal {
 
 /// Parses `source`, read from `path`, whose extension decides the language.
 pub fn parse(path: &Path, source: &str) -> Result<Parsed, Refusal> {
+    parse_with_emit(path, source, &EmitOptions::default())
+}
+
+/// Parses a project module with JSX options selected from the same view as its imports.
+pub(crate) fn parse_project(
+    path: &Path,
+    source: &str,
+    sources: &Sources,
+    root: &Path,
+) -> Result<Parsed, Refusal> {
+    let emit = if path.extension().is_some_and(|extension| extension == "tsx") {
+        sources.emit_options(path, root).unwrap_or_default()
+    } else {
+        EmitOptions::default()
+    };
+    parse_with_emit(path, source, &emit)
+}
+
+/// Builds the parser's owned output on its dedicated, bounded stack.
+fn parse_with_emit(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
     // Parsing, serialization and tree building recurse with the source's nesting: see
     // [`limits::PARSE_STACK_BYTES`].
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("vitest-dedup-parse".to_owned())
             .stack_size(limits::PARSE_STACK_BYTES)
-            .spawn_scoped(scope, || build::parse(path, source))
+            .spawn_scoped(scope, || build::parse(path, source, emit))
             .map_err(|_| Refusal::Fatal)?
             .join()
             .unwrap_or(Err(Refusal::Fatal))

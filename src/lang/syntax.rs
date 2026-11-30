@@ -1,6 +1,91 @@
 //! ESTree shapes several layers read: specifier names, property keys, pattern bindings.
 
-use super::{Field, NodeId, Scopes, SymbolId, Tree};
+use super::{Declaration, Field, NodeId, Parsed, Scopes, SymbolId, Tree};
+use std::collections::HashSet;
+
+impl Parsed {
+    /// Bindings named by the runtime metadata annotations of decorated declarations.
+    pub(crate) fn decorator_metadata_imports(&self) -> HashSet<SymbolId> {
+        let tree = &self.tree;
+        let decorated = |node| !tree.list(node, "decorators").is_empty();
+        let mut imports = HashSet::new();
+        let mut record = |node, field| {
+            let imported = annotation_root(tree, node, field)
+                .and_then(|name| self.scopes.symbol_at(tree.span(name).start))
+                .filter(|&symbol| {
+                    matches!(
+                        self.scopes.symbol(symbol).declaration,
+                        Declaration::Import { .. }
+                    )
+                });
+            if let Some(symbol) = imported {
+                imports.insert(symbol);
+            }
+        };
+        for node in tree.nodes() {
+            match tree.kind(node) {
+                "PropertyDefinition" if decorated(node) && !tree.flag(node, "declare") => {
+                    record(node, "typeAnnotation");
+                }
+                "MethodDefinition" => {
+                    let Some(function) = tree.child(node, "value") else {
+                        continue;
+                    };
+                    if tree.child(function, "body").is_none() {
+                        continue;
+                    }
+                    let params = tree.list(function, "params");
+                    let constructor = tree.text(node, "kind") == Some("constructor");
+                    let class_decorated = constructor
+                        && tree
+                            .parent(node)
+                            .and_then(|body| tree.parent(body))
+                            .is_some_and(decorated);
+                    if !decorated(node)
+                        && !class_decorated
+                        && !params.iter().flatten().any(|&param| {
+                            decorated(param) || decorated(annotated_parameter(tree, param))
+                        })
+                    {
+                        continue;
+                    }
+                    record(function, "returnType");
+                    for param in params.into_iter().flatten() {
+                        record(annotated_parameter(tree, param), "typeAnnotation");
+                    }
+                }
+                _ => {}
+            }
+        }
+        imports
+    }
+}
+
+/// The parameter syntax carrying the top-level annotation used in emitted metadata.
+fn annotated_parameter(tree: &Tree, param: NodeId) -> NodeId {
+    let param = tree.child(param, "parameter").unwrap_or(param);
+    tree.child(param, "left").unwrap_or(param)
+}
+
+/// The lexical root of a directly named type in a runtime metadata position.
+fn annotation_root(tree: &Tree, node: NodeId, field: &str) -> Option<NodeId> {
+    let mut name = tree.child(tree.child(node, field)?, "typeAnnotation")?;
+    while tree.kind(name) == "TSParenthesizedType" {
+        name = tree.child(name, "typeAnnotation")?;
+    }
+    if tree.kind(name) != "TSTypeReference" {
+        return None;
+    }
+    name = tree.child(name, "typeName")?;
+    while tree.kind(name) == "TSQualifiedName" {
+        name = tree.child(name, "left")?;
+    }
+    (tree.kind(name) == "Identifier"
+        && !tree
+            .ancestors(node)
+            .any(|parent| tree.erased_declaration(parent)))
+    .then_some(name)
+}
 
 /// Whether a subtree reads its surrounding invocation's receiver or implicit arguments.
 /// Arrow functions and computed class keys inherit them; ordinary functions, field initializers

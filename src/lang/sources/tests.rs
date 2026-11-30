@@ -9,7 +9,7 @@ fn nuxt_generated_config_never_borrows_working_tree_metadata() {
         ("nuxt.config.ts", b"export default {}"),
         (
             ".nuxt/tsconfig.json",
-            br#"{"compilerOptions":{"paths":{"~/*":["../committed/*"]}},"include":["../**/*"]}"#,
+            br#"{"compilerOptions":{"paths":{"~/*":["../committed/*"]},"verbatimModuleSyntax":true},"include":["../**/*"]}"#,
         ),
         ("run.test.ts", b""),
         ("committed/helper.ts", b"export const value = 1"),
@@ -23,6 +23,16 @@ fn nuxt_generated_config_never_borrows_working_tree_metadata() {
     )
     .unwrap();
     let sources = Sources::committed(catalog.clone());
+    let working = Sources::default();
+    // Looking up a new file by spelling still uses the committed project settings.
+    for (view, path, verbatim) in [
+        (&sources, "run.test.ts", true),
+        (&sources, "untracked.test.ts", true),
+        (&working, "run.test.ts", false),
+    ] {
+        let options = view.emit_options(&root.join(path), &root).unwrap();
+        assert_eq!(options.verbatim, verbatim, "{path}");
+    }
     let committed = sources
         .resolve_file(&root.join("run.test.ts"), "~/helper", &root)
         .unwrap();
@@ -30,7 +40,6 @@ fn nuxt_generated_config_never_borrows_working_tree_metadata() {
         sources.relative(&committed, &root),
         Some(PathBuf::from("committed").join("helper.ts"))
     );
-    let working = Sources::default();
     let present = working
         .resolve_file(&root.join("run.test.ts"), "~/helper", &root)
         .unwrap();
@@ -53,7 +62,11 @@ fn nuxt_generated_config_never_borrows_working_tree_metadata() {
         r#"{"compilerOptions":{"paths":{"~/*":["../present/*"]}},"include":["../**/*"]}"#,
     )
     .unwrap();
-    assert!(Sources::committed(catalog.clone())
+    let sources = Sources::committed(catalog.clone());
+    assert!(sources
+        .emit_options(&root.join("run.test.ts"), &root)
+        .is_none());
+    assert!(sources
         .resolve_file(&root.join("run.test.ts"), "~/helper", &root)
         .is_none());
     assert!(

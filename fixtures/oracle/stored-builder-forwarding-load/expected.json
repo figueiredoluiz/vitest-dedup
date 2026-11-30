@@ -21,6 +21,12 @@
       "wrapperSites": [],
       "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
+    "namespace-load.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "namespace-controls.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
     "pure.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} }
   }
 }

@@ -138,6 +138,8 @@ struct Module<'s> {
     direct_task_calls: HashSet<NodeId>,
     /// The sole dependency allowed by the named builder's receiver proof.
     builder_provider: std::cell::OnceCell<Option<NodeId>>,
+    /// Import preservation and emitted decorator references for the selected TypeScript config.
+    import_emission: std::cell::OnceCell<Option<(bool, HashSet<SymbolId>)>>,
     loads: Vec<u32>,
     values: HashSet<NodeId>,
     /// Bindings declared more than once, replacing their value.
@@ -181,6 +183,7 @@ pub(super) fn analyse(
         registration_bindings: HashMap::new(),
         direct_task_calls: HashSet::new(),
         builder_provider: std::cell::OnceCell::new(),
+        import_emission: std::cell::OnceCell::new(),
         loads: Vec::new(),
         values: HashSet::new(),
         redeclared: HashSet::new(),
@@ -193,23 +196,35 @@ pub(super) fn analyse(
     module.redeclared = module.redeclarations();
     module.evaluates = super::direct_eval(parsed);
     module.rewritten_globals = module.global_writes();
-    let (mut stored_builders, imported_builder_load) =
+    let (mut stored_builders, imported_eager_load) =
         module.collect_origins(modules, depth, imports);
     module.alias_phase = AliasPhase::Settled;
     let inline_builder_load = module.collect_stored_sequence_task_calls(&mut stored_builders);
     let found = module.registrations();
     let mut exports = module.exports(modules, depth, &found, imports, &stored_builders);
-    // A registration outside every wrapper may run while the module loads: at top level, in a
-    // getter or an initializer, or in a function this analysis does not see called.
-    let bodies = module.wrapper_bodies();
-    if imported_builder_load
+    if imported_eager_load
         || inline_builder_load
-        || !module.loads.is_empty()
-        || found
-            .iter()
-            .any(|(_, span, ..)| !bodies.iter().any(|body| body.contains(*span)))
+        || found.iter().any(|(call, _, kind, ..)| {
+            (matches!(
+                kind,
+                SiteKind::Registers(Registers::Test | Registers::Suite | Registers::Bench)
+            ) || module.direct_task_calls.contains(call))
+                && (module.top_level_statement(*call).is_some()
+                    || module.direct_module_initializer(*call))
+        })
     {
-        exports.insert(ON_LOAD.to_owned(), Export::Wrapper(Reach::Tasks));
+        exports.insert(ON_LOAD.to_owned(), Export::EagerLoad);
+    } else if exports.get(ON_LOAD) != Some(&Export::EagerLoad) {
+        // Preserve the existing conservative effect for ordinary imports: a registration
+        // outside a wrapper may run in a getter, an initializer or an untracked invocation.
+        let bodies = module.wrapper_bodies();
+        if !module.loads.is_empty()
+            || found
+                .iter()
+                .any(|(_, span, ..)| !bodies.iter().any(|body| body.contains(*span)))
+        {
+            exports.insert(ON_LOAD.to_owned(), Export::Wrapper(Reach::Tasks));
+        }
     }
     let calls: HashMap<NodeId, SiteKind> = found
         .iter()
@@ -1342,9 +1357,54 @@ impl<'s> Module<'s> {
                 .is_some_and(|selected| self.fixture_extension_result(result, &selected))
     }
 
+    /// Whether a static import can survive the TypeScript transform.
+    fn import_retained(&self, specifiers: &[Option<NodeId>], modules: &Modules) -> bool {
+        if !self.parsed.typescript || specifiers.is_empty() {
+            return true;
+        }
+        let tree = self.tree;
+        let mut bindings = specifiers
+            .iter()
+            .flatten()
+            .filter(|&&specifier| tree.text(specifier, "importKind") != Some("type"))
+            .filter_map(|&specifier| tree.child(specifier, "local"))
+            .filter_map(|local| self.declares(local));
+        if bindings.clone().any(|symbol| {
+            self.parsed.jsx_imports.contains(&Some(symbol))
+                || self
+                    .parsed
+                    .scopes
+                    .symbol(symbol)
+                    .references
+                    .iter()
+                    .any(|reference| {
+                        reference.value
+                            && reference.node.is_none_or(|node| {
+                                !tree
+                                    .ancestors(node)
+                                    .any(|parent| tree.erased_declaration(parent))
+                            })
+                    })
+        }) {
+            return true;
+        }
+        let emission = self.import_emission.get_or_init(|| {
+            let emit = modules.sources.emit_options(self.path, self.setting.root)?;
+            let metadata = if emit.decorator_metadata && !emit.verbatim {
+                self.parsed.decorator_metadata_imports()
+            } else {
+                HashSet::new()
+            };
+            Some((emit.verbatim, metadata))
+        });
+        emission.as_ref().is_none_or(|(verbatim, metadata)| {
+            *verbatim || bindings.any(|symbol| metadata.contains(&symbol))
+        })
+    }
+
     /// Records which imported bindings are the API, its namespace, or a wrapper another module
-    /// exports, then the aliases derived from them. Returns proved stored imports and whether a
-    /// direct call of one can register during this dependency's evaluation.
+    /// exports, then the aliases derived from them. Returns proved stored imports and the eager
+    /// task effect of loading a dependency or calling an imported builder during evaluation.
     fn collect_origins(
         &mut self,
         modules: &mut Modules,
@@ -1353,6 +1413,7 @@ impl<'s> Module<'s> {
     ) -> (HashSet<SymbolId>, bool) {
         let tree = self.tree;
         let mut stored_imports = Vec::new();
+        let mut eager_dependency = false;
         for statement in tree.list(tree.root(), "body").into_iter().flatten() {
             if tree.kind(statement) != "ImportDeclaration"
                 || tree.text(statement, "importKind") == Some("type")
@@ -1366,21 +1427,26 @@ impl<'s> Module<'s> {
                 continue;
             };
             let api = self.setting.dialect.is_api_module(source);
+            let specifiers = tree.list(statement, "specifiers");
+            if !api && !self.import_retained(&specifiers, modules) {
+                continue;
+            }
             let wrapper_exports = if api {
                 None
             } else {
                 modules.project_exports(self.path, source, self.setting, depth + 1, imports)
             };
-            if wrapper_exports
-                .as_ref()
-                .is_some_and(|exports| exports.contains_key(ON_LOAD))
-            {
-                self.loads.push(tree.span(statement).start);
-            }
             if !api && wrapper_exports.as_ref().is_none_or(HashMap::is_empty) {
                 continue;
             }
-            for specifier in tree.list(statement, "specifiers").into_iter().flatten() {
+            if let Some(load) = wrapper_exports
+                .as_ref()
+                .and_then(|exports| exports.get(ON_LOAD))
+            {
+                self.loads.push(tree.span(statement).start);
+                eager_dependency |= *load == Export::EagerLoad;
+            }
+            for specifier in specifiers.into_iter().flatten() {
                 if tree.text(specifier, "importKind") == Some("type") {
                     continue;
                 }
@@ -1440,7 +1506,7 @@ impl<'s> Module<'s> {
                         {
                             stored_imports.push((source, symbol));
                         }
-                        Some(Export::StoredSequenceBuilder) | None => {}
+                        Some(Export::StoredSequenceBuilder | Export::EagerLoad) | None => {}
                     },
                 }
             }
@@ -1456,7 +1522,7 @@ impl<'s> Module<'s> {
         }
         let mut builders = HashSet::new();
         if stored_imports.is_empty() {
-            return (builders, false);
+            return (builders, eager_dependency);
         }
         let provider = self.isolated_builder_dependency();
         let mut first_load_call = None;
@@ -1486,7 +1552,7 @@ impl<'s> Module<'s> {
         }
         // A preceding top-level terminator also blocks every later direct call.
         let registers_on_load = first_load_call.is_some_and(|call| !self.unreachable(call));
-        (builders, registers_on_load)
+        (builders, eager_dependency || registers_on_load)
     }
 
     /// Match direct invocations against the same export summaries named imports use. A read of a
@@ -1548,7 +1614,9 @@ impl<'s> Module<'s> {
                 Some(call)
             });
             if inline_export {
-                registers_on_load |= calls.any(|call| self.top_level_statement(call).is_some());
+                registers_on_load |= calls.any(|call| {
+                    self.top_level_statement(call).is_some() && !self.unreachable(call)
+                });
             } else {
                 self.direct_task_calls.extend(calls);
             }
@@ -3044,10 +3112,16 @@ impl<'s> Module<'s> {
                         .child(statement, "source")
                         .and_then(|s| tree.text(s, "value"));
                     if let Some(source) = source {
+                        let named = specifiers(tree, statement);
+                        // Inline types are erased by the transform. An explicit empty list
+                        // retains the dependency load.
+                        if named.is_empty() && !tree.list(statement, "specifiers").is_empty() {
+                            continue;
+                        }
                         if let Some(module) =
                             dialect.api_modules.iter().copied().find(|m| *m == source)
                         {
-                            for (local, exported) in specifiers(tree, statement) {
+                            for (local, exported) in named {
                                 if let Some(registration) =
                                     dialect.registration(&export_name(tree, local))
                                 {
@@ -3072,17 +3146,21 @@ impl<'s> Module<'s> {
                         ) else {
                             continue;
                         };
-                        // Re-exporting any name loads the module, and whatever it registers then.
-                        if theirs.contains_key(ON_LOAD) {
-                            add(ON_LOAD.to_owned(), Export::Wrapper(Reach::Tasks));
+                        if let Some(&load) = theirs.get(ON_LOAD) {
+                            add(ON_LOAD.to_owned(), load);
                         }
-                        for (local, exported) in specifiers(tree, statement) {
+                        for (local, exported) in named {
                             let local = export_name(tree, local);
                             let exported = export_name(tree, exported);
-                            if let Some(&export) = theirs.get(&local).filter(|&&export| {
-                                export != Export::StoredSequenceBuilder
-                                    || self.isolated_builder_dependency() == Some(source)
-                            }) {
+                            if let Some(&export) =
+                                theirs.get(&local).filter(|&&export| match export {
+                                    Export::StoredSequenceBuilder => {
+                                        self.isolated_builder_dependency() == Some(source)
+                                    }
+                                    Export::EagerLoad => false,
+                                    _ => true,
+                                })
+                            {
                                 add(exported.clone(), export);
                             }
                             if theirs.contains_key(&unreadable_fixture_export(&local)) {
@@ -3162,11 +3240,26 @@ impl<'s> Module<'s> {
                     else {
                         continue;
                     };
-                    let name = tree.child(statement, "exported");
-                    if let (Some(name), true) = (name, dialect.is_api_module(source)) {
-                        add(export_name(tree, name), Export::Namespace);
-                    }
-                    if name.is_some() {
+                    if let Some(name) = tree.child(statement, "exported") {
+                        if dialect.is_api_module(source) {
+                            add(export_name(tree, name), Export::Namespace);
+                        } else if depth > 0
+                            && modules
+                                .project_exports(
+                                    self.path,
+                                    source,
+                                    self.setting,
+                                    depth + 1,
+                                    imports,
+                                )
+                                .is_some_and(|exports| {
+                                    exports.get(ON_LOAD) == Some(&Export::EagerLoad)
+                                })
+                        {
+                            // Re-exporting a namespace loads its source module. Its members still
+                            // need their own callability proof.
+                            add(ON_LOAD.to_owned(), Export::EagerLoad);
+                        }
                         continue;
                     }
                     let theirs = if let Some(module) =
@@ -3212,6 +3305,9 @@ impl<'s> Module<'s> {
         }
         // Explicit known exports win independently of declaration order. Spelled-but-unproved
         // values already made the corresponding star conservative above.
+        if star_exports.get(ON_LOAD) == Some(&Export::EagerLoad) {
+            exports.insert(ON_LOAD.to_owned(), Export::EagerLoad);
+        }
         star_exports.extend(exports);
         star_exports
     }

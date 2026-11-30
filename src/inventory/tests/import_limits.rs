@@ -40,7 +40,7 @@ fn retained_import_syntax_uses_current_source() {
     let _ = read(root, "import './shared';", &mut modules);
     assert!(take_unread_imports());
     assert!(modules.work.parsed_imports.is_empty());
-    assert_eq!(modules.work.parsed_import_bytes, 0);
+    assert_eq!(modules.work.retained_bytes, 0);
 }
 
 /// A retained export result stops replaying when its child no longer resolves.
@@ -458,6 +458,146 @@ fn import_cycle_retains_existing_within_bound_handling() {
     assert!(found.import_limit.is_none());
     assert_eq!(modules.work.analyses, 2);
     assert!(modules.active.is_empty());
+}
+
+/// Namespace re-exports share the import depth limit and do not turn a neutral load into a site.
+#[test]
+fn namespace_reexport_loads_use_the_import_depth_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut bytes = 0;
+    for link in 0..MAX_DEPTH {
+        let source = format!("export * as ns from './chain{}';", link + 1);
+        bytes += source.len();
+        fs::write(root.join(format!("chain{link}.ts")), source).unwrap();
+    }
+    fs::write(
+        root.join(format!("chain{MAX_DEPTH}.ts")),
+        "export const neutral = 1;",
+    )
+    .unwrap();
+    let source = "import './chain0'; import { test } from 'vitest'; test('visible', () => {});";
+    let mut modules = Modules::default();
+    let far = read(root, source, &mut modules);
+    assert_limit(
+        &far,
+        ImportLimitKind::Depth,
+        &format!("chain{MAX_DEPTH}.ts"),
+        MAX_DEPTH + 1,
+        MAX_DEPTH,
+        bytes,
+    );
+    let near = source.replace("./chain0", &format!("./chain{}", MAX_DEPTH - 1));
+    let near = read(root, &near, &mut modules);
+    assert_eq!(near.sites.len(), 1);
+    assert!(near.loads.is_empty());
+    assert!(near.import_limit.is_none());
+
+    fs::write(
+        root.join("type-bridge.ts"),
+        "export { type ns } from './chain0';",
+    )
+    .unwrap();
+    let results: Vec<_> = [
+        ("import { type ns } from './chain0'", 0),
+        ("import { ns } from './chain0'", 0),
+        ("import * as ns from './chain0'; type T = typeof ns", 0),
+        ("import './type-bridge'", 1),
+    ]
+    .into_iter()
+    .map(|(edge, expected)| {
+        let mut modules = Modules::default();
+        let source = source.replacen("import './chain0'", edge, 1);
+        let found = read(root, &source, &mut modules);
+        assert_eq!(found.sites.len(), 1);
+        assert!(found.loads.is_empty());
+        (edge, found.import_limit, modules.work.analyses, expected)
+    })
+    .collect();
+    assert!(
+        results
+            .iter()
+            .all(|(_, limit, actual, expected)| limit.is_none() && actual == expected),
+        "{results:#?}"
+    );
+}
+
+/// Entering a namespace cycle from either side preserves a proved load through a warm cache.
+#[test]
+fn namespace_reexport_loads_are_stable_across_cycle_entry_points() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("a.ts"),
+        "export * as ns from './b'; import { test } from 'vitest'; test('loaded', () => {});",
+    )
+    .unwrap();
+    fs::write(root.join("b.ts"), "export * as ns from './a';").unwrap();
+    for order in [["a", "b"], ["b", "a"]] {
+        let mut modules = Modules::default();
+        for entry in order {
+            let source = format!(
+                "import './{entry}'; import {{ test }} from 'vitest'; test('visible', () => {{}});"
+            );
+            let found = read(root, &source, &mut modules);
+            assert_eq!(found.sites.len(), 1);
+            assert_eq!(found.loads.len(), 1, "{order:?} through {entry}");
+            assert!(found.import_limit.is_none());
+            assert!(modules.active.is_empty());
+        }
+        let import = format!("import './{}';\n", order[0]);
+        let source = format!(
+            "{}import {{ test }} from 'vitest'; test('visible', () => {{}});",
+            import.repeat(MAX_IMPORT_ANALYSES + 1)
+        );
+        let found = read(root, &source, &mut modules);
+        assert!(found.import_limit.is_none(), "{:?}", found.import_limit);
+        assert_eq!(found.sites.len(), 1);
+        assert_eq!(found.loads.len(), MAX_IMPORT_ANALYSES + 1);
+        assert_eq!(modules.work.analyses, 2);
+        assert_eq!(modules.work.retained_bytes, 0);
+    }
+    let nested = "import './b';\n".repeat(MAX_IMPORT_ANALYSES + 1);
+    fs::write(
+        root.join("a.ts"),
+        format!("{nested}import {{ test }} from 'vitest'; test('loaded', () => {{}});"),
+    )
+    .unwrap();
+    let mut modules = Modules::default();
+    let root_import = "import './a'; import { test } from 'vitest'; test('visible', () => {});";
+    let found = read(root, root_import, &mut modules);
+    assert!(found.import_limit.is_none(), "{:?}", found.import_limit);
+    assert_eq!(found.sites.len(), 1);
+    assert_eq!(found.loads.len(), 1);
+    assert_eq!(modules.work.analyses, 2);
+    assert_eq!(modules.work.retained_bytes, 0);
+
+    let mut fanout = String::new();
+    for n in 0..MAX_IMPORT_ANALYSES / 2 {
+        fs::write(root.join(format!("x{n}.ts")), format!("import './y{n}';")).unwrap();
+        fs::write(root.join(format!("y{n}.ts")), format!("import './x{n}';")).unwrap();
+        fanout.push_str(&format!("import './x{n}';\n"));
+    }
+    fanout.push_str("import './a';\n");
+    for nested in [false, true] {
+        let source = if nested {
+            fs::write(root.join("fanout.ts"), &fanout).unwrap();
+            root_import.replace("./a", "./fanout")
+        } else {
+            format!("{fanout}import {{ test }} from 'vitest'; test('visible', () => {{}});")
+        };
+        let mut modules = Modules::default();
+        let found = read(root, &source, &mut modules);
+        assert!(
+            found.import_limit.is_none(),
+            "{nested}: {:?}",
+            found.import_limit
+        );
+        assert_eq!(found.sites.len(), 1);
+        assert_eq!(found.loads.len(), 1);
+        assert_eq!(modules.work.prior_analyses, MAX_IMPORT_ANALYSES);
+        assert_eq!(modules.work.retained_bytes, 0);
+    }
 }
 
 /// Local and exported runner readers consume the recorded import refusal before making a plan.

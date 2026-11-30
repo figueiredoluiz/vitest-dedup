@@ -2,9 +2,9 @@
 
 use super::scopes::{Declaration, Imported, Name, Reference, Scopes, Symbol, SymbolId};
 use super::tree::{NodeId, Span, Tree};
-use super::{Parsed, Refusal};
+use super::{EmitOptions, Parsed, Refusal};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::ModuleExportName;
+use oxc_ast::ast::{ModuleExportName, Program};
 use oxc_ast::AstKind;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Parses `source` and builds its owned tree and scopes.
-pub(super) fn parse(path: &Path, source: &str) -> Result<Parsed, Refusal> {
+pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
     let source_type = SourceType::from_path(path).map_err(|_| Refusal::UnsupportedSource)?;
     if super::limits::parse_refusal(source).is_some() {
         return Err(Refusal::SourceLimit);
@@ -39,11 +39,91 @@ pub(super) fn parse(path: &Path, source: &str) -> Result<Parsed, Refusal> {
         .build(program)
         .semantic;
     let scopes = scopes(&semantic, &tree);
+    let jsx_imports = if source_type.is_typescript() && source_type.is_jsx() {
+        jsx_imports(program, &semantic, &tree, emit)
+    } else {
+        [None, None]
+    };
     Ok(Parsed {
         tree,
         scopes,
+        typescript: source_type.is_typescript(),
+        jsx_imports,
         parse_errors: parsed.diagnostics.len(),
     })
+}
+
+/// The imported bindings referenced by an implicit JSX factory or fragment identifier.
+fn jsx_imports(
+    program: &Program<'_>,
+    semantic: &Semantic<'_>,
+    tree: &Tree,
+    emit: &EmitOptions,
+) -> [Option<SymbolId>; 2] {
+    let jsx = emit.jsx.as_deref();
+    let mut automatic = matches!(jsx, Some("react-jsx" | "react-jsxdev"));
+    let mut factory = ("React.createElement", false);
+    let mut fragment = ("React.Fragment", false);
+    if jsx == Some("react") {
+        factory.0 = emit.factory.as_deref().unwrap_or(factory.0);
+        fragment.0 = emit.fragment.as_deref().unwrap_or(fragment.0);
+    }
+    let first = program
+        .body
+        .first()
+        .map_or(program.span.end, |statement| statement.span().start);
+    for comment in program
+        .comments
+        .iter()
+        .take_while(|comment| comment.span.end <= first)
+    {
+        let contents = comment.content_span();
+        let Some(body) = program
+            .source_text
+            .get(contents.start as usize..contents.end as usize)
+        else {
+            continue;
+        };
+        let mut words = body.split_whitespace();
+        while let Some(word) = words.next() {
+            match (word.trim_start_matches('*'), words.clone().next()) {
+                ("@jsxRuntime", Some("automatic")) => automatic = true,
+                ("@jsxRuntime", Some("classic")) => automatic = false,
+                ("@jsx", Some(name)) => factory = (name, true),
+                ("@jsxFrag", Some(name)) => fragment = (name, true),
+                _ => {}
+            }
+        }
+    }
+    if automatic {
+        return [None, None];
+    }
+    let scoping = semantic.scoping();
+    let find_import = |(factory, pragma): (&str, bool), fragments_only: bool| {
+        let root = factory.split('.').next()?.into();
+        let symbol = scoping.get_root_binding(root)?;
+        if !scoping.symbol_flags(symbol).is_import() {
+            return None;
+        }
+        semantic
+            .nodes()
+            .iter()
+            .any(|node| {
+                let kind = node.kind();
+                (matches!(kind, AstKind::JSXFragment(_))
+                    || (!fragments_only && matches!(kind, AstKind::JSXElement(_))))
+                    && (pragma || scoping.find_binding(node.scope_id(), root) == Some(symbol))
+                    && tree
+                        .find(span(kind.span()), &["JSXElement", "JSXFragment"])
+                        .is_some_and(|jsx| {
+                            !tree
+                                .ancestors(jsx)
+                                .any(|parent| tree.erased_declaration(parent))
+                        })
+            })
+            .then_some(owned(symbol))
+    };
+    [find_import(factory, false), find_import(fragment, true)]
 }
 
 /// The owned span of an oxc span.
@@ -101,6 +181,7 @@ fn scopes(semantic: &Semantic, tree: &Tree) -> Scopes {
                         node: tree.find(at, &["Identifier", "JSXIdentifier"]),
                         span: at,
                         write: reference.is_write(),
+                        value: reference.flags().is_value(),
                     }
                 })
                 .collect();
