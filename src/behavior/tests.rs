@@ -11,6 +11,39 @@ use crate::model::sha256_128;
 use crate::normal::CallbackForm;
 use std::collections::HashMap;
 
+/// Trace tags follow a binding's first declaration occurrence, even with repeated syntax or reads.
+#[test]
+fn binding_names_keep_their_trace_positions() {
+    for (pattern, expected) in [
+        ("{ first, second, third }", vec!["first", "second", "third"]),
+        (
+            "[first, , { b: second }, ...rest]",
+            vec!["first", "second", "rest"],
+        ),
+        ("{ [key]: first, second = first }", vec!["first", "second"]),
+        (
+            "[first = ((inner) => inner)(key), last]",
+            vec!["first", "inner", "last"],
+        ),
+    ] {
+        let source = format!("const key = 'a'; const {pattern} = values;");
+        let parsed = crate::lang::parse(std::path::Path::new("binding.ts"), &source).unwrap();
+        let tree = &parsed.tree;
+        let pattern = tree
+            .nodes()
+            .filter_map(|node| super::binding_of(tree, node))
+            .map(|(target, _)| target)
+            .find(|&target| matches!(tree.kind(target), "ArrayPattern" | "ObjectPattern"))
+            .unwrap();
+        let names = super::bound_names(&parsed, pattern, &mut Default::default()).unwrap();
+        let actual: Vec<_> = names
+            .iter()
+            .map(|&symbol| parsed.scopes.symbol(symbol).name.as_str())
+            .collect();
+        assert_eq!(actual, expected, "{source}");
+    }
+}
+
 /// Runtime-different owned pairs never supply equal complete traces; safe extraction still does.
 #[test]
 fn owned_trace_soundness_preserves_runtime_distinctions() {
@@ -190,6 +223,7 @@ fn events(
                     callback.function.unwrap_or(callback.argument),
                     HashMap::new(),
                     false,
+                    &mut Default::default(),
                 );
                 Some((title, (events, complete, form)))
             })

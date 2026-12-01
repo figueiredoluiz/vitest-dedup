@@ -208,6 +208,8 @@ impl Engine {
             exports,
             sources,
             diagnostics,
+            binding_work,
+            diagnostic_binding_work,
         } = run;
         EngineBytes {
             cases: retained.cases.saturating_add(
@@ -254,7 +256,9 @@ impl Engine {
                 .saturating_add(unresolved.heap_bytes())
                 .saturating_add(empty_tables.heap_bytes())
                 .saturating_add(containers.heap_bytes())
-                .saturating_add(diagnostics.heap_bytes()),
+                .saturating_add(diagnostics.heap_bytes())
+                .saturating_add(binding_work.heap_bytes())
+                .saturating_add(diagnostic_binding_work.heap_bytes()),
         }
     }
 

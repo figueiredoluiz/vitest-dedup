@@ -380,6 +380,8 @@ impl FileCorpus {
 pub struct Run {
     sources: lang::Sources,
     diagnostics: bool,
+    binding_work: crate::behavior::BindingWork,
+    diagnostic_binding_work: crate::behavior::BindingWork,
     modules: inventory::Modules,
     exports: normal::Exports,
 }
@@ -392,6 +394,8 @@ impl Run {
             exports: normal::Exports::with_sources(sources.clone()),
             sources,
             diagnostics: false,
+            binding_work: Default::default(),
+            diagnostic_binding_work: Default::default(),
         }
     }
 
@@ -537,6 +541,8 @@ pub fn file(
     run: &mut Run,
 ) -> Result<FileCorpus, Refusal> {
     let parsed = lang::parse_project(path, source, &run.sources, setting.root)?;
+    run.binding_work = Default::default();
+    run.diagnostic_binding_work = Default::default();
     read_parsed(path, source, setting, run, &parsed, None)
 }
 
@@ -1332,28 +1338,70 @@ fn read_parsed(
             let parameterization_uncertain = module_normalizer
                 .unwrap_or(normalizer)
                 .parameterization_uncertain(body);
-            let mut traced: Vec<(String, crate::behavior::Trace, normal::CallbackForm)> =
-                Vec::new();
-            let mut truncated = false;
+            // A fully bound table row compares with the same test written out directly.
+            let chain_for = |every| {
+                if table && every {
+                    &modifiers.untabled
+                } else {
+                    &modifiers.chain
+                }
+            };
+            let row_keys: Option<Vec<[u64; 3]>> = rows
+                .iter()
+                .map(|(bound, every, unbound)| {
+                    normalizer.take_truncated();
+                    let rendered = normalizer.substituted(body, bound.clone(), *every);
+                    if normalizer.take_truncated() {
+                        return None;
+                    }
+                    let chain = chain_for(*every);
+                    let key = format!(
+                        "{chain}{fails}\u{1}{options}\u{1}{unbound}\u{1}{rendered}\u{1}{context}"
+                    );
+                    Some([
+                        digest(&key),
+                        digest(&format!("{key}\u{1}{module_context}")),
+                        digest(&rendered),
+                    ])
+                })
+                .collect();
+            let Some(row_keys) = row_keys else {
+                tests.extend(excluded(Exclusion::TruncatedBody));
+                continue;
+            };
             // The trace walks the function itself, not the argument as written: a parenthesized or
             // type-wrapped callback would otherwise read as a body with no statements in it.
             let traced_body = function.unwrap_or(body);
-            for (bound, every, _) in &rows {
-                // Cleared first: the flag is shared, and only this render decides this test.
-                normalizer.take_truncated();
-                let normal_body = normalizer.substituted(body, bound.clone(), *every);
-                truncated |= normalizer.take_truncated();
-                let (trace, callback_form) =
-                    crate::behavior::trace(normalizer, parsed, traced_body, bound.clone(), *every);
-                traced.push((normal_body, trace, callback_form));
-            }
-            if truncated {
-                tests.extend(excluded(Exclusion::TruncatedBody));
-                continue;
-            }
-            for (index, ((_, every, unbound), (normal_body, trace, callback_form))) in
-                rows.iter().zip(traced).enumerate()
+            let retain_tests = frame.as_ref().is_none_or(|frame| !frame.diagnostic_only);
+            let emit_views = retain_tests && run.diagnostics;
+            for (index, ((bound, every, unbound), [key, module_key, body_digest])) in
+                rows.iter().zip(row_keys).enumerate()
             {
+                let exclusion = modifiers.rows.as_ref().and_then(|rows| {
+                    (matches!(rows[index].value, normal::Row::Fields(_)) && !unbound.is_empty())
+                        .then_some(Exclusion::UnprovedTableRow)
+                });
+                let (trace, callback_form) = if retain_tests && (exclusion.is_none() || emit_views)
+                {
+                    let work = if exclusion.is_none() {
+                        &mut run.binding_work
+                    } else {
+                        &mut run.diagnostic_binding_work
+                    };
+                    crate::behavior::trace_within(
+                        normalizer,
+                        parsed,
+                        traced_body,
+                        bound.clone(),
+                        *every,
+                        work,
+                    )
+                } else {
+                    (
+                        crate::behavior::Trace::default(),
+                        normalizer.callback_form(traced_body),
+                    )
+                };
                 let name =
                     comparison_name(modifiers.rows.as_ref().and_then(|rows| rows.get(index)));
                 let full_title = table_site(site)
@@ -1377,19 +1425,11 @@ fn read_parsed(
                     }
                     Some(digest(&identity))
                 })();
-                // A row whose every parameter is bound is the test it would be written out as.
-                let chain = if table && rows[index].1 {
-                    &modifiers.untabled
-                } else {
-                    &modifiers.chain
-                };
-                let key = format!(
-                    "{chain}{fails}\u{1}{options}\u{1}{unbound}\u{1}{normal_body}\u{1}{context}"
-                );
+                let chain = chain_for(*every);
                 let form = callback_form.token();
                 let parameterization_eligible =
                     trace.complete && !parameterization_uncertain && trace.ordinary_events != 0;
-                let shape = (parameterization_eligible || run.diagnostics).then(|| {
+                let shape = (parameterization_eligible || emit_views).then(|| {
                     let bound = modifiers
                         .rows
                         .as_ref()
@@ -1410,10 +1450,10 @@ fn read_parsed(
                         "{chain}{fails}\u{1}{options}\u{1}{unbound}\u{1}{shape}\u{1}{context}"
                     ))
                 });
-                let views = run.diagnostics.then(|| {
+                let views = emit_views.then(|| {
                     let (shape, complete) = shape.as_ref().expect("diagnostic shape was rendered");
                     Box::new(records::Views {
-                        body: digest(&normal_body),
+                        body: body_digest,
                         shape: complete.then(|| digest(shape)),
                         trace: trace
                             .complete
@@ -1431,9 +1471,9 @@ fn read_parsed(
                     views,
                     row: modifiers.rows.as_ref().map(|rows| rows[index].index),
                     row_class,
-                    key: digest(&key),
-                    module_key: digest(&format!("{key}\u{1}{module_context}")),
-                    body: digest(&normal_body),
+                    key,
+                    module_key,
+                    body: body_digest,
                     parameterization_key,
                     trace: trace.events,
                     ordinary_events: trace.ordinary_events,
@@ -1450,10 +1490,7 @@ fn read_parsed(
                     full_title,
                     inert: record.inert,
                     may_skip,
-                    exclusion: modifiers.rows.as_ref().and_then(|rows| {
-                        (matches!(rows[index].value, normal::Row::Fields(_)) && !unbound.is_empty())
-                            .then_some(Exclusion::UnprovedTableRow)
-                    }),
+                    exclusion,
                     ..record.clone()
                 });
             }
@@ -1668,8 +1705,8 @@ fn read_parsed(
             &hooks,
             &mut normalizer,
             setting.dialect,
-            source,
-            &lines,
+            (source, &lines),
+            &mut run.diagnostic_binding_work,
         )
     } else {
         Vec::new()

@@ -3331,7 +3331,7 @@
           ],
           "locations": [
             "cart.test.ts:19",
-            "cart.test.ts:24"
+            "cart.test.ts:25"
           ]
         },
         {
@@ -3342,8 +3342,8 @@
             "cart > applies the coupon and recalculates"
           ],
           "locations": [
-            "cart.test.ts:30",
-            "cart.test.ts:36"
+            "cart.test.ts:32",
+            "cart.test.ts:38"
           ]
         }
       ],
@@ -10033,6 +10033,10 @@
           "titles": [
             "before one",
             "before two"
+          ],
+          "locations": [
+            "run.test.ts:12",
+            "run.test.ts:18"
           ]
         },
         {
@@ -10041,6 +10045,10 @@
           "titles": [
             "within one",
             "within two"
+          ],
+          "locations": [
+            "run.test.ts:24",
+            "run.test.ts:29"
           ]
         }
       ],
