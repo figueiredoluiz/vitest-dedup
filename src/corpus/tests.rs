@@ -3034,6 +3034,32 @@ fn owned_wrapped_sparse_tables_keep_rows_and_original_indexes() {
     assert_owned_row_findings(corpus, &expected.map(|title| (title, 2)));
 }
 
+/// Repeated mock aliases in the owned project retain the exact duplicate with bounded resolution.
+#[test]
+fn mock_alias_corpus_keeps_the_finding_with_one_lookup_per_binding() {
+    let source =
+        include_str!("../../fixtures/recall/duplicate-test-with-mock-aliases/case.test.ts");
+    let dep = include_str!("../../fixtures/recall/duplicate-test-with-mock-aliases/dep.ts");
+    crate::inventory::take_mock_bindings();
+    let corpus = corpora(
+        &[("case.test.ts", source), ("dep.ts", dep)],
+        &["case.test.ts"],
+    )
+    .remove(0);
+    assert_eq!(corpus.tests.len(), 3);
+    assert!(corpus.tests.iter().all(|case| case.exclusion.is_none()));
+    let findings = owned_findings("case.test.ts", corpus).findings;
+    let [duplicate] = findings.as_slice() else {
+        panic!("expected one duplicate, got {findings:?}");
+    };
+    assert_eq!(duplicate.rule, crate::model::Rule::DuplicateTest);
+    assert_eq!(
+        duplicate.titles,
+        ["reads the value", "reads the same value"]
+    );
+    assert_eq!(crate::inventory::take_mock_bindings(), 4);
+}
+
 /// Run rules over already-counted owned cases with the built-in severities.
 fn owned_findings(path: &str, corpus: FileCorpus) -> crate::rules::Outcome {
     owned_outcome(vec![(path, corpus)])

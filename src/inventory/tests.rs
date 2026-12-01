@@ -439,6 +439,39 @@ fn non_hoisted_mocks_are_found_only_through_stable_vitest_bindings() {
     );
 }
 
+/// Repeated receivers share a symbol classification in every mock inventory pass.
+#[test]
+fn mock_aliases_classify_each_binding_once_per_module() {
+    for (origin, expected_calls) in [("vitest", 5), ("./ordinary", 0)] {
+        let source = format!(
+            "import {{vi as tools}} from '{origin}'; import * as framework from '{origin}';
+             const first = tools, second = first;
+             second.mock('./a'); first.unmock('./a'); second.mock('./b', () => ({{}}));
+             framework.vi.mock('./c'); framework.vitest.unmock('./c'); framework.mock('./d');
+             const copy = framework; copy.vi.mock('./e');"
+        );
+        super::module::take_mock_bindings();
+        let (found, parsed) = inventory_with_tree(&source, &[], false);
+        let work = super::module::take_mock_bindings();
+        assert_eq!(parsed.parse_errors, 0);
+        assert!(!found.non_hoisted_mock);
+        assert!(!found.unreadable_mock_factory);
+        assert_eq!(found.in_place_mocks.len(), expected_calls);
+        if expected_calls != 0 {
+            let calls: Vec<_> = found
+                .in_place_mocks
+                .iter()
+                .map(|m| m.callee.as_str())
+                .collect();
+            assert_eq!(
+                calls,
+                ["vi.mock", "vi.unmock", "vi.mock", "vi.mock", "vi.unmock"]
+            );
+        }
+        assert_eq!(work, 4, "{origin}");
+    }
+}
+
 #[test]
 fn unreachable_fixture_extensions_do_not_refuse_the_module() {
     let found = inventory_of(

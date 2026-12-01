@@ -11,6 +11,8 @@
 //! API names are read from the [`Dialect`]; this module spells none.
 
 mod module;
+#[cfg(test)]
+pub(crate) use module::take_mock_bindings;
 mod reach;
 pub mod runners;
 

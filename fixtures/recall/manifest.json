@@ -9276,6 +9276,24 @@
       ]
     },
     {
+      "name": "duplicate-test-with-mock-aliases",
+      "path": "duplicate-test-with-mock-aliases",
+      "rule": "duplicate-test",
+      "role": "positive",
+      "origin": "synthetic",
+      "verdict": "generated",
+      "classifiedAt": "2026-12-01",
+      "expectedTests": 3,
+      "expectedIncomplete": false,
+      "expectedUnresolved": 0,
+      "expectedFindings": [
+        { "rule": "duplicate-test", "severity": "error", "locations": ["case.test.ts:11", "case.test.ts:12"] }
+      ],
+      "expectedAbsent": [
+        { "rule": "duplicate-test", "locations": ["case.test.ts:11", "case.test.ts:13"] }
+      ]
+    },
+    {
       "name": "vitest-api-spelled-vi-alias",
       "path": "vitest-api-spelled-vi-alias",
       "rule": "cross-file-duplicate",
