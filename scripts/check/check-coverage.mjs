@@ -177,6 +177,7 @@ const RUST_MODULES = {
   'src/package_json.rs': 94,
   'src/prerequisites.rs': 99,
   'src/modes.rs': 97,
+  'src/modes/listing.rs': 94.6,
   // Initial Git catalog measurement: 89.67% (269/300 lines); defensive plumbing failures count.
   'src/modes/revision.rs': 89,
   // `src/reporters.rs` is the module root: the `Reporter` trait, the dispatch table, and the shared

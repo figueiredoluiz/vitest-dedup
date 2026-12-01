@@ -18,6 +18,11 @@ destination-symlink and failure handling as file reports. It is refused when the
 represented caller in a file changed since that revision. Findings withheld this way force
 `incomplete`: they are real, were found, and are not in this report.
 
+Tracked changes and untracked paths share the `--max-memory` budget. If the complete path
+listing exceeds it, the command stops with exit 2 before analysis. Raise the budget or pass
+`--no-memory-cap` to remove the aggregate limit. Each Git path record, including its terminator,
+must fit in 128 KiB.
+
 Git-backed modes use local objects and ignore inherited `GIT_*` command/repository settings and
 replacement refs. They retain file-based Git settings, including ignores, line endings and linked
 worktrees. Commands do not refresh the index or fetch missing objects. Changed-file comparison does

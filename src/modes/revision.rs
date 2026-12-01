@@ -4,14 +4,10 @@ use crate::lang::{SourceKind, SourceTree};
 use crate::memory::HeapBytes;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-/// A bounded listing entry accommodates supported OS path lengths without unbounded buffering.
-const MAX_ENTRY_BYTES: u64 = 128 * 1024;
 
 /// Immutable content identity and filesystem type, never a path passed to cat-file.
 #[derive(Debug)]
@@ -94,59 +90,13 @@ impl RevisionFiles {
         };
         files.directory(files.root.clone());
         files.check_budget(budget)?;
-        let mut listing = Listing(
+        super::listing::visit(
             git_at(&files.root)
                 .args(["ls-tree", "--full-tree", "-r", "-l", "-z", "--"])
-                .arg(&files.commit)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()?,
-        );
-        let stderr = super::drain_stderr(
-            listing
-                .0
-                .stderr
-                .take()
-                .context("listing stderr is missing")?,
-        );
-        let mut pipe = io::BufReader::new(
-            listing
-                .0
-                .stdout
-                .take()
-                .context("listing stdout is missing")?,
-        );
-        let parsed = (|| -> Result<()> {
-            loop {
-                let mut entry = Vec::new();
-                if (&mut pipe)
-                    .take(MAX_ENTRY_BYTES + 1)
-                    .read_until(0, &mut entry)?
-                    == 0
-                {
-                    break;
-                }
-                if entry.len() as u64 > MAX_ENTRY_BYTES || entry.pop() != Some(0) {
-                    bail!(
-                        "base revision tree entry exceeds the path byte limit or is unterminated"
-                    );
-                }
-                files.insert(&entry, budget)?;
-            }
-            Ok(())
-        })();
-        if parsed.is_err() {
-            let _ = listing.0.kill();
-        }
-        let status = listing.0.wait()?;
-        let said = stderr.join().unwrap_or_default();
-        parsed?;
-        if !status.success() {
-            bail!(
-                "git failed while indexing the base revision: {}",
-                terminal_safe(said.trim())
-            );
-        }
+                .arg(&files.commit),
+            "indexing the base revision",
+            |record| files.insert(record, budget),
+        )?;
         if files
             .files
             .keys()
@@ -507,19 +457,6 @@ impl SourceTree for RevisionFiles {
         ]
         .into_iter()
         .fold(0, usize::saturating_add)
-    }
-}
-
-/// Reap a listing abandoned by a parse, budget, or I/O error.
-struct Listing(Child);
-
-impl Drop for Listing {
-    /// Never leave a tree-listing child behind after an early return.
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-        }
-        let _ = self.0.wait();
     }
 }
 

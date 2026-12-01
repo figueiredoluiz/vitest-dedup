@@ -68,6 +68,7 @@
 //! cannot reach a terminal through this path at all. They are sanitized and length-bounded on the
 //! way *in* to the file as well, so the file itself stays reviewable.
 
+mod listing;
 mod revision;
 pub use revision::RevisionFiles;
 
@@ -704,8 +705,10 @@ const MAX_KEPT_STDERR_BYTES: u64 = 64 * 1024;
 /// Reads `pipe` to its end on a separate thread and returns the first [`MAX_KEPT_STDERR_BYTES`]
 /// as text. Draining is what keeps the child from blocking on a full stderr pipe -- mid-batch or
 /// at exit -- while this side waits on stdout or `wait()`; the excess is discarded.
-fn drain_stderr(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
-    std::thread::spawn(move || {
+fn drain_stderr(
+    pipe: impl std::io::Read + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<String>> {
+    std::thread::Builder::new().spawn(move || {
         use std::io::Read;
         let mut pipe = pipe;
         let mut kept = Vec::new();
@@ -730,13 +733,19 @@ impl BlobReader {
             .with_context(|| "git failed to start reading the base revision's files")?;
         let input = child.stdin.take().context("git cat-file has no stdin")?;
         let output = child.stdout.take().context("git cat-file has no stdout")?;
-        let stderr = drain_stderr(child.stderr.take().context("git cat-file has no stderr")?);
-        Ok(Self {
+        let mut reader = Self {
             child,
             input: Some(input),
             output: std::io::BufReader::new(output),
-            stderr: Some(stderr),
-        })
+            stderr: None,
+        };
+        let pipe = reader
+            .child
+            .stderr
+            .take()
+            .context("git cat-file has no stderr")?;
+        reader.stderr = Some(drain_stderr(pipe).context("starting git cat-file's stderr reader")?);
+        Ok(reader)
     }
 
     /// Returns the bytes of blob `object`. A missing object, a non-blob, or the process ending
@@ -1089,6 +1098,52 @@ fn git_worktree_at(root: &Path) -> Result<Command> {
 /// finding and reports a clean run over a repository nobody looked at. That is the exact false
 /// clean this module exists to prevent, so each is an operational error (exit 2).
 pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
+    let budget = crate::memory::DEFAULT_MEMORY_BUDGET_MIB * 1024 * 1024;
+    Ok(changed_files_since_with_budget(root, base, Some(budget))?.paths)
+}
+
+/// A complete changed-file scope and its estimated retained path and tree storage.
+#[derive(Debug, Default)]
+pub struct ChangedFiles {
+    /// Paths relative to the analysis root, including untracked files.
+    pub paths: BTreeSet<PathBuf>,
+    /// Path capacities and ordered-set entry allowances, charged once per distinct member.
+    pub retained_bytes: usize,
+}
+
+impl ChangedFiles {
+    /// Admit one Git path, charging its storage only when it first enters the scope.
+    fn admit(&mut self, bytes: &[u8], budget: Option<u64>) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let path = path_from_git_bytes(bytes)?;
+        if self.paths.contains(&path) {
+            return Ok(());
+        }
+        // Allow room for the key, spare ordered-set slots and node links even for short names.
+        let charge = path.capacity() + 2 * (size_of::<PathBuf>() + size_of::<usize>());
+        let retained = self.retained_bytes.saturating_add(charge);
+        if budget.is_some_and(|limit| retained as u64 > limit) {
+            bail!("--changed-since path listing exceeds the memory budget; raise --max-memory or use --no-memory-cap");
+        }
+        self.paths.insert(path);
+        self.retained_bytes = retained;
+        Ok(())
+    }
+}
+
+/// Stream tracked and untracked path records against a single byte budget.
+///
+/// # Errors
+///
+/// Returns the same repository and comparison errors as [`changed_files_since`]. Refuses
+/// the whole scope if any record is incomplete or the combined listing exceeds `budget`.
+pub fn changed_files_since_with_budget(
+    root: &Path,
+    base: &str,
+    budget: Option<u64>,
+) -> Result<ChangedFiles> {
     if base.trim().is_empty() || base.starts_with('-') {
         bail!("invalid --changed-since revision `{}`", terminal_safe(base));
     }
@@ -1096,9 +1151,12 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>>
     ensure_not_shallow(root, "--changed-since")?;
     let commit = resolve_commit(root, base, "--changed-since")?;
 
-    let mut changed = git_paths(
-        root,
-        &[
+    let mut changed = ChangedFiles::default();
+    let mut admit = |bytes: &[u8]| changed.admit(bytes, budget);
+    listing::visit(
+        git_worktree_at(root)?.args([
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -1109,14 +1167,23 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>>
             "--diff-filter=ACMR",
             &commit,
             "--",
-        ],
+        ]),
         "listing files changed since the --changed-since revision",
+        &mut admit,
     )?;
-    changed.extend(git_paths(
-        root,
-        &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+    listing::visit(
+        git_at(root).args([
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ]),
         "listing untracked files for --changed-since",
-    )?);
+        admit,
+    )?;
     Ok(changed)
 }
 
@@ -1191,34 +1258,6 @@ pub(crate) fn resolve_commit(root: &Path, base: &str, flag: &str) -> Result<Stri
         );
     }
     Ok(oid)
-}
-
-/// Runs a `-z`-terminated path-listing git command and decodes its output.
-fn git_paths(root: &Path, arguments: &[&str], what: &str) -> Result<BTreeSet<PathBuf>> {
-    let mut command = if arguments.first() == Some(&"diff") {
-        git_worktree_at(root)?
-    } else {
-        git_at(root)
-    };
-    let output = command
-        // NUL-delimited callers request raw names with `-z`; quotePath does not affect those
-        // names. Keep the explicit setting for any non-NUL output from this helper.
-        .args(["-c", "core.quotePath=false"])
-        .args(arguments)
-        .output()
-        .with_context(|| format!("failed to run git while {what}"))?;
-    if !output.status.success() {
-        bail!(
-            "git failed while {what}: {}",
-            terminal_safe(String::from_utf8_lossy(&output.stderr).trim())
-        );
-    }
-    output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(path_from_git_bytes)
-        .collect()
 }
 
 #[cfg(unix)]
