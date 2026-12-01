@@ -22,7 +22,7 @@ pub mod text;
 mod tree;
 
 pub use completion::completes_inertly;
-pub(crate) use completion::primitive;
+pub(crate) use completion::{primitive, selected_module_expression};
 pub use resolve::{
     classify_tsconfig_gap, confinement_refusals, manifest_refusals, resolve, resolve_file,
     take_confinement_refusal, take_manifest_refusal, take_package_gaps, take_tsconfig_gaps,
@@ -64,6 +64,10 @@ pub struct Parsed {
     pub(crate) jsx_imports: [Option<SymbolId>; 2],
     /// Errors the parser recovered from; the tree holds what parsed.
     pub parse_errors: usize,
+    /// Whether the bounded syntax checks support the isolated module evaluation proof.
+    pub(crate) module_syntax_proved: bool,
+    /// Start offset of the sole bare import in a module with proved syntax.
+    pub(crate) bare_import: Option<u32>,
 }
 
 impl Parsed {

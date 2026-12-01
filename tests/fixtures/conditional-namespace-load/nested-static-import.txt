@@ -1,0 +1,8 @@
+import { test } from 'vitest'
+
+if (true) {
+  import { expect } from 'vitest'
+  test('nested import', () => expect(1).toBe(1))
+} else {
+  test('alternate helper', () => {})
+}

@@ -115,6 +115,8 @@ pub const MAX_CONFIG_SOURCE_BYTES: u64 = 1024 * 1024;
 /// `.mts`/`.cts`/`.mjs`/`.cjs` siblings. `vitest.config.json` is documented as not part of the
 /// root-config lookup, so no `json` entry is included.
 pub(crate) const CONFIG_EXTENSIONS: [&str; 6] = ["ts", "mts", "cts", "js", "mjs", "cjs"];
+const PROJECT_CONFIG_NAMES: [&str; 2] = ["vitest.config", "vite.config"];
+const WORKSPACE_CONFIG_NAME: &str = "vitest.workspace";
 
 /// Outcome of statically resolving whether a Vitest project's effective configuration sets
 /// `test.globals` to `true`.
@@ -412,10 +414,52 @@ pub(crate) fn display_path(path: &Path, root: &Path) -> String {
 /// a wrong `Enabled`/`Disabled` answer, whereas a false-positive match here only ever produces the
 /// always-safe `Unknown`.
 pub(crate) fn find_workspace_file(root: &Path) -> Option<PathBuf> {
-    CONFIG_EXTENSIONS.iter().find_map(|extension| {
-        let candidate = root.join(format!("vitest.workspace.{extension}"));
-        candidate.is_file().then_some(candidate)
-    })
+    config_paths(root, WORKSPACE_CONFIG_NAME).find(|candidate| candidate.is_file())
+}
+
+/// Construct the conventional configuration filenames in discovery order.
+fn config_paths<'a>(directory: &'a Path, name: &'static str) -> impl Iterator<Item = PathBuf> + 'a {
+    CONFIG_EXTENSIONS
+        .into_iter()
+        .map(move |extension| directory.join(format!("{name}.{extension}")))
+}
+
+/// Whether ordinary discovery leaves a file on Vitest's default isolation and environment.
+pub(crate) fn default_module_collection(
+    path: &Path,
+    root: &Path,
+    source: &str,
+    sources: &crate::lang::Sources,
+) -> bool {
+    // Vitest inspects the full source for environment directives before starting the worker.
+    if source.contains("@vitest-environment") || source.contains("@jest-environment") {
+        return false;
+    }
+    let Some(directory) = path
+        .parent()
+        .and_then(|parent| sources.canonicalize(parent).ok())
+    else {
+        return false;
+    };
+    let Ok(root) = sources.canonicalize(root) else {
+        return false;
+    };
+    // Vitest can run from above a package scanned on its own.
+    directory.starts_with(root)
+        && directory.ancestors().all(|directory| {
+            let configs = PROJECT_CONFIG_NAMES
+                .into_iter()
+                .flat_map(|name| config_paths(directory, name));
+            // Vitest versions with workspace discovery also look for projects files and JSON.
+            let workspaces = [WORKSPACE_CONFIG_NAME, "vitest.projects"]
+                .into_iter()
+                .flat_map(|name| {
+                    config_paths(directory, name)
+                        .chain(std::iter::once(directory.join(format!("{name}.json"))))
+                });
+            let mut candidates = configs.chain(workspaces);
+            candidates.all(|candidate| sources.entry_absent(&candidate))
+        })
 }
 
 /// The normalized text of a config file's own `test` object, for use as a scope identity.
@@ -507,18 +551,10 @@ pub(crate) fn config_test_scope(path: &Path) -> Result<Option<String>, String> {
 /// Find the first supported root-level Vitest config, falling back to a Vite config in
 /// extension order.
 pub(crate) fn find_project_config(root: &Path) -> Option<PathBuf> {
-    CONFIG_EXTENSIONS
-        .iter()
-        .find_map(|extension| {
-            let candidate = root.join(format!("vitest.config.{extension}"));
-            candidate.is_file().then_some(candidate)
-        })
-        .or_else(|| {
-            CONFIG_EXTENSIONS.iter().find_map(|extension| {
-                let candidate = root.join(format!("vite.config.{extension}"));
-                candidate.is_file().then_some(candidate)
-            })
-        })
+    PROJECT_CONFIG_NAMES
+        .into_iter()
+        .flat_map(|name| config_paths(root, name))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Reads `path` with the same bounded-read discipline as `crate::config::read_raw_config`: the

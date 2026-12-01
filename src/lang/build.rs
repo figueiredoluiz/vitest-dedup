@@ -4,7 +4,7 @@ use super::scopes::{Declaration, Imported, Name, Reference, Scopes, Symbol, Symb
 use super::tree::{NodeId, Span, Tree};
 use super::{EmitOptions, Parsed, Refusal};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{ModuleExportName, Program};
+use oxc_ast::ast::{ModuleExportName, Program, Statement};
 use oxc_ast::AstKind;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
@@ -13,6 +13,9 @@ use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
+
+/// The early-error checker walks ancestors, so only run it on small module-load candidates.
+const MAX_MODULE_SYNTAX_NODES: usize = 1024;
 
 /// Parses `source` and builds its owned tree and scopes.
 pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
@@ -34,10 +37,57 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
     deserializer.disable_recursion_limit();
     let value = serde_json::Value::deserialize(&mut deserializer).map_err(|_| Refusal::Fatal)?;
     let tree = Tree::from_json(value).ok_or(Refusal::Fatal)?;
-    let semantic = SemanticBuilder::new()
+    // Vite's default transform skips .cts. The default parse leaves regex patterns unchecked.
+    let check_module_syntax = parsed.diagnostics.is_empty()
+        && path.extension().and_then(|extension| extension.to_str()) != Some("cts")
+        && tree.nodes().nth(MAX_MODULE_SYNTAX_NODES).is_none()
+        && tree
+            .list(tree.root(), "body")
+            .into_iter()
+            .flatten()
+            .any(|statement| match tree.kind(statement) {
+                "IfStatement" | "BlockStatement" => true,
+                "ImportDeclaration" => tree.list(statement, "specifiers").is_empty(),
+                "ExportAllDeclaration" => tree.child(statement, "exported").is_some(),
+                _ => false,
+            })
+        && tree.nodes().all(|node| match tree.kind(node) {
+            "ImportDeclaration"
+            | "ExportAllDeclaration"
+            | "ExportNamedDeclaration"
+            | "ExportDefaultDeclaration" => tree.parent(node) == Some(tree.root()),
+            "Literal" => super::completion::primitive(&tree, node),
+            "Decorator" | "ImportExpression" => false,
+            "ClassDeclaration" | "ClassExpression" => tree.child(node, "superClass").is_none(),
+            // Supported runtimes may reject resource declarations even in uncalled callbacks.
+            "VariableDeclaration" => {
+                !matches!(tree.text(node, "kind"), Some("using" | "await using"))
+            }
+            _ => true,
+        });
+    let checked = SemanticBuilder::new()
         .with_build_nodes(true)
-        .build(program)
-        .semantic;
+        .with_check_syntax_error(check_module_syntax)
+        .build(program);
+    // ESTree represents absent and empty specifier and attribute lists alike.
+    let mut bare_import = None;
+    let module_syntax_proved = check_module_syntax
+        && checked.diagnostics.is_empty()
+        && program.body.iter().all(|statement| match statement {
+            Statement::ImportDeclaration(import) => {
+                if import.specifiers.is_none() && bare_import.replace(import.span.start).is_some() {
+                    return false;
+                }
+                import.phase.is_none() && import.with_clause.is_none()
+            }
+            Statement::ExportAllDeclaration(export) => export.with_clause.is_none(),
+            Statement::ExportFromDeclaration(export) => export.with_clause.is_none(),
+            _ => true,
+        });
+    if !module_syntax_proved {
+        bare_import = None;
+    }
+    let semantic = checked.semantic;
     let scopes = scopes(&semantic, &tree);
     let jsx_imports = if source_type.is_typescript() && source_type.is_jsx() {
         jsx_imports(program, &semantic, &tree, emit)
@@ -50,6 +100,8 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         typescript: source_type.is_typescript(),
         jsx_imports,
         parse_errors: parsed.diagnostics.len(),
+        module_syntax_proved,
+        bare_import,
     })
 }
 

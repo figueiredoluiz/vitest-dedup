@@ -2,6 +2,7 @@
 //! nothing up for the code around it.
 
 use super::{proof, Declaration, Field, NodeId, Scopes, Tree};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// Nesting the evaluator follows before it gives up; deeper statements are not inert.
@@ -35,6 +36,36 @@ pub fn completes_inertly(tree: &Tree, scopes: &Scopes, statement: NodeId) -> boo
     Evaluator { tree, scopes }.completes_inertly(statement)
 }
 
+/// Prove a module completes with only inert statements and admitted imports and expressions.
+/// Report whether it evaluates an admitted expression inside a statically selected if arm.
+pub(crate) fn selected_module_expression(
+    tree: &Tree,
+    scopes: &Scopes,
+    permits_import: impl Fn(NodeId) -> bool,
+    permits_expression: impl Fn(NodeId) -> bool,
+) -> Option<bool> {
+    // An unselected arm can still add a binding to the module's scope.
+    if scopes.symbols().any(|id| {
+        let symbol = scopes.symbol(id);
+        symbol.top_level
+            && !matches!(symbol.declaration, Declaration::Import { .. })
+            && scopes.declaration_node(id).is_none_or(|declaration| {
+                !std::iter::once(declaration)
+                    .chain(tree.ancestors(declaration))
+                    .any(|node| tree.erased_declaration(node))
+            })
+    }) {
+        return None;
+    }
+    Evaluator { tree, scopes }.selected_expression(
+        tree.root(),
+        false,
+        &permits_import,
+        &permits_expression,
+        0,
+    )
+}
+
 /// Reads completions over one module's tree and bindings.
 struct Evaluator<'a> {
     tree: &'a Tree,
@@ -42,6 +73,51 @@ struct Evaluator<'a> {
 }
 
 impl Evaluator<'_> {
+    /// Track only expressions reached by ordinary blocks and branches with a fixed Boolean.
+    fn selected_expression(
+        &self,
+        statement: NodeId,
+        in_arm: bool,
+        permits_import: &impl Fn(NodeId) -> bool,
+        permits_expression: &impl Fn(NodeId) -> bool,
+        depth: u32,
+    ) -> Option<bool> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let tree = self.tree;
+        let visit = |child, in_arm| {
+            self.selected_expression(child, in_arm, permits_import, permits_expression, depth + 1)
+        };
+        match tree.kind(statement) {
+            "Program" | "BlockStatement" => {
+                let mut selected = false;
+                for child in tree.list(statement, "body") {
+                    selected |= visit(child?, in_arm)?;
+                }
+                Some(selected)
+            }
+            "IfStatement" => {
+                let test = tree.inner(tree.child(statement, "test")?);
+                let arm = match (tree.kind(test), tree.field_of(test, "value")) {
+                    ("Literal", Field::Value(Value::Bool(true))) => "consequent",
+                    ("Literal", Field::Value(Value::Bool(false))) => "alternate",
+                    _ => return None,
+                };
+                tree.child(statement, arm)
+                    .map_or(Some(false), |child| visit(child, true))
+            }
+            "ImportDeclaration" if permits_import(statement) => Some(false),
+            "ExpressionStatement"
+                if permits_expression(tree.inner(tree.child(statement, "expression")?)) =>
+            {
+                Some(in_arm)
+            }
+            _ => (tree.erased_declaration(statement) || self.completes_inertly(statement))
+                .then_some(false),
+        }
+    }
+
     /// Whether `statement` declares nothing, evaluates only primitive values, and ends normally on
     /// every path: each `return`, `break` and `continue` it reaches is consumed inside it, after
     /// any `finally` that overrides it. Its loops end: a `for...of` over an array literal, or a loop

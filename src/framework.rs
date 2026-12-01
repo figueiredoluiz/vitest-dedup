@@ -423,6 +423,15 @@ impl Dialect {
         }
     }
 
+    /// Whether the API module exports this name in every measured major's namespace table.
+    pub(crate) fn has_common_namespace_export(&self, name: &str) -> bool {
+        !self.members.is_empty()
+            && self
+                .members
+                .iter()
+                .all(|members| members.namespace.iter().any(|names| names.contains(&name)))
+    }
+
     /// The registration `name` stands for, if any.
     pub fn registration(&self, name: &str) -> Option<&'static Registration> {
         let registrations: &'static [Registration] = self.registrations;

@@ -6,6 +6,9 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+/// Suffixes tried by Vite's default extensionless resolution.
+const VITE_DEFAULT_EXTENSIONS: [&str; 7] = ["mjs", "js", "mts", "ts", "jsx", "tsx", "json"];
+
 /// Owned filesystem facts; parser-library types do not cross this boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -45,15 +48,19 @@ impl Sources {
     /// Relativize identities through this authority, including equivalent host/root spellings.
     /// A committed catalog never borrows filesystem canonicalization from the working tree.
     pub(crate) fn relative(&self, path: &Path, root: &Path) -> Option<PathBuf> {
-        let canonical = |path: &Path| match &self.0 {
-            None => std::fs::canonicalize(path),
-            Some(tree) => tree.canonicalize(path),
-        };
-        canonical(path)
+        self.canonicalize(path)
             .ok()?
-            .strip_prefix(canonical(root).ok()?)
+            .strip_prefix(self.canonicalize(root).ok()?)
             .ok()
             .map(Path::to_path_buf)
+    }
+
+    /// Canonical path within the selected source authority.
+    pub(crate) fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        match &self.0 {
+            None => std::fs::canonicalize(path),
+            Some(tree) => tree.canonicalize(path),
+        }
     }
 
     /// Pin a committed source tree; a missing virtual path can never become a working file.
@@ -78,6 +85,135 @@ impl Sources {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| resolve::EXTENSIONS.contains(&extension))
             .then_some(file)
+    }
+
+    /// Whether a literal relative source unambiguously names the already resolved project file.
+    pub(crate) fn unique_relative_source(
+        &self,
+        from: &Path,
+        specifier: &str,
+        resolved: &Path,
+        root: &Path,
+    ) -> bool {
+        if !(specifier.starts_with("./") || specifier.starts_with("../"))
+            || specifier.ends_with('/')
+            || specifier.contains('\\')
+            || !query(specifier).is_empty()
+        {
+            return false;
+        }
+        let Some(specifier) = super::text::to_utf8(specifier) else {
+            return false;
+        };
+        let Some(directory) = from.parent() else {
+            return false;
+        };
+        let path = directory.join(specifier.as_ref());
+        if path
+            .parent()
+            .is_none_or(|parent| self.relative(parent, root).is_none())
+        {
+            return false;
+        }
+        let file = if path.extension().is_some() {
+            path
+        } else {
+            let Some(extension) = resolved
+                .extension()
+                .and_then(|extension| extension.to_str())
+            else {
+                return false;
+            };
+            if !VITE_DEFAULT_EXTENSIONS.contains(&extension)
+                || !self.entry_absent(&path)
+                || VITE_DEFAULT_EXTENSIONS.into_iter().any(|other| {
+                    other != extension && !self.entry_absent(&path.with_extension(other))
+                })
+            {
+                return false;
+            }
+            path.with_extension(extension)
+        };
+        matches!(self.entry_kind(&file), Ok(Some(SourceKind::File)))
+            && self
+                .relative(&file, root)
+                .is_some_and(|file| self.relative(resolved, root) == Some(file))
+    }
+
+    /// Classify an entry within the current source view, retaining metadata errors.
+    fn entry_kind(&self, path: &Path) -> io::Result<Option<SourceKind>> {
+        if let Some(tree) = &self.0 {
+            return Ok(tree.kind(path));
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                let kind = metadata.file_type();
+                Ok(Some(if kind.is_file() {
+                    SourceKind::File
+                } else if kind.is_dir() {
+                    SourceKind::Directory
+                } else if kind.is_symlink() {
+                    SourceKind::Symlink
+                } else {
+                    SourceKind::Other
+                }))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the current source view establishes that the path has no directory entry.
+    pub(crate) fn entry_absent(&self, path: &Path) -> bool {
+        matches!(self.entry_kind(path), Ok(None))
+    }
+
+    /// Whether each conventional config that can govern a default script transform resolves.
+    pub(crate) fn transform_config_known(&self, from: &Path) -> bool {
+        if !matches!(
+            from.extension().and_then(|extension| extension.to_str()),
+            Some("ts" | "mts" | "tsx" | "jsx")
+        ) {
+            return true;
+        }
+        let Some(directory) = from
+            .parent()
+            .and_then(|parent| self.canonicalize(parent).ok())
+        else {
+            return false;
+        };
+        directory.ancestors().all(|directory| {
+            let config = directory.join("tsconfig.json");
+            match self.entry_kind(&config) {
+                Ok(None) => true,
+                Ok(Some(SourceKind::File)) => self.validate_tsconfig(&config),
+                _ => false,
+            }
+        })
+    }
+
+    /// Validate a discovered config, preserving historical dependency failure handling.
+    fn validate_tsconfig(&self, config: &Path) -> bool {
+        let config = crate::confine::ordinary_path(config);
+        let Some(tree) = &self.0 else {
+            return resolve::validate_tsconfig(config.as_ref());
+        };
+        let fs = CommittedFs(Some(Arc::clone(tree)));
+        let resolver = ResolverGeneric::new_with_file_system(fs, resolve::options());
+        match resolver.resolve_tsconfig(config.as_ref()) {
+            Ok(_) => true,
+            Err(error) => {
+                if absent_package_config(&error, tree.as_ref()) {
+                    tree.configuration_gap();
+                } else {
+                    tree.reject(format!(
+                        "historical transform configuration {} failed: {error}",
+                        config.display()
+                    ));
+                }
+                false
+            }
+        }
     }
 
     /// Import emission settings for this source view, absent when configuration could not be read.

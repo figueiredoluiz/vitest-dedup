@@ -63,6 +63,11 @@ impl ManifestResolver {
         ))
     }
 
+    /// Resolve a known transform config, without automatic discovery skipping its read error.
+    pub(crate) fn validate_tsconfig(&self, path: &Path) -> Result<(), ResolveError> {
+        self.finish_lookup(self.resolver.resolve_tsconfig(path).map(|_| ()))
+    }
+
     /// A refusal discovered during a lookup also invalidates the resolver's cached fallback.
     fn finish_lookup<T>(&self, result: Result<T, ResolveError>) -> Result<T, ResolveError> {
         let refused = self
