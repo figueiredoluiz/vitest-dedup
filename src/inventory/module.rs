@@ -17,6 +17,13 @@ use std::path::Path;
 #[cfg(test)]
 thread_local! {
     static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOCK_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Return and clear the number of mock receiver bindings classified on this thread.
+#[cfg(test)]
+pub(crate) fn take_mock_bindings() -> usize {
+    MOCK_BINDINGS.with(|bindings| bindings.replace(0))
 }
 
 /// Reset and return this thread's resolver entries for deterministic work regressions.
@@ -116,6 +123,15 @@ struct ResolvedCallee<'t> {
     member: Option<NodeId>,
 }
 
+/// Stable receivers used to classify mock calls in a module.
+#[derive(Default)]
+struct MockNamespaces {
+    /// Bindings of the mocking value, including its constant aliases.
+    values: HashMap<SymbolId, bool>,
+    /// Namespace imports used as the receiver of a mocking member.
+    modules: HashMap<SymbolId, bool>,
+}
+
 /// The analysis of one module.
 struct Module<'s> {
     path: &'s Path,
@@ -149,6 +165,8 @@ struct Module<'s> {
     /// Globals the module writes through the global object, `None` for a key only known when it
     /// runs, which may be any of them.
     rewritten_globals: HashSet<Option<String>>,
+    /// Mock receiver origins by symbol, shared by the inventory passes over this module.
+    mock_namespaces: std::cell::RefCell<MockNamespaces>,
     /// Set while one scan runs: origins and wrappers cannot change until it ends, so neither can a
     /// callee chain's answer.
     scanning: std::cell::Cell<bool>,
@@ -189,6 +207,7 @@ pub(super) fn analyse(
         redeclared: HashSet::new(),
         evaluates: false,
         rewritten_globals: HashSet::new(),
+        mock_namespaces: std::cell::RefCell::default(),
         scanning: std::cell::Cell::new(false),
         dead_chains: std::cell::RefCell::default(),
         imported_unreadable_fixture: false,
@@ -357,7 +376,7 @@ impl<'s> Module<'s> {
     fn mock_call(&self, call: NodeId) -> Option<MockCall> {
         let (object, member) = self.member_call(call)?;
         let mocking = self.setting.dialect.mocking_member(member)?;
-        if !self.mocking_namespace(object, &mut HashSet::new()) {
+        if !self.mocking_namespace(object) {
             return None;
         }
         Some(match mocking {
@@ -373,13 +392,24 @@ impl<'s> Module<'s> {
         })
     }
 
+    /// The nth present argument, without copying the call's argument list.
+    fn call_argument(&self, call: NodeId, position: usize) -> Option<NodeId> {
+        let Field::List(items) = self.tree.field_of(call, "arguments") else {
+            return None;
+        };
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Field::Node(child) => Some(*child),
+                _ => None,
+            })
+            .nth(position)
+    }
+
     /// Whether the call's first argument is an `import()` or an awaited one.
     fn imported_mock_target(&self, call: NodeId) -> bool {
         let tree = self.tree;
-        tree.list(call, "arguments")
-            .into_iter()
-            .flatten()
-            .next()
+        self.call_argument(call, 0)
             .map(|target| tree.inner(target))
             .map(|target| {
                 if tree.kind(target) == "AwaitExpression" {
@@ -531,21 +561,17 @@ impl<'s> Module<'s> {
     /// inline.
     fn unreadable_mock_factory(&self) -> bool {
         self.tree.nodes().any(|call| {
-            if !matches!(
-                self.mock_call(call),
-                Some(MockCall::Hoisted | MockCall::InPlace)
-            ) {
+            if self.tree.kind(call) != "CallExpression" {
                 return false;
             }
-            let arguments: Vec<NodeId> = self
-                .tree
-                .list(call, "arguments")
-                .into_iter()
-                .flatten()
-                .collect();
-            arguments.len() > 1
-                && !self.inline_factory(arguments[1])
-                && !self.spy_options(arguments[1])
+            let Some(factory) = self.call_argument(call, 1) else {
+                return false;
+            };
+            matches!(
+                self.mock_call(call),
+                Some(MockCall::Hoisted | MockCall::InPlace)
+            ) && !self.inline_factory(factory)
+                && !self.spy_options(factory)
         })
     }
 
@@ -770,72 +796,107 @@ impl<'s> Module<'s> {
     }
 
     /// Whether `node` is a stable binding of the framework's mocking namespace.
-    fn mocking_namespace(&self, node: NodeId, seen: &mut HashSet<SymbolId>) -> bool {
+    fn mocking_namespace(&self, node: NodeId) -> bool {
         let tree = self.tree;
-        let node = tree.inner(node);
-        if tree.kind(node) == "MemberExpression"
-            && member_name(tree, node).is_some_and(|name| {
-                self.setting.dialect.namespace(name) == self.setting.dialect.mocking_namespace
-            })
-        {
-            return tree
-                .child(node, "object")
-                .is_some_and(|object| self.vitest_module_namespace(object));
-        }
-        if tree.kind(node) != "Identifier" {
-            return false;
-        }
-        let Some(symbol) = self.read(node) else {
-            return self.setting.globals
-                && tree.text(node, "name").is_some_and(|name| {
-                    self.setting.dialect.namespace(name) == self.setting.dialect.mocking_namespace
-                        && !self.global_was_rewritten(name)
-                });
-        };
-        if self.reassigned(symbol) || !seen.insert(symbol) {
-            return false;
-        }
-        match &self.parsed.scopes.symbol(symbol).declaration {
-            Declaration::Import {
-                import,
-                specifier,
-                imported: Imported::Named(name),
-            } => self.runtime_mocking_import(*import, *specifier, name),
-            Declaration::Variable(declarator)
-                if tree
-                    .outer_parent(*declarator)
-                    .and_then(|declaration| tree.text(declaration, "kind"))
-                    == Some("const")
+        let mut cache = self.mock_namespaces.borrow_mut();
+        let mut visited = Vec::new();
+        let mut receiver = tree.inner(node);
+        let origin = loop {
+            if tree.kind(receiver) != "Identifier" {
+                break tree.kind(receiver) == "MemberExpression"
+                    && member_name(tree, receiver).is_some_and(|name| {
+                        self.setting.dialect.namespace(name)
+                            == self.setting.dialect.mocking_namespace
+                    })
                     && tree
-                        .child(*declarator, "id")
-                        .is_some_and(|id| tree.kind(id) == "Identifier") =>
-            {
-                tree.child(*declarator, "init")
-                    .is_some_and(|init| self.mocking_namespace(init, seen))
+                        .child(receiver, "object")
+                        .is_some_and(|object| self.vitest_module_namespace(object, &mut cache));
             }
-            _ => false,
-        }
-    }
-
-    /// Whether `node` is a namespace import from the framework module.
-    fn vitest_module_namespace(&self, node: NodeId) -> bool {
-        let tree = self.tree;
-        let node = tree.inner(node);
-        if tree.kind(node) != "Identifier" {
-            return false;
-        }
-        let Some(symbol) = self.read(node) else {
-            return false;
-        };
-        !self.reassigned(symbol)
-            && matches!(
-                &self.parsed.scopes.symbol(symbol).declaration,
+            let Some(symbol) = self.read(receiver) else {
+                break self.setting.globals
+                    && tree.text(receiver, "name").is_some_and(|name| {
+                        self.setting.dialect.namespace(name)
+                            == self.setting.dialect.mocking_namespace
+                            && !self.global_was_rewritten(name)
+                    });
+            };
+            let declaration = &self.parsed.scopes.symbol(symbol).declaration;
+            if matches!(
+                declaration,
+                Declaration::Import {
+                    imported: Imported::Namespace,
+                    ..
+                }
+            ) {
+                break false;
+            }
+            match cache.values.entry(symbol) {
+                std::collections::hash_map::Entry::Occupied(entry) => break *entry.get(),
+                // A cycle cannot establish a namespace. A proved origin replaces these entries.
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(false);
+                }
+            }
+            #[cfg(test)]
+            MOCK_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
+            if self.reassigned(symbol) {
+                break false;
+            }
+            visited.push(symbol);
+            match declaration {
                 Declaration::Import {
                     import,
                     specifier,
-                    imported: Imported::Namespace,
-                } if self.runtime_api_import(*import, *specifier)
-            )
+                    imported: Imported::Named(name),
+                } => break self.runtime_mocking_import(*import, *specifier, name),
+                Declaration::Variable(declarator)
+                    if tree
+                        .outer_parent(*declarator)
+                        .and_then(|declaration| tree.text(declaration, "kind"))
+                        == Some("const")
+                        && tree
+                            .child(*declarator, "id")
+                            .is_some_and(|id| tree.kind(id) == "Identifier") =>
+                {
+                    let Some(init) = tree.child(*declarator, "init") else {
+                        break false;
+                    };
+                    receiver = tree.inner(init);
+                }
+                _ => break false,
+            }
+        };
+        if origin {
+            cache
+                .values
+                .extend(visited.into_iter().map(|symbol| (symbol, true)));
+        }
+        origin
+    }
+
+    /// Whether `node` is a namespace import from the framework module.
+    fn vitest_module_namespace(&self, node: NodeId, cache: &mut MockNamespaces) -> bool {
+        let tree = self.tree;
+        let node = tree.inner(node);
+        if tree.kind(node) != "Identifier" {
+            return false;
+        }
+        let Some(symbol) = self.read(node) else {
+            return false;
+        };
+        let Declaration::Import {
+            import,
+            specifier,
+            imported: Imported::Namespace,
+        } = &self.parsed.scopes.symbol(symbol).declaration
+        else {
+            return false;
+        };
+        *cache.modules.entry(symbol).or_insert_with(|| {
+            #[cfg(test)]
+            MOCK_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
+            self.runtime_api_import(*import, *specifier) && !self.reassigned(symbol)
+        })
     }
 
     /// Whether an import specifier is a runtime import from the configured framework module.
