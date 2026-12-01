@@ -6,6 +6,7 @@ use crate::lang::{self, Declaration, Imported, Lines, NodeId, Parsed, SymbolId};
 use crate::model::{Position, Span};
 use crate::normal::{self, Normalizer, Structure};
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -2168,15 +2169,24 @@ impl<'a> Planner<'a> {
             )
             .for_registration(frame.function, frame.bindings.clone());
             let mut normalized_hooks = HashMap::new();
+            let lines = OnceCell::new();
             for step in steps {
                 if let inventory::runners::Step::Registration(node, Registers::Hook(timing)) = step
                 {
                     normalized_hooks.insert(
                         *node,
-                        self.hook(module, *node, *timing, &mut hook_normalizer, &relative)?,
+                        self.hook(
+                            module,
+                            *node,
+                            *timing,
+                            &mut hook_normalizer,
+                            &relative,
+                            &lines,
+                        )?,
                     );
                 }
             }
+            drop(lines);
             let scheduled: Vec<_> = frame.sites.iter().chain(&hook_sites).copied().collect();
             let mut scheduling_safe = hook_normalizer.runner_scheduling_safe(&scheduled);
             drop(hook_normalizer);
@@ -2235,6 +2245,7 @@ impl<'a> Planner<'a> {
         timing: crate::framework::HookTiming,
         normalizer: &mut Normalizer<'_>,
         relative: &Path,
+        lines: &OnceCell<Lines>,
     ) -> Option<Hook> {
         // Only per-test setup establishes the same starting state for every test. Teardown
         // writes can distinguish the first execution from later ones despite being idempotent.
@@ -2249,7 +2260,7 @@ impl<'a> Planner<'a> {
             .map(|argument| tree.inner(argument))
             .filter(|&callback| tree.is_function(callback));
         let key = callback.and_then(|callback| normalizer.hook_effects(callback))?;
-        let lines = Lines::new(module.source);
+        let lines = lines.get_or_init(|| Lines::new(module.source));
         let position = |offset| {
             let (line, column) = lines.position(module.source, offset);
             Position { line, column }
