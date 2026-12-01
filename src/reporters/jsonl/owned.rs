@@ -10,6 +10,9 @@ use crate::framework::Formatting;
 use crate::normal::digest;
 use anyhow::Result;
 use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -139,6 +142,46 @@ fn hook(path: &Path, hook: &DiagnosticHook) -> Value {
     record
 }
 
+/// Retain shared text only when it saves enough rendered bytes to pay for the table entry.
+struct RepeatedPaths<'a>(HashMap<&'a OsStr, String>);
+
+impl<'a> RepeatedPaths<'a> {
+    /// Allow room for the key, value, control byte and spare buckets after table growth.
+    const ENTRY_BYTES: usize = 4 * size_of::<(&OsStr, String)>();
+
+    /// Count raw spellings with temporary references before the sort allocates its keys.
+    fn new(paths: impl Iterator<Item = &'a Path>) -> Self {
+        let mut spellings: Vec<_> = paths.map(Path::as_os_str).collect();
+        spellings.sort_unstable();
+        let mut repeated = HashMap::new();
+        for group in spellings.chunk_by(|left, right| left == right) {
+            let spelling = group[0];
+            let copies = group.len() - 1;
+            let raw_savings = spelling.len().saturating_mul(copies);
+            // Only lossy conversion can grow the spelling, by up to three bytes per input byte.
+            if raw_savings < Self::ENTRY_BYTES
+                && (raw_savings.saturating_mul(3) < Self::ENTRY_BYTES
+                    || spelling.to_str().is_some())
+            {
+                continue;
+            }
+            let rendered = report_safe_path(Path::new(spelling));
+            if rendered.len().saturating_mul(copies) >= Self::ENTRY_BYTES {
+                repeated.insert(spelling, rendered);
+            }
+        }
+        Self(repeated)
+    }
+
+    /// Borrow a shared sort key or use the original owned key.
+    fn key(&self, path: &Path) -> Cow<'_, str> {
+        match self.0.get(path.as_os_str()) {
+            Some(text) => Cow::Borrowed(text.as_str()),
+            None => Cow::Owned(report_safe_path(path)),
+        }
+    }
+}
+
 /// Stable hooks-first emission without copying the owned case/trace populations.
 pub(super) fn write(
     files: &[(PathBuf, Vec<TestCase>)],
@@ -146,13 +189,10 @@ pub(super) fn write(
     writer: &mut dyn Write,
 ) -> Result<()> {
     let mut hooks: Vec<_> = hooks.iter().collect();
-    hooks.sort_by_cached_key(|(path, hook)| {
-        (
-            report_safe_path(path),
-            hook.span.start.line,
-            hook.span.start.column,
-        )
-    });
+    if hooks.len() > 1 {
+        let paths = RepeatedPaths::new(hooks.iter().copied().map(|(path, _)| path.as_path()));
+        hooks.sort_by_cached_key(|(path, hook)| (paths.key(path), hook.span.start));
+    }
     for (path, value) in hooks {
         serde_json::to_writer(&mut *writer, &hook(path, value))?;
         writer.write_all(b"\n")?;
@@ -161,15 +201,21 @@ pub(super) fn write(
         .iter()
         .flat_map(|(path, cases)| cases.iter().map(move |case| (path, case)))
         .collect();
-    cases.sort_by_cached_key(|(path, case)| {
-        (
-            report_safe_path(case.declaration_path(path)),
-            case.span.start.line,
-            case.span.start.column,
-            report_safe_path(path),
-            case.gate_row(),
-        )
-    });
+    if cases.len() > 1 {
+        let paths = RepeatedPaths::new(
+            cases
+                .iter()
+                .flat_map(|&(path, case)| [case.declaration_path(path), path.as_path()]),
+        );
+        cases.sort_by_cached_key(|(path, case)| {
+            (
+                paths.key(case.declaration_path(path)),
+                case.span.start,
+                paths.key(path),
+                case.gate_row(),
+            )
+        });
+    }
     for (path, case) in cases {
         serde_json::to_writer(&mut *writer, &test(path, case))?;
         writer.write_all(b"\n")?;
@@ -180,6 +226,40 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Short one-test paths remain owned keys while enough repeated rows share one spelling.
+    #[test]
+    fn diagnostic_sort_keys_share_only_repeated_spellings() {
+        let paths = [
+            "suite/rows.ts",
+            "suite//rows.ts",
+            "suite/./rows.ts",
+            r"suite\rows.ts",
+            "suite/é.ts",
+            "suite/\u{200b}rows.ts",
+            "suite/\trows.ts",
+        ]
+        .map(Path::new);
+        let aliases = paths[0].to_path_buf();
+        let unique = RepeatedPaths::new(paths.into_iter());
+        assert!(unique.0.is_empty());
+        let once_per_file = RepeatedPaths::new(paths.into_iter().flat_map(|path| [path, path]));
+        assert!(once_per_file.0.is_empty());
+        let stripped = PathBuf::from("\u{200b}".repeat(RepeatedPaths::ENTRY_BYTES));
+        let erased = RepeatedPaths::new([stripped.as_path(); 2].into_iter());
+        assert!(erased.0.is_empty());
+        let rows = std::iter::repeat_n(aliases.as_path(), RepeatedPaths::ENTRY_BYTES);
+        let repeated = RepeatedPaths::new(paths.into_iter().chain(rows));
+        assert_eq!(repeated.0.len(), 1);
+        for path in paths {
+            let key = repeated.key(path);
+            assert_eq!(key, report_safe_path(path));
+            assert_eq!(
+                matches!(key, Cow::Borrowed(_)),
+                path.as_os_str() == aliases.as_os_str()
+            );
+        }
+    }
 
     /// Diagnostic records retain written row indexes and four distinct nested runtime ordinals.
     #[test]
