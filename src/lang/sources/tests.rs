@@ -488,3 +488,126 @@ fn resolver_uses_the_catalogs_importer_identity() {
     }
     tree.catalog.ensure_readable().unwrap();
 }
+
+/// Relative-source proofs reject non-relative, malformed, escaping and ambiguous edges.
+#[test]
+fn unique_relative_source_refuses_invalid_escaped_and_ambiguous_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let from = root.join("run.test.ts");
+    let helper = root.join("helper.ts");
+    let cts = root.join("helper.cts");
+    let no_ext = root.join("plain");
+    let subdir = root.join("sub.ts");
+    std::fs::write(&from, "").unwrap();
+    std::fs::write(&helper, "").unwrap();
+    std::fs::write(&cts, "").unwrap();
+    std::fs::write(&no_ext, "").unwrap();
+    std::fs::create_dir(&subdir).unwrap();
+    let working = Sources::default();
+
+    assert!(working.unique_relative_source(&from, "./helper.ts", &helper, &root));
+    assert!(working.unique_relative_source(&from, "./helper", &helper, &root));
+
+    let lone = crate::lang::text::from_utf16("./".encode_utf16().chain([0xd800]));
+    for bad in [
+        "pkg",
+        "./helper/",
+        "./a\\b",
+        "./helper?raw",
+        "../outside",
+        lone.as_str(),
+    ] {
+        assert!(
+            !working.unique_relative_source(&from, bad, &helper, &root),
+            "{bad}"
+        );
+    }
+    assert!(!working.unique_relative_source(Path::new(""), "./helper.ts", &helper, &root));
+    assert!(!working.unique_relative_source(&from, "./plain", &no_ext, &root));
+    assert!(!working.unique_relative_source(&from, "./helper", &cts, &root));
+    assert!(!working.unique_relative_source(&from, "./sub.ts", &subdir, &root));
+
+    // A competing extensionless entry or Vite-default sibling makes an omitted suffix ambiguous.
+    let exact = root.join("helper");
+    std::fs::write(&exact, "").unwrap();
+    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+    std::fs::remove_file(&exact).unwrap();
+    std::fs::write(root.join("helper.js"), "").unwrap();
+    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+}
+
+/// Host entry classification distinguishes files, directories, special entries and I/O errors.
+#[test]
+fn entry_kind_classifies_host_entries_and_preserves_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("file.ts");
+    std::fs::write(&file, "").unwrap();
+    let working = Sources::default();
+
+    assert_eq!(working.entry_kind(&file).unwrap(), Some(SourceKind::File));
+    assert_eq!(
+        working.entry_kind(&root).unwrap(),
+        Some(SourceKind::Directory)
+    );
+    assert_eq!(working.entry_kind(&root.join("absent")).unwrap(), None);
+    assert!(working.entry_kind(Path::new("bad\0name")).is_err());
+    assert!(!working.entry_absent(Path::new("bad\0name")));
+
+    #[cfg(unix)]
+    {
+        let link = root.join("link.ts");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(
+            working.entry_kind(&link).unwrap(),
+            Some(SourceKind::Symlink)
+        );
+        assert_eq!(
+            working.entry_kind(Path::new("/dev/null")).unwrap(),
+            Some(SourceKind::Other)
+        );
+    }
+}
+
+/// Transform-config checks cover working and committed views, package gaps and sticky failures.
+#[test]
+fn transform_config_known_checks_working_and_committed_configs() {
+    let working = Sources::default();
+    assert!(working.transform_config_known(Path::new("missing/helper.js")));
+    assert!(!working.transform_config_known(Path::new("missing/helper.ts")));
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("helper.ts");
+    std::fs::write(&file, "").unwrap();
+    assert!(working.transform_config_known(&file));
+    std::fs::create_dir(root.join("tsconfig.json")).unwrap();
+    assert!(!working.transform_config_known(&file));
+
+    for (tsconfig, expected, gap, readable) in [
+        (b"{}" as &[u8], true, false, true),
+        (
+            b"{\"extends\":\"missing-pkg/tsconfig.json\"}",
+            false,
+            true,
+            true,
+        ),
+        (b"{\"extends\":\"./missing.json\"}", false, false, false),
+    ] {
+        let repo = crate::modes::tests::repository_with(&[
+            ("tsconfig.json", tsconfig),
+            ("helper.ts", b"export const value = 1;"),
+        ]);
+        let repo_root = repo.path().canonicalize().unwrap();
+        let catalog =
+            Arc::new(crate::modes::RevisionFiles::load(&repo_root, "HEAD", None).unwrap());
+        let committed = Sources::committed(catalog.clone());
+        assert_eq!(
+            committed.transform_config_known(&repo_root.join("helper.ts")),
+            expected
+        );
+        assert_eq!(catalog.configuration_degraded(), gap);
+        assert_eq!(catalog.ensure_readable().is_ok(), readable);
+    }
+}

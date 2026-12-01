@@ -1,5 +1,10 @@
 {
   "files": {
+    "oracle/conditional-namespace-load/conditional.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
     "oracle/stored-builder-routes/plain--after-call.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],

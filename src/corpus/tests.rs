@@ -79,6 +79,575 @@ fn logical_registration_keeps_owned_exclusions_and_positive_findings() {
     assert_owned_registration_values(&files, 10);
 }
 
+/// The owned single-provider load adds one record and keeps the direct duplicate eligible.
+#[test]
+fn single_conditional_namespace_load_keeps_owned_duplicate() {
+    let inputs = [
+        (
+            "conditional.test.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts"),
+        ),
+        (
+            "barrel.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+        ),
+        (
+            "helper.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+        ),
+    ];
+    let [corpus] = corpora(&inputs, &["conditional.test.ts"])
+        .try_into()
+        .unwrap();
+    assert_eq!(corpus.tests.len(), 3);
+    assert_eq!(
+        corpus.exclusions().get(&Exclusion::RegisteredElsewhere),
+        Some(&1)
+    );
+    assert_eq!(
+        corpus
+            .sites
+            .iter()
+            .map(|site| (site.kind, site.line))
+            .collect::<Vec<_>>(),
+        [("module-load", 2), ("test", 4), ("test", 5)]
+    );
+    let outcome = owned_findings("conditional.test.ts", corpus);
+    assert_eq!(outcome.findings.len(), 1);
+    assert_eq!(outcome.findings[0].rule, crate::model::Rule::DuplicateTest);
+    assert_eq!(
+        outcome.findings[0].titles,
+        ["conditional namespace left", "conditional namespace right"]
+    );
+}
+
+/// Only a selected ordinary test and the isolated namespace route add a new load.
+#[test]
+fn single_conditional_namespace_load_requires_proved_evaluation() {
+    const ROOT: &str = "import { test } from 'vitest'; import './barrel'; test('root', () => {});";
+    const BARREL: &str = "export * as helper from './helper';";
+    const SELECTED: &str = "if (true) test('helper', () => {});";
+    let cases = [
+        (ROOT, BARREL, SELECTED, 1),
+        (ROOT, BARREL, "import { it as check } from 'vitest'; if (true) check('helper', () => {});", 1),
+        (ROOT, BARREL, "if (false) {} else (test('helper', () => {}));", 1),
+        (ROOT, BARREL, "declare const erased: boolean; if ((true as boolean)) { test('helper', () => {}); }", 1),
+        (ROOT, BARREL, "if (false) test('helper', () => {});", 0),
+        (ROOT, BARREL, "if (Date.now()) test('helper', () => {});", 0),
+        (ROOT, BARREL, "function later() { if (true) test('helper', () => {}); }", 0),
+        (ROOT, BARREL, "if (true) { const test = () => {}; test(); }", 0),
+        (ROOT, BARREL, "if (true) test.each([])('helper', () => {});", 0),
+        (ROOT, BARREL, "if (true) test(String(1), () => {});", 0),
+        (ROOT, BARREL, "if (true) test('helper', () => {}); throw new Error();", 0),
+        (ROOT, BARREL, "import './other'; if (true) test('helper', () => {});", 0),
+        (ROOT, "export type * as helper from './helper';", SELECTED, 0),
+        (ROOT, "import './other'; export * as helper from './helper';", SELECTED, 0),
+        (ROOT, "export * from './other'; export * as helper from './helper';", SELECTED, 0),
+        (ROOT, "export * as helper from './helper?raw';", SELECTED, 0),
+        (ROOT, "export * as helper from './helper' with { type: 'json' };", SELECTED, 0),
+        (ROOT, "export * as helper from './helper' with {};", SELECTED, 0),
+        (ROOT, "export * as nested from './inner';", SELECTED, 0),
+        (ROOT, BARREL, "test('helper', () => {});", 1),
+        ("import './barrel'; import './other'; import { test } from 'vitest'; test('root', () => {});", BARREL, SELECTED, 0),
+        ("import './barrel?raw'; import { test } from 'vitest'; test('root', () => {});", BARREL, SELECTED, 0),
+        ("import './barrel' with { type: 'json' }; import { test } from 'vitest'; test('root', () => {});", BARREL, SELECTED, 0),
+        ("import { helper } from './barrel'; import { test } from 'vitest'; test('root', () => { void helper });", BARREL, SELECTED, 0),
+        ("import './barrel'; import { test, vi } from 'vitest'; vi.mock('./helper', () => ({})); test('root', () => {});", BARREL, SELECTED, 0),
+        ("import './helper'; import { test } from 'vitest'; test('root', () => {});", BARREL, SELECTED, 1),
+    ];
+    for (root, barrel, body, loads) in cases {
+        let helper = format!("import {{ test }} from 'vitest'; {body}");
+        let [corpus] = corpora(
+            &[
+                ("case.test.ts", root),
+                ("barrel.ts", barrel),
+                ("inner.ts", BARREL),
+                ("helper.ts", &helper),
+                ("other.ts", "export const other = 1;"),
+            ],
+            &["case.test.ts"],
+        )
+        .try_into()
+        .unwrap();
+        assert_eq!(corpus.tests.len(), loads + 1, "{root} / {barrel} / {body}");
+        assert_eq!(
+            corpus
+                .exclusions()
+                .get(&Exclusion::RegisteredElsewhere)
+                .copied()
+                .unwrap_or_default(),
+            loads,
+            "{root} / {barrel} / {body}"
+        );
+    }
+}
+
+/// A transformed dependency can interrupt collection despite the explicit side-effect import.
+#[test]
+fn single_conditional_namespace_load_refuses_owned_eager_glob() {
+    let [corpus] = corpora(
+        &[
+            (
+                "eager-glob.test.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/eager-glob.test.ts"),
+            ),
+            (
+                "glob-setup.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/glob-setup.ts"),
+            ),
+            (
+                "barrel.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+            ),
+            (
+                "helper.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+            ),
+        ],
+        &["eager-glob.test.ts"],
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(corpus.tests.len(), 1);
+    assert_eq!(
+        corpus.tests[0].title.as_deref(),
+        Some("glob retains direct test")
+    );
+    assert!(!corpus
+        .exclusions()
+        .contains_key(&Exclusion::RegisteredElsewhere));
+}
+
+/// The root and the helper may need runtime imports for expressions in otherwise deferred bodies.
+#[test]
+fn single_conditional_namespace_load_refuses_implicit_import_syntax() {
+    for body in [
+        "import.meta.glob('./setup/*.ts', { eager: true })",
+        "<div />",
+        "<></>",
+    ] {
+        for in_helper in [false, true] {
+            let direct = if in_helper { "0" } else { body };
+            let indirect = if in_helper { body } else { "0" };
+            let root = format!(
+                "import {{ test }} from 'vitest'; import './barrel'; test('root', () => {direct});"
+            );
+            let helper = format!(
+                "import {{ test }} from 'vitest'; if (true) test('helper', () => {indirect});"
+            );
+            let [corpus] = corpora(
+                &[
+                    ("case.test.tsx", &root),
+                    ("barrel.ts", "export * as helper from './helper';"),
+                    ("helper.tsx", &helper),
+                ],
+                &["case.test.tsx"],
+            )
+            .try_into()
+            .unwrap();
+            assert_eq!(corpus.tests.len(), 1, "{body}, in helper: {in_helper}");
+            assert_eq!(corpus.tests[0].title.as_deref(), Some("root"));
+        }
+    }
+}
+
+/// A helper cannot register when a named framework export is missing at the linked version.
+#[test]
+fn single_conditional_namespace_load_refuses_missing_framework_export() {
+    assert_conditional_namespace_helper_unproved(include_str!(
+        "../../tests/fixtures/conditional-namespace-load/missing-framework-export.ts"
+    ));
+}
+
+/// Syntax recovered by the parser cannot establish a load even in an unselected arm.
+#[test]
+fn single_conditional_namespace_load_refuses_recovered_syntax() {
+    let helper =
+        include_str!("../../tests/fixtures/conditional-namespace-load/recovered-syntax.txt");
+    let parsed = crate::lang::parse(std::path::Path::new("helper.ts"), helper).unwrap();
+    assert!(parsed.parse_errors > 0);
+    assert_conditional_namespace_helper_unproved(helper);
+}
+
+/// An early syntax error in an unselected arm still prevents module evaluation.
+#[test]
+fn single_conditional_namespace_load_refuses_semantic_early_error() {
+    let helper =
+        include_str!("../../tests/fixtures/conditional-namespace-load/semantic-early-error.txt");
+    let parsed = crate::lang::parse(std::path::Path::new("helper.ts"), helper).unwrap();
+    assert_eq!(parsed.parse_errors, 0);
+    assert_conditional_namespace_helper_unproved(helper);
+}
+
+/// Vitest checks hoisted calls even in an unselected arm, including computed identifiers.
+#[test]
+fn single_conditional_namespace_load_refuses_computed_hoist() {
+    assert_conditional_namespace_helper_unproved(include_str!(
+        "../../tests/fixtures/conditional-namespace-load/computed-hoisted.ts"
+    ));
+}
+
+/// A regular expression syntax error in an unselected arm prevents module evaluation.
+#[test]
+fn single_conditional_namespace_load_refuses_invalid_regex() {
+    assert_conditional_namespace_helper_unproved(include_str!(
+        "../../tests/fixtures/conditional-namespace-load/invalid-regex.txt"
+    ));
+}
+
+/// A static import belongs at module scope even when its arm never runs.
+#[test]
+fn single_conditional_namespace_load_refuses_nested_static_import() {
+    let helper =
+        include_str!("../../tests/fixtures/conditional-namespace-load/nested-static-import.txt");
+    assert_conditional_namespace_helper_unproved(helper);
+    assert_conditional_namespace_helper_unproved(&helper.replace("if (true)", "if (false)"));
+}
+
+/// TypeScript can erase an empty named import. A bare import still evaluates the barrel.
+#[test]
+fn single_conditional_namespace_load_refuses_empty_named_import() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for (import, loads) in [
+        ("import {} from './barrel'", 0),
+        ("import './barrel' with {}", 0),
+        ("import /* side effect */ './barrel'", 1),
+    ] {
+        let root = root.replace("import './barrel'", import);
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", &root),
+                ("barrel.ts", barrel),
+                ("helper.ts", helper),
+            ],
+            loads,
+        );
+    }
+}
+
+/// A transform may reject a decorator in a callback before the helper can register a test.
+#[test]
+fn single_conditional_namespace_load_refuses_parameter_decorator() {
+    assert_conditional_namespace_helper_unproved(include_str!(
+        "../../tests/fixtures/conditional-namespace-load/parameter-decorator.ts"
+    ));
+}
+
+/// Vite can resolve a deferred literal dynamic import before module evaluation.
+#[test]
+fn single_conditional_namespace_load_refuses_dynamic_import() {
+    assert_conditional_namespace_helper_unproved(include_str!(
+        "../../tests/fixtures/conditional-namespace-load/dynamic-import.ts"
+    ));
+}
+
+/// An unselected arm can still contribute a module-scope binding.
+#[test]
+fn single_conditional_namespace_load_refuses_hoisted_binding() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper =
+        include_str!("../../tests/fixtures/conditional-namespace-load/ssr-hoisted-binding.js");
+    let block_scoped = helper.replace("var __vite_ssr_import_0__", "let __vite_ssr_import_0__");
+    for (helper, loads) in [(helper, 0), (block_scoped.as_str(), 1)] {
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", barrel),
+                ("helper.js", helper),
+            ],
+            loads,
+        );
+    }
+}
+
+/// SSR can introduce a superclass alias even for a class in an unselected arm.
+#[test]
+fn single_conditional_namespace_load_refuses_ssr_superclass_alias() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper =
+        include_str!("../../tests/fixtures/conditional-namespace-load/ssr-class-binding.js");
+    let no_superclass = helper.replace(" extends __vite_ssr_import_0__", "");
+    for (helper, loads) in [(helper, 0), (no_superclass.as_str(), 1)] {
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", barrel),
+                ("helper.js", helper),
+            ],
+            loads,
+        );
+    }
+}
+
+/// The same worker can reuse a helper module before a second test file is collected.
+#[test]
+fn single_conditional_namespace_load_refuses_shared_workers() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let config =
+        include_str!("../../tests/fixtures/conditional-namespace-load/nonisolated.config.ts");
+    let project = include_str!("../../tests/fixtures/conditional-namespace-load/project.config.ts");
+    let workspace = include_str!("../../tests/fixtures/conditional-namespace-load/workspace.json");
+    let projects = include_str!("../../tests/fixtures/conditional-namespace-load/projects.ts");
+    let callers = ["conditional.test.ts", "second-conditional.test.ts"];
+    let config_cases = [
+        (None, 1),
+        (Some(("vitest.config.ts", config)), 0),
+        (Some(("vitest.workspace.json", workspace)), 0),
+        (Some(("vitest.projects.json", workspace)), 0),
+        (Some(("vitest.projects.ts", projects)), 0),
+    ];
+    for (config, loads) in config_cases {
+        let mut files = vec![
+            (callers[0], root),
+            (callers[1], root),
+            ("barrel.ts", barrel),
+            ("helper.ts", helper),
+            ("project.config.ts", project),
+        ];
+        files.extend(config);
+        let outcomes = corpora(&files, &callers);
+        assert_eq!(outcomes.len(), callers.len());
+        for (path, corpus) in callers.into_iter().zip(outcomes) {
+            assert_conditional_namespace_corpus(path, corpus, loads);
+        }
+    }
+}
+
+/// Scanning a nested package does not put it in an independently configured worker.
+#[test]
+fn single_conditional_namespace_load_refuses_parent_worker_config() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let config =
+        include_str!("../../tests/fixtures/conditional-namespace-load/nonisolated.config.ts");
+    let callers = ["conditional.test.ts", "second-conditional.test.ts"];
+    for (config, loads) in [(None, 1), (Some(("vitest.config.ts", config)), 0)] {
+        let mut files = vec![
+            ("packages/foo/conditional.test.ts", root),
+            ("packages/foo/second-conditional.test.ts", root),
+            ("packages/foo/barrel.ts", barrel),
+            ("packages/foo/helper.ts", helper),
+        ];
+        files.extend(config);
+        let outcomes = runs_under("packages/foo", &files, &[&callers]).remove(0);
+        assert_eq!(outcomes.len(), callers.len());
+        for (path, corpus) in callers.into_iter().zip(outcomes) {
+            assert_conditional_namespace_corpus(path, corpus, loads);
+        }
+    }
+}
+
+/// Untransformed module syntax must be accepted even by Node releases without resource declarations.
+#[test]
+fn single_conditional_namespace_load_refuses_resource_declarations() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../tests/fixtures/conditional-namespace-load/using-resource.mjs");
+    for (declaration, loads) in [("const", 1), ("using", 0), ("await using", 0)] {
+        let helper = helper.replace("using resource", &format!("{declaration} resource"));
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", barrel),
+                ("helper.mjs", helper.as_str()),
+            ],
+            loads,
+        );
+    }
+}
+
+/// The helper's own transform can fail even though the barrel's import resolves.
+#[test]
+fn single_conditional_namespace_load_refuses_unresolved_transform_config() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts")
+        .replace("'./helper'", "'./src/helper'");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let config =
+        include_str!("../../tests/fixtures/conditional-namespace-load/transform-tsconfig.json");
+    for (base, loads) in [(Some(("src/base.json", "{}")), 1), (None, 0)] {
+        let mut files = vec![
+            ("conditional.test.ts", root),
+            ("barrel.ts", barrel.as_str()),
+            ("src/helper.ts", helper),
+            ("src/tsconfig.json", config),
+        ];
+        files.extend(base);
+        assert_owned_conditional_namespace_route(&files, loads);
+    }
+}
+
+/// A file can opt into an environment that fails before evaluation, even without a config.
+#[test]
+fn single_conditional_namespace_load_refuses_environment_directives() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let directive =
+        include_str!("../../tests/fixtures/conditional-namespace-load/environment-directive.txt");
+    let jest = directive.replace("@vitest-environment", "@jest-environment");
+    for (directive, loads) in [("", 1), (directive, 0), (jest.as_str(), 0)] {
+        let root = format!("{directive}{root}");
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root.as_str()),
+                ("barrel.ts", barrel),
+                ("helper.ts", helper),
+            ],
+            loads,
+        );
+    }
+}
+
+/// An explicit file can resolve without Vitest being able to erase its TypeScript syntax.
+#[test]
+fn single_conditional_namespace_load_refuses_untransformed_cts() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../tests/fixtures/conditional-namespace-load/typed-condition.ts");
+    for (file, loads) in [("helper.cts", 0), ("helper.ts", 1)] {
+        let barrel = barrel.replace("'./helper'", &format!("'./{file}'"));
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", &barrel),
+                (file, helper),
+            ],
+            loads,
+        );
+    }
+}
+
+/// CommonJS suffixes leave both edges unknown even when the source path is explicit.
+#[test]
+fn single_conditional_namespace_load_refuses_unresolved_vite_suffixes() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for suffix in ["cts", "cjs"] {
+        for (barrel_path, helper_path) in [
+            (format!("barrel.{suffix}"), String::from("helper.ts")),
+            (String::from("barrel.ts"), format!("helper.{suffix}")),
+        ] {
+            let explicit_root = root.replace("'./barrel'", &format!("'./{barrel_path}'"));
+            let explicit_barrel = barrel.replace("'./helper'", &format!("'./{helper_path}'"));
+            for (root, barrel) in [
+                (root, barrel),
+                (explicit_root.as_str(), explicit_barrel.as_str()),
+            ] {
+                assert_owned_conditional_namespace_route(
+                    &[
+                        ("conditional.test.ts", root),
+                        (&barrel_path, barrel),
+                        (&helper_path, helper),
+                    ],
+                    0,
+                );
+            }
+        }
+    }
+}
+
+/// Either ambiguous edge withholds the load, while explicit TypeScript paths still record it.
+#[test]
+fn single_conditional_namespace_load_refuses_competing_sources() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let inactive =
+        include_str!("../../tests/fixtures/conditional-namespace-load/no-registration.js");
+    let explicit_root = root.replace("'./barrel'", "'./barrel.ts'");
+    let explicit_barrel = barrel.replace("'./helper'", "'./helper.ts'");
+    for other in ["barrel.js", "helper.js"] {
+        for (root, barrel, loads) in [
+            (root, barrel, 0),
+            (explicit_root.as_str(), explicit_barrel.as_str(), 1),
+        ] {
+            assert_owned_conditional_namespace_route(
+                &[
+                    ("conditional.test.ts", root),
+                    ("barrel.ts", barrel),
+                    ("helper.ts", helper),
+                    (other, inactive),
+                ],
+                loads,
+            );
+        }
+    }
+}
+
+/// Both direct tests survive a helper whose evaluation is unproved.
+fn assert_conditional_namespace_helper_unproved(helper: &str) {
+    assert_owned_conditional_namespace_route(
+        &[
+            (
+                "conditional.test.ts",
+                include_str!(
+                    "../../fixtures/oracle/conditional-namespace-load/conditional.test.ts"
+                ),
+            ),
+            (
+                "barrel.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+            ),
+            ("helper.ts", helper),
+        ],
+        0,
+    );
+}
+
+/// Each route must extract both direct tests and preserve their duplicate finding.
+fn assert_owned_conditional_namespace_route(files: &[(&str, &str)], loads: usize) {
+    let [corpus] = corpora(files, &["conditional.test.ts"]).try_into().unwrap();
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, loads);
+}
+
+/// The exact load count and the independent pair hold for each test file's corpus.
+fn assert_conditional_namespace_corpus(path: &str, corpus: FileCorpus, loads: usize) {
+    assert_eq!(corpus.tests.len(), 2 + loads, "{path}");
+    assert_eq!(
+        corpus
+            .exclusions()
+            .get(&Exclusion::RegisteredElsewhere)
+            .copied()
+            .unwrap_or_default(),
+        loads
+    );
+    let outcome = owned_findings(path, corpus);
+    assert_eq!(outcome.findings.len(), 1);
+    assert_eq!(outcome.findings[0].rule, crate::model::Rule::DuplicateTest);
+}
+
+/// A quoted registration export still crosses an ordinary star with either internal spelling.
+#[test]
+fn single_conditional_namespace_load_retains_quoted_star_bindings() {
+    for name in [r"\0selected-load", r"\0selected-namespace-load"] {
+        let source = format!(
+            r#"import {{ "{name}" as check }} from './barrel'; check('quoted binding', () => {{}});"#
+        );
+        let helper = format!(r#"export {{ test as "{name}" }} from 'vitest';"#);
+        let [corpus] = corpora(
+            &[
+                ("case.test.ts", &source),
+                ("barrel.ts", "export * from './helper';"),
+                ("helper.ts", &helper),
+            ],
+            &["case.test.ts"],
+        )
+        .try_into()
+        .unwrap();
+        assert_eq!(corpus.tests.len(), 1, "{name}");
+        assert_eq!(corpus.tests[0].title.as_deref(), Some("quoted binding"));
+    }
+}
+
 /// The oracle's callable aliases reach their invocations and leave the independent pair eligible.
 #[test]
 fn registration_value_aliases_keep_owned_exclusions_and_positive_findings() {
@@ -350,13 +919,19 @@ fn corpora(files: &[(&str, &str)], tests: &[&str]) -> Vec<FileCorpus> {
 /// The corpus of the test files each of `orders` names, read in that order in a run of its own,
 /// all over one project holding `files`.
 fn runs(files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<Vec<FileCorpus>> {
+    runs_under("", files, orders)
+}
+
+/// Read the same corpus with discovery limited to one directory within the project.
+fn runs_under(root: &str, files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<Vec<FileCorpus>> {
     let dir = tempfile::tempdir().unwrap();
     for (path, content) in files {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
-    let setting = Setting::vitest5(dir.path());
+    let root = dir.path().join(root);
+    let setting = Setting::vitest5(&root);
     orders
         .iter()
         .map(|order| {
@@ -364,7 +939,7 @@ fn runs(files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<Vec<FileCorpus>> {
             order
                 .iter()
                 .map(|test| {
-                    let path = dir.path().join(test);
+                    let path = root.join(test);
                     let source = fs::read_to_string(&path).unwrap();
                     file(&path, &source, setting, &mut run).unwrap()
                 })
