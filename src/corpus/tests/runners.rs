@@ -436,6 +436,30 @@ fn unused_runner_callbacks_preserve_the_registered_hook_positive() {
     assert_eq!(corpus.tests.len(), 1);
     assert!(corpus.tests.iter().all(|test| test.exclusion.is_none()));
     assert_eq!(corpus.hooks.declarations.len(), 2);
+    for hook in &corpus.hooks.declarations {
+        assert_eq!(
+            hook.path.as_deref(),
+            Some(std::path::Path::new("retained.ts"))
+        );
+        let span = hook.span;
+        let text = &helper[span.start_byte as usize..span.end_byte as usize];
+        assert_eq!(text, "beforeEach(() => { ready = 1; })");
+    }
+    let positions: Vec<_> = corpus
+        .hooks
+        .declarations
+        .iter()
+        .map(|hook| {
+            let span = hook.span;
+            (
+                span.start.line,
+                span.start.column,
+                span.end.line,
+                span.end.column,
+            )
+        })
+        .collect();
+    assert_eq!(positions, [(5, 12, 5, 44), (6, 3, 6, 35)]);
     let findings = owned_findings("retained.test.ts", corpus);
     assert_eq!(
         findings
