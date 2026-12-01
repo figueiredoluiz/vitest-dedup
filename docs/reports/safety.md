@@ -40,6 +40,9 @@ cannot supply its own terminal escapes.
   (`</script`, `<!--`, `]]>`) is encoded inside embedded JSON.
 - Source snippets are escaped like every other interpolated value, since a test body is
   attacker-controlled exactly like a title.
+- Each participant can display up to 4 KiB of source, and the page can display up to 256 KiB
+  across all excerpts. Both limits count UTF-8 bytes before escaping. The page labels shortened
+  or omitted excerpts and keeps each participant's title and location visible.
 - The page loads no external resources, so it renders offline and discloses nothing about the
   analyzed repository to a third party.
 
