@@ -56,6 +56,21 @@ export function disagreements({ vitest, run }) {
 }
 
 /**
+ * Encode a value as single-line JSON, including format characters JSON normally prints literally.
+ * @param {string|string[]} value Text or collected titles to display.
+ * @returns {string} Terminal-safe JSON.
+ */
+function terminalJson(value) {
+  return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char =>
+    char.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''))
+}
+
+/** Display a plain diagnostic using JSON string escaping without the enclosing quotes. */
+function terminalLine(text) {
+  return terminalJson(text).slice(1, -1)
+}
+
+/**
  * Render one case for a terminal.
  * @param {{name: string, vitest: string[]|null, error?: string, sites: string[], run: object}} row One case.
  * @returns {string} Its lines.
@@ -64,13 +79,13 @@ export function render(row) {
   const { run } = row
   const notes = disagreements(row)
   return [
-    `${notes.length ? 'DIFF' : 'SAME'} ${row.name}${notes.length ? ` (${notes.join(', ')})` : ''}`,
-    `  vitest: ${row.vitest === null ? `unread: ${row.error ?? ''}` : JSON.stringify(row.vitest)}`,
-    `  sites: ${row.sites.join(' ') || 'none'}`,
-    `  analyzer: exit ${run.exit}, ${run.tests} analyzed, ${run.unresolved} unresolved` +
+    terminalLine(`${notes.length ? 'DIFF' : 'SAME'} ${row.name}${notes.length ? ` (${notes.join(', ')})` : ''}`),
+    `  vitest: ${row.vitest === null ? `unread: ${terminalLine(row.error ?? '')}` : terminalJson(row.vitest)}`,
+    terminalLine(`  sites: ${row.sites.join(' ') || 'none'}`),
+    terminalLine(`  analyzer: exit ${run.exit}, ${run.tests} analyzed, ${run.unresolved} unresolved` +
       `${run.incomplete ? ', incomplete' : ''}; findings [${run.findings.join('; ')}]` +
       `${run.reasons.length ? `; excluded [${run.reasons.join(', ')}]` : ''}` +
-      `${run.failure === null ? '' : `; failed: ${run.failure}`}`,
+      `${run.failure === null ? '' : `; failed: ${run.failure}`}`),
   ].join('\n')
 }
 
@@ -180,7 +195,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     const { binary, sources } = parseArguments(process.argv.slice(2))
     for (const row of probe(sources, { binary })) console.log(render(row))
   } catch (error) {
-    console.error(error.message)
+    console.error(terminalLine(String(error.message)))
     process.exitCode = 1
   }
 }

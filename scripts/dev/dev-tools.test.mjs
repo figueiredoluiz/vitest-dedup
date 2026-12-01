@@ -1,6 +1,6 @@
 // Unit tests for the probe's judgement and the revert proof's guarantees.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -120,6 +120,50 @@ test('a row shows both readings and leads with its verdict', () => {
   assert.match(diff, /unread: broke/)
   assert.match(diff, /sites: none/)
   assert.match(diff, /analyzer: exit 0, 2 analyzed, 0 unresolved, incomplete; findings \[\]; excluded \[named-callback\]/)
+})
+
+test('a probe row keeps four terminal lines for multiline data', () => {
+  for (const text of ['first\nsecond', 'first\rsecond', 'first\u2028second', 'first\u2029second', 'first\u001bsecond', 'first\u2066second']) {
+    for (const reading of [{ vitest: [text] }, { vitest: null, error: text }]) {
+      const output = render({
+        name: text, sites: [text], ...reading,
+        run: engine({ findings: [text], reasons: [text], failure: text }),
+      })
+      assert.equal(output.split('\n').length, 4)
+      for (const line of output.split('\n')) assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+      assert.match(output, /^DIFF first/)
+      assert.match(output, /second/)
+    }
+  }
+})
+
+test('a missing input produces a single diagnostic line', () => {
+  const work = mkdtempSync(join(tmpdir(), 'probe-missing-'))
+  try {
+    const tool = fileURLToPath(new URL('./probe.mjs', import.meta.url))
+    const result = spawnSync(process.execPath, [tool, join(work, 'one\ntwo')], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr.trimEnd().split('\n').length, 1)
+    assert.match(result.stderr, /one\\ntwo/)
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('the printed Vitest title list round-trips', () => {
+  const titles = ['line\u2028break', 'tag\u{e0001}', 'slash\\u2028', 'a"b', 'a\nb']
+  const row = { name: 'a\nb', vitest: titles, sites: [], run: engine({ tests: titles.length }) }
+  const [, list] = render(row).split('\n')
+  assert.deepEqual(JSON.parse(list.slice('  vitest: '.length)), titles)
+})
+
+test('plain names distinguish literal escape text from a newline', () => {
+  const row = { name: 'a\nb', vitest: [], sites: [], run: engine({ tests: 0 }) }
+  const [label] = render(row).split('\n')
+  for (const name of ['a\\nb', 'a\\u{a}b']) {
+    assert.notEqual(render({ ...row, name }).split('\n')[0], label)
+  }
 })
 
 test('a case copies a file or a directory, and arguments are read strictly', () => {
