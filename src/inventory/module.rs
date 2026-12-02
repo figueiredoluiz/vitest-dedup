@@ -3257,11 +3257,12 @@ impl<'s> Module<'s> {
             })
         };
         let body = tree.list(tree.root(), "body");
-        let mut runtime = body
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&statement| !tree.erased_declaration(statement));
+        // An empty statement and an empty local export evaluate nothing.
+        let mut runtime = body.iter().flatten().copied().filter(|&statement| {
+            !tree.erased_declaration(statement)
+                && !matches!(tree.kind(statement), "EmptyStatement")
+                && !tree.empty_export(statement)
+        });
         let sole_runtime_statement = runtime.next().filter(|_| runtime.next().is_none());
         for statement in body.into_iter().flatten() {
             if type_only(tree, statement) {
