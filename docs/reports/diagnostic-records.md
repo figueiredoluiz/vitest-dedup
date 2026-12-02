@@ -98,6 +98,8 @@ The analyzer attributes its retained capacity to `fields.engine`, with a disjoin
 Those buckets sum to `fields.engine`; they are not extra bytes to add to `fields`. The legacy
 field buckets are zero in this record. `engineMemoryNotice` states the estimate's limits,
 including temporary parser state and private hash-table spare/control storage.
+When a run retains inline suppressions, `fields.inlineSuppressions` reports the storage for their
+source paths and declaration lines. It contributes to `retainedBytes` and `bytesPerTest`.
 When no tests were analyzed, the memory gate prints absolute owned population bytes, omitting
 per-test values and percentages.
 

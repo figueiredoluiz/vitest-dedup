@@ -131,7 +131,7 @@ const pct = (value) => `${(value * 100).toFixed(1)}%`
  */
 export function printBreakdown(record, log = console.log) {
   if (record.engineFields) log(`\n${record.engineMemoryNotice}`)
-  if (record.testsAnalyzed === 0 && !record.engineFields) {
+  if (record.testsAnalyzed === 0 && !record.engineFields && !record.fields.inlineSuppressions) {
     log('\n(no per-field breakdown: nothing was analyzed, so every figure would be NaN)')
     return
   }
@@ -141,6 +141,10 @@ export function printBreakdown(record, log = console.log) {
       `  ${name.padEnd(12)} ${String(Math.round(bytes / record.testsAnalyzed)).padStart(6)} ` +
         `bytes/test  ${pct(bytes / record.retainedBytes).padStart(6)}  ${mb(bytes)}`,
     )
+  if (record.fields.inlineSuppressions) {
+    log('\nretained run metadata:')
+    row('inlineSuppressions', record.fields.inlineSuppressions)
+  }
   if (record.engineFields) {
     log('\nretained owned-engine bytes by population:')
     for (const field of ENGINE_FIELDS) row(field, record.engineFields[field])

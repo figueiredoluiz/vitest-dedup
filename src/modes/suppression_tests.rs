@@ -1,6 +1,66 @@
 use super::*;
 use crate::model::{Location, Position, Rule, Severity, Span};
 
+/// Reasons are available to scanner callers; the run retains one path and declaration lines.
+#[test]
+fn the_run_index_retains_only_source_identity_and_declaration_lines() {
+    use crate::memory::HeapBytes;
+    let path = PathBuf::from("tests/cart.test.ts");
+    let mut footprints = Vec::new();
+    for reason in ["fixture", "this test is a documented example"] {
+        let source = format!("{INLINE_SUPPRESSION_DIRECTIVE} {reason}\none\n{INLINE_SUPPRESSION_DIRECTIVE} reviewed\ntwo");
+        let directives = scan_inline_suppressions(&source, path.clone());
+        assert_eq!(directives.len(), 2);
+        assert_eq!(directives[0].reason, reason);
+        let mut index = InlineSuppressionIndex::default();
+        index.scan(&source, &path);
+        let retained = index.heap_bytes();
+        assert!(retained >= path.capacity() + 2 * size_of::<u32>());
+        for (line, selected) in [(1, false), (2, true), (3, false), (4, true)] {
+            assert_eq!(
+                index.contains(&location("tests/cart.test.ts", line)),
+                selected
+            );
+            assert!(!index.contains(&location("other.test.ts", line)));
+        }
+        index.scan(&source, &path);
+        assert_eq!(index.heap_bytes(), retained);
+        footprints.push(retained);
+        index.scan(
+            "setup\n// vitest-dedup-disable-next-line shared\nother",
+            &path,
+        );
+        for line in [2, 3, 4] {
+            assert!(index.contains(&location("tests/cart.test.ts", line)));
+        }
+    }
+    assert_eq!(footprints[0], footprints[1]);
+}
+
+/// Duplicate public rows and overlapping scans retain the same distinct declaration lines.
+#[test]
+fn repeated_directives_have_the_same_retained_size_as_their_union() {
+    use crate::memory::HeapBytes;
+    let path = PathBuf::from("cart.test.ts");
+    let directive = INLINE_SUPPRESSION_DIRECTIVE;
+    let source = format!("{directive}\nfirst\n{directive}\nsecond");
+    let rows = scan_inline_suppressions(&source, path.clone());
+    assert_eq!(rows.len(), 2);
+    let canonical = InlineSuppressionIndex::new(&rows);
+    let repeated: Vec<_> = rows.iter().rev().cycle().take(8).cloned().collect();
+    let merged = InlineSuppressionIndex::new(&repeated);
+    assert!(
+        merged.contains(&location("cart.test.ts", 2))
+            && merged.contains(&location("cart.test.ts", 4))
+    );
+    assert!(!merged.contains(&location("cart.test.ts", 3)));
+    assert_eq!(merged.heap_bytes(), canonical.heap_bytes());
+    let mut scanned = InlineSuppressionIndex::default();
+    scanned.scan(directive, &path);
+    scanned.scan(&source, &path);
+    assert_eq!(scanned.heap_bytes(), canonical.heap_bytes());
+}
+
 /// A one-participant location at `path:line`, column 3, for the suppression tests.
 fn location(path: &str, line: u32) -> Location {
     Location {

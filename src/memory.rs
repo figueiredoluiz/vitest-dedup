@@ -140,6 +140,13 @@ impl<T: HeapBytes> HeapBytes for Vec<T> {
     }
 }
 
+/// A stored declaration line has no separately owned payload.
+impl HeapBytes for Box<[u32]> {
+    fn heap_bytes(&self) -> usize {
+        std::mem::size_of_val(self.as_ref())
+    }
+}
+
 /// An optional payload owns only the heap of a present value.
 impl<T: HeapBytes> HeapBytes for Option<T> {
     fn heap_bytes(&self) -> usize {
@@ -203,6 +210,11 @@ impl<K, V> Default for RetainedMap<K, V> {
 }
 
 impl<K: HeapBytes + Eq + Hash, V: HeapBytes> RetainedMap<K, V> {
+    /// Whether any entries have been retained.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// A borrowed lookup cannot mutate an owned payload behind the ledger.
     pub(crate) fn get(&self, key: &K) -> Option<&V> {
         self.entries.get(key)

@@ -527,3 +527,18 @@ fn imported_only_tests_build_hook_chains_and_keep_their_caller() {
         );
     }
 }
+/// Library callers can construct and exhaustively destructure the file read result.
+#[test]
+fn file_read_keeps_its_public_fields() {
+    use vitest_dedup::corpus::FileRead;
+    let FileRead {
+        excluded_file,
+        partial,
+        helper_sources,
+    } = FileRead {
+        excluded_file: None,
+        partial: false,
+        helper_sources: Vec::new(),
+    };
+    assert!(excluded_file.is_none() && !partial && helper_sources.is_empty());
+}

@@ -54,17 +54,18 @@ fn reversed_hook_chains_merge_their_registration_owners() {
 fn hook_budgets_charge_scans_and_distinct_pairs() {
     let hooks = population();
     let config = config_with(&[(Rule::RedundantHook, Severity::Error)]);
-    let result = run_all(&[], &[], &hooks, &config, &[], 3, 6);
+    let suppressions = Default::default();
+    let result = run_all(&[], &[], &hooks, &config, &suppressions, 3, 6);
     assert!(!result.budget_exhausted && !result.hook_scan_exhausted);
     assert_eq!(result.findings.len(), 3);
     assert!(result
         .findings
         .iter()
         .all(|f| f.rule == Rule::RedundantHook && f.severity == Severity::Error));
-    let scan = run_all(&[], &[], &hooks, &config, &[], 3, 0);
+    let scan = run_all(&[], &[], &hooks, &config, &suppressions, 3, 0);
     assert!(scan.hook_scan_exhausted && !scan.budget_exhausted);
     assert!(scan.findings.is_empty());
-    let pair = run_all(&[], &[], &hooks, &config, &[], 2, 6);
+    let pair = run_all(&[], &[], &hooks, &config, &suppressions, 2, 6);
     assert!(pair.budget_exhausted && !pair.hook_scan_exhausted);
     assert_eq!(pair.findings.len(), 2);
     let off = run_all(
@@ -72,7 +73,7 @@ fn hook_budgets_charge_scans_and_distinct_pairs() {
         &[],
         &hooks,
         &config_with(&[(Rule::RedundantHook, Severity::Off)]),
-        &[],
+        &suppressions,
         0,
         0,
     );

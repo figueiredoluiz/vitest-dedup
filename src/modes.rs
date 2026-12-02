@@ -869,18 +869,23 @@ pub struct InlineSuppression {
 /// over-suppression of one finding, not a false merge. `path` must already be relativized (the
 /// caller in `main` uses the same `relativize_test_path` the findings' locations go through).
 pub fn scan_inline_suppressions(source: &str, path: PathBuf) -> Vec<InlineSuppression> {
-    let mut suppressions = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(INLINE_SUPPRESSION_DIRECTIVE) {
-            suppressions.push(InlineSuppression {
-                path: path.clone(),
-                line: (index + 1) as u32,
-                reason: rest.trim().to_string(),
-            });
-        }
-    }
-    suppressions
+    inline_directives(source)
+        .map(|(line, reason)| InlineSuppression {
+            path: path.clone(),
+            line,
+            reason: reason.to_owned(),
+        })
+        .collect()
+}
+
+/// Recognize a directive once for both the public scanner and the retained run index.
+fn inline_directives(source: &str) -> impl Iterator<Item = (u32, &str)> {
+    source.lines().enumerate().filter_map(|(index, line)| {
+        let reason = line
+            .trim_start()
+            .strip_prefix(INLINE_SUPPRESSION_DIRECTIVE)?;
+        Some(((index + 1) as u32, reason.trim()))
+    })
 }
 
 /// Removes every finding with at least one participant suppressed by a directive, returning how
@@ -904,39 +909,82 @@ pub fn apply_inline_suppressions(
     if suppressions.is_empty() {
         return 0;
     }
-    let index = InlineSuppressionIndex::new(suppressions);
-    let suppressed = |location: &Location| index.contains(location);
-    let before = findings.len();
-    findings.retain(|finding| !finding.locations.iter().any(suppressed));
-    // A kept finding can still stand for a suppressed test it does not list, such as a
-    // declaration reduced behind another or a test inside a suite copy: that case is not charged.
-    for finding in findings.iter_mut() {
-        finding.cases.retain(|(location, ..)| !suppressed(location));
-        if let Some(covers) = &mut finding.covers {
-            covers.cases.retain(|(location, ..)| !suppressed(location));
-        }
-    }
-    before - findings.len()
+    InlineSuppressionIndex::new(suppressions).apply(findings)
 }
 
-/// Indexes suppressed source lines shared by suite coverage and final report modes.
-pub(crate) struct InlineSuppressionIndex<'a>(BTreeSet<(&'a Path, u32)>);
+/// Indexes suppressed declaration lines for suite coverage and final reporting.
+#[derive(Default)]
+pub struct InlineSuppressionIndex(crate::memory::RetainedMap<PathBuf, Box<[u32]>>);
 
-impl<'a> InlineSuppressionIndex<'a> {
+impl crate::memory::HeapBytes for InlineSuppressionIndex {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
+}
+
+impl InlineSuppressionIndex {
+    /// Filter findings using the index already retained for this analysis.
+    pub fn apply(&self, findings: &mut Vec<Finding>) -> usize {
+        if self.0.is_empty() {
+            return 0;
+        }
+        let suppressed = |location: &Location| self.contains(location);
+        let before = findings.len();
+        findings.retain(|finding| !finding.locations.iter().any(suppressed));
+        // A kept finding can still stand for a suppressed test it does not list, such as a
+        // declaration reduced behind another or a test inside a suite copy: that case is not charged.
+        for finding in findings.iter_mut() {
+            finding.cases.retain(|(location, ..)| !suppressed(location));
+            if let Some(covers) = &mut finding.covers {
+                covers.cases.retain(|(location, ..)| !suppressed(location));
+            }
+        }
+        before - findings.len()
+    }
+
     /// Records the declaration line immediately following each directive.
-    pub(crate) fn new(suppressions: &'a [InlineSuppression]) -> Self {
-        Self(
-            suppressions
+    pub(crate) fn new(suppressions: &[InlineSuppression]) -> Self {
+        let mut by_path = BTreeMap::<&Path, BTreeSet<u32>>::new();
+        for directive in suppressions {
+            if let Some(line) = directive.line.checked_add(1) {
+                by_path.entry(&directive.path).or_default().insert(line);
+            }
+        }
+        let mut index = Self::default();
+        for (path, lines) in by_path {
+            index.0.insert(path.to_owned(), lines.into_iter().collect());
+        }
+        index
+    }
+
+    /// Retain just the declaration line for each directive, sharing one path per source.
+    pub fn scan(&mut self, source: &str, path: &Path) {
+        let mut lines: Vec<_> = inline_directives(source)
+            .filter_map(|(line, _)| line.checked_add(1))
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let path = path.to_owned();
+        if let Some(previous) = self.0.get(&path) {
+            if lines
                 .iter()
-                .filter_map(|item| Some((item.path.as_path(), item.line.checked_add(1)?)))
-                .collect(),
-        )
+                .all(|line| previous.binary_search(line).is_ok())
+            {
+                return;
+            }
+            lines.extend_from_slice(previous);
+            lines.sort_unstable();
+            lines.dedup();
+        }
+        self.0.insert(path, lines.into_boxed_slice());
     }
 
     /// Whether a declaration location has an inline directive.
     pub(crate) fn contains(&self, location: &Location) -> bool {
         self.0
-            .contains(&(location.path.as_path(), location.span.start.line))
+            .get(&location.path)
+            .is_some_and(|lines| lines.binary_search(&location.span.start.line).is_ok())
     }
 }
 

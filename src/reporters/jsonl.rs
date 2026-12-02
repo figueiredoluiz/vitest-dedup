@@ -291,7 +291,7 @@ pub struct JsonlReporter {
     /// Held here for the same reason the two fingerprint lists are: a reporter built by
     /// [`JsonlReporter::new`] has none and cannot acquire any, which makes "the default stream is
     /// untouched" a property of the type rather than a promise.
-    memory: Vec<MemoryReport>,
+    memory: Vec<(MemoryReport, usize)>,
     /// The `"site"` records emitted under `--emit-test-fingerprints`, by path.
     sites: Vec<(PathBuf, SiteRecord)>,
     /// Owned cases and hook evidence, moved from the engine only when requested.
@@ -357,7 +357,21 @@ impl JsonlReporter {
     /// three optional record kinds is how a stream acquires records nobody asked for.
     #[must_use]
     pub fn with_memory(mut self, memory: Vec<MemoryReport>) -> Self {
-        self.memory = memory;
+        self.memory = memory.into_iter().map(|report| (report, 0)).collect();
+        self
+    }
+
+    /// Attach the extraction snapshot together with the run's retained suppression storage.
+    #[must_use]
+    pub fn with_run_memory(
+        mut self,
+        memory: Option<MemoryReport>,
+        suppression_bytes: usize,
+    ) -> Self {
+        self.memory = memory
+            .into_iter()
+            .map(|report| (report, suppression_bytes))
+            .collect();
         self
     }
 }
@@ -377,8 +391,16 @@ impl Reporter for JsonlReporter {
         // `post-extraction` phase is already over by the time any other record could be written.
         // Emitting it first means a consumer watching a long run sees the number it is gating on
         // before the corpus-sized record stream starts, instead of after it.
-        for record in &self.memory {
-            let record = JsonlMemoryRecord::from(record);
+        for (snapshot, suppression_bytes) in &self.memory {
+            let mut record = JsonlMemoryRecord::from(snapshot);
+            if *suppression_bytes != 0 {
+                record.fields.inline_suppressions = *suppression_bytes;
+                record.retained_bytes = record.retained_bytes.saturating_add(*suppression_bytes);
+                record.bytes_per_test = record
+                    .retained_bytes
+                    .checked_div(record.tests_analyzed)
+                    .unwrap_or(0);
+            }
             serde_json::to_writer(&mut *writer, &record)?;
             writer.write_all(b"\n")?;
         }
@@ -759,6 +781,9 @@ struct JsonlMemoryRecord {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JsonlMemoryFields {
+    /// Run-owned declaration paths and lines consulted by the finding filters.
+    #[serde(skip_serializing_if = "zero_bytes")]
+    inline_suppressions: usize,
     body: usize,
     context: usize,
     suite_path: usize,
@@ -799,6 +824,7 @@ impl From<&FieldBytes> for JsonlMemoryFields {
             spine: *spine,
             scalars: *scalars,
             engine: *engine,
+            inline_suppressions: 0,
         }
     }
 }
@@ -1131,8 +1157,13 @@ mod tests {
     /// along the way that each line is standalone, valid JSON — the property the whole format
     /// exists to guarantee.
     fn render_lines(result: &AnalysisResult) -> Vec<Value> {
+        render_reporter(&JsonlReporter::new(), result)
+    }
+
+    /// Decode the complete stream emitted by a configured reporter.
+    fn render_reporter(reporter: &JsonlReporter, result: &AnalysisResult) -> Vec<Value> {
         let mut buffer = Vec::new();
-        JsonlReporter::new()
+        reporter
             .write_report(result, &mut buffer)
             .expect("writing to a Vec<u8> never fails");
         let text = String::from_utf8(buffer).expect("reporter output must be valid UTF-8");
@@ -1148,6 +1179,32 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    /// Supplying legacy snapshots replaces a run snapshot, including its suppression metadata.
+    #[test]
+    fn memory_builders_preserve_snapshot_order_and_replace_prior_metadata() {
+        let snapshot = MemoryReport::post_extraction(&Vec::new(), 0, 0, None);
+        let result = sample_result();
+        let reporter = JsonlReporter::new().with_run_memory(Some(snapshot), 37);
+        let lines = render_reporter(&reporter, &result);
+        assert_eq!(lines[0]["fields"]["inlineSuppressions"], 37);
+        assert_eq!(lines[0]["bytesPerTest"], 0);
+        let reporter = reporter.with_memory(vec![
+            snapshot.with_peak_rss(Some(17)),
+            snapshot.with_peak_rss(Some(23)),
+        ]);
+        let lines = render_reporter(&reporter, &result);
+        let snapshots: Vec<_> = lines
+            .iter()
+            .filter(|line| line["type"] == "memory")
+            .collect();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0]["peakRssBytes"], 17);
+        assert_eq!(snapshots[1]["peakRssBytes"], 23);
+        assert!(snapshots
+            .iter()
+            .all(|row| row["fields"].get("inlineSuppressions").is_none()));
     }
 
     /// Render the result through the default JSONL reporter and return its bytes.
