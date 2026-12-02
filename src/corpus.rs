@@ -1840,6 +1840,20 @@ impl Engine {
         keep_sites: bool,
         further: Vec<(ExclusionReason, String)>,
     ) -> FileRead {
+        self.read_with_admission(path, relative, source, setting, keep_sites, further)
+            .0
+    }
+
+    /// Read helper snapshots and report whether extraction admitted the source, including a partial read.
+    pub fn read_with_admission(
+        &mut self,
+        path: &Path,
+        relative: &Path,
+        source: &str,
+        setting: Setting,
+        keep_sites: bool,
+        further: Vec<(ExclusionReason, String)>,
+    ) -> (FileRead, bool) {
         // On a stack sized for the parser: [`crate::lang::limits`].
         self.run.diagnostics = keep_sites;
         let run = &mut self.run;
@@ -1864,6 +1878,7 @@ impl Engine {
                 .map_err(|_| Failure::Panicked)
         });
         let confined = confined.load(std::sync::atomic::Ordering::Relaxed);
+        let source_admitted = matches!(&read, Ok(Ok(_)));
         let helper_sources = match &mut read {
             Ok(Ok(corpus)) => std::mem::take(&mut corpus.helper_sources),
             _ => Vec::new(),
@@ -1875,11 +1890,14 @@ impl Engine {
         let (excluded_file, partial) =
             self.record(relative, read, keep_sites, further, confined, limit);
         let partial = partial || confined;
-        FileRead {
-            excluded_file,
-            partial,
-            helper_sources,
-        }
+        (
+            FileRead {
+                excluded_file,
+                partial,
+                helper_sources,
+            },
+            source_admitted,
+        )
     }
 
     /// Adds what reading the file at `relative` gave, or why it did not run, with the shell's

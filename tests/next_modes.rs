@@ -139,6 +139,34 @@ fn summary(records: &[Value], tests: u64) -> &Value {
     summaries[0]
 }
 
+/// Retained suppression storage belongs to the run independently of the engine populations.
+#[test]
+fn debug_memory_reports_the_suppression_index() {
+    let dir = tempfile::tempdir().unwrap();
+    for (comment, has_directive) in [
+        ("// ordinary comment", false),
+        ("// vitest-dedup-disable-next-line example", true),
+    ] {
+        let source = format!("import {{test,expect}} from 'vitest';\n{comment}\ntest('example',()=>expect(1).toBe(1));");
+        std::fs::write(dir.path().join("a.test.ts"), source).unwrap();
+        let (code, records, stderr) = run(dir.path(), &["--debug-memory"]);
+        assert_eq!(code, 0, "{stderr}");
+        summary(&records, 1);
+        let snapshots: Vec<_> = records
+            .iter()
+            .filter(|row| row["type"] == "memory")
+            .collect();
+        assert_eq!(snapshots.len(), 1);
+        let snapshot = snapshots[0];
+        let fields = &snapshot["fields"];
+        let bytes = fields["inlineSuppressions"].as_u64().unwrap_or_default();
+        assert_eq!(bytes > 0, has_directive);
+        let total = fields["engine"].as_u64().unwrap() + bytes;
+        assert_eq!(snapshot["retainedBytes"], total);
+        assert_eq!(snapshot["bytesPerTest"], total);
+    }
+}
+
 /// The memory record's engine fields are exhaustive.
 #[test]
 fn debug_memory_accounts_for_engine_populations() {

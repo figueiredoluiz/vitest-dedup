@@ -119,15 +119,32 @@ pub struct FinishedFindings {
 /// is not debt") must run before the baseline spends any allowance -- then changed-file scoping,
 /// so a baseline's allowance is only spent on findings that are actually in scope.
 pub fn finish_findings(
-    mut findings: Vec<Finding>,
-    mut causes: IncompleteCauses,
+    findings: Vec<Finding>,
+    causes: IncompleteCauses,
     modes: RunModes<'_>,
 ) -> FinishedFindings {
+    finish_indexed_findings(
+        findings,
+        causes,
+        modes.changed_files,
+        modes.baseline,
+        &modes::InlineSuppressionIndex::new(modes.suppressions),
+    )
+}
+
+/// Finish a run using the suppression index already consulted by suite coverage.
+pub fn finish_indexed_findings(
+    mut findings: Vec<Finding>,
+    mut causes: IncompleteCauses,
+    changed_files: Option<&BTreeSet<PathBuf>>,
+    baseline: Option<&modes::Baseline>,
+    index: &modes::InlineSuppressionIndex,
+) -> FinishedFindings {
     let mut mode_summary = ModeSummary {
-        suppressions_applied: modes::apply_inline_suppressions(&mut findings, modes.suppressions),
+        suppressions_applied: index.apply(&mut findings),
         ..ModeSummary::default()
     };
-    if let Some(changed) = modes.changed_files {
+    if let Some(changed) = changed_files {
         mode_summary.changed_scope = true;
         mode_summary.withheld_unchanged = modes::retain_changed_findings(&mut findings, changed);
         // A changed-files run that withheld something is a narrowed view of the repository, and
@@ -137,7 +154,7 @@ pub fn finish_findings(
         // clean pull request and train people to ignore the signal.
         causes.withheld_unchanged = mode_summary.withheld_unchanged;
     }
-    if let Some(baseline) = modes.baseline {
+    if let Some(baseline) = baseline {
         mode_summary.baseline_applied = true;
         let (baselined, new_findings) = modes::apply_baseline(&mut findings, baseline);
         mode_summary.baselined = baselined;

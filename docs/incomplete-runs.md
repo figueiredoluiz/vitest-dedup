@@ -168,7 +168,7 @@ The run reads whole files until the analyzer holds more than its memory budget: 
 default, set with `--max-memory <MiB>` and removed with `--no-memory-cap`. The figure is the retained
 heap `--debug-memory` reports plus source text kept for the HTML report.
 The figure includes retained cases, suites, hook chains, saved sites, blind-file
-records and both export caches. Its hash-table estimate counts usable entry-capacity payload
+records, both export caches and the index of inline suppression lines. Its hash-table estimate counts usable entry-capacity payload
 and live owned keys/values; private spare buckets, control bytes and allocator metadata remain
 outside that estimate. Temporary parser state is not retained engine heap. The separate RSS
 backstop includes resident allocations outside this accounting.
