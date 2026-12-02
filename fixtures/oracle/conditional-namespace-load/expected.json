@@ -5,6 +5,11 @@
       "wrapperSites": [],
       "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
+    "empty-export.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
     "eager-glob.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} }
   },
   "knownSites": [{

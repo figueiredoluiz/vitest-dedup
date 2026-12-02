@@ -4,6 +4,7 @@ use oxc_resolver::{FileMetadata, FileSystem, ResolveError, ResolverGeneric};
 use std::fmt::Debug;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Suffixes tried by Vite's default extensionless resolution.
@@ -168,7 +169,14 @@ impl Sources {
         matches!(self.entry_kind(path), Ok(None))
     }
 
-    /// Whether each conventional config that can govern a default script transform resolves.
+    /// Whether the configuration a default script transform reads for `from` resolves. Each
+    /// ancestor `tsconfig.json` must be a regular file, since a transform reads it and fails
+    /// otherwise. The working tree then requires every one to resolve. A committed view follows
+    /// the resolver's own discovery, which loads each ancestor up to the config that owns the
+    /// file, as the transform does: a config the transform never reads can no longer reject the
+    /// catalog, and a failure withholds this proof and keeps the historical error rules. A
+    /// config that discovery skips because it cannot be read fails here, since a transform reads
+    /// it instead.
     pub(crate) fn transform_config_known(&self, from: &Path) -> bool {
         if !matches!(
             from.extension().and_then(|extension| extension.to_str()),
@@ -182,33 +190,34 @@ impl Sources {
         else {
             return false;
         };
-        directory.ancestors().all(|directory| {
+        let mut present = Vec::new();
+        for directory in directory.ancestors() {
             let config = directory.join("tsconfig.json");
             match self.entry_kind(&config) {
-                Ok(None) => true,
-                Ok(Some(SourceKind::File)) => self.validate_tsconfig(&config),
-                _ => false,
+                Ok(None) => {}
+                Ok(Some(SourceKind::File)) => present.push(config),
+                _ => return false,
             }
-        })
-    }
-
-    /// Validate a discovered config, preserving historical dependency failure handling.
-    fn validate_tsconfig(&self, config: &Path) -> bool {
-        let config = crate::confine::ordinary_path(config);
+        }
         let Some(tree) = &self.0 else {
-            return resolve::validate_tsconfig(config.as_ref());
+            return present.iter().all(|config| {
+                resolve::validate_tsconfig(crate::confine::ordinary_path(config).as_ref())
+            });
         };
-        let fs = CommittedFs(Some(Arc::clone(tree)));
-        let resolver = ResolverGeneric::new_with_file_system(fs, resolve::options());
-        match resolver.resolve_tsconfig(config.as_ref()) {
-            Ok(_) => true,
+        // Discovery reads an absolute path; the module keeps its catalog identity.
+        let module = directory.join(from.file_name().unwrap_or_default());
+        // This resolver lasts one lookup; its opaque caches are never retained by the engine.
+        let fs = CommittedFs::of(Arc::clone(tree));
+        let resolver = ResolverGeneric::new_with_file_system(fs.clone(), resolve::options());
+        match resolver.find_tsconfig(&module) {
+            Ok(_) => !fs.read_failed(),
             Err(error) => {
                 if absent_package_config(&error, tree.as_ref()) {
                     tree.configuration_gap();
                 } else {
                     tree.reject(format!(
-                        "historical transform configuration {} failed: {error}",
-                        config.display()
+                        "historical transform configuration for {} failed: {error}",
+                        module.display()
                     ));
                 }
                 false
@@ -221,7 +230,7 @@ impl Sources {
         let Some(tree) = &self.0 else {
             return resolve::emit_options(from, root);
         };
-        let fs = CommittedFs(Some(Arc::clone(tree)));
+        let fs = CommittedFs::of(Arc::clone(tree));
         let resolver = ResolverGeneric::new_with_file_system(fs.clone(), resolve::options());
         let from = tree.canonicalize(from).unwrap_or_else(|_| from.to_owned());
         super::nuxt::emit_options(&resolver, &fs, &from, root).ok()
@@ -252,7 +261,7 @@ impl Sources {
             return resolve::resolve_file(from, specifier, root);
         };
         // This resolver lasts one lookup; its opaque caches are never retained by the engine.
-        let fs = CommittedFs(Some(Arc::clone(tree)));
+        let fs = CommittedFs::of(Arc::clone(tree));
         let resolver = ResolverGeneric::new_with_file_system(fs.clone(), resolve::options());
         // A verbatim Windows prefix contains `?`, which the resolver parses as a query.
         // Use the catalog's identity; supplied caller text may have no catalog entry.
@@ -387,14 +396,37 @@ fn text(tree: &Arc<dyn SourceTree>, path: &Path) -> io::Result<String> {
 
 /// The default required by the resolver trait is an empty filesystem, never OS access.
 #[derive(Clone, Default)]
-struct CommittedFs(Option<Arc<dyn SourceTree>>);
+struct CommittedFs {
+    tree: Option<Arc<dyn SourceTree>>,
+    read_failed: Arc<AtomicBool>,
+}
 
 impl CommittedFs {
+    /// Wrap a pinned catalog and record any read failure the resolver's discovery skips.
+    fn of(tree: Arc<dyn SourceTree>) -> Self {
+        Self {
+            tree: Some(tree),
+            read_failed: Arc::default(),
+        }
+    }
+
     /// An uninitialized adapter fails closed even if a future resolver calls its factory.
     fn tree(&self) -> io::Result<&Arc<dyn SourceTree>> {
-        self.0
+        self.tree
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no committed source view"))
+    }
+
+    /// Whether a committed read or metadata check failed during this resolver's lookups.
+    fn read_failed(&self) -> bool {
+        self.read_failed.load(Ordering::Relaxed)
+    }
+
+    /// Note a failed read other than an absent file, which tsconfig discovery skips.
+    fn note(&self, error: &io::Error) {
+        if error.kind() != io::ErrorKind::NotFound {
+            self.read_failed.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -406,12 +438,14 @@ impl FileSystem for CommittedFs {
 
     /// All content is supplied by the pinned catalog.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.tree()?.read(path)
+        self.tree()?
+            .read(path)
+            .inspect_err(|error| self.note(error))
     }
 
     /// Resolver configuration uses the same bounded committed bytes as source files.
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        text(self.tree()?, path)
+        text(self.tree()?, path).inspect_err(|error| self.note(error))
     }
 
     /// Symbolic links and other nonregular entries are refused instead of traversed.
@@ -425,6 +459,7 @@ impl FileSystem for CommittedFs {
                     "historical dependency {} is not a regular file or directory",
                     path.display()
                 );
+                self.read_failed.store(true, Ordering::Relaxed);
                 tree.reject(message.clone());
                 Err(io::Error::new(io::ErrorKind::Unsupported, message))
             }

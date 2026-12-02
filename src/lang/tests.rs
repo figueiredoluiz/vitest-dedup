@@ -214,6 +214,23 @@ fn the_tree_is_the_estree_serialization_with_parents() {
     assert!(!tree.flag(inner, "optional"));
 }
 
+/// Only a local export with nothing in it is an empty export.
+#[test]
+fn an_empty_local_export_declares_and_loads_nothing() {
+    for (source, empty) in [
+        ("export {}", true),
+        ("export type {}", true),
+        ("export {} from './other'", false),
+        ("export const value = 1", false),
+        ("export { value }", false),
+        (";", false),
+    ] {
+        let parsed = parsed(source);
+        let statement = parsed.tree.list(parsed.tree.root(), "body")[0].unwrap();
+        assert_eq!(parsed.tree.empty_export(statement), empty, "{source}");
+    }
+}
+
 /// A node's descendants are every node inside its span, and nothing after it.
 #[test]
 fn descendants_are_the_nodes_inside_a_span() {

@@ -103,6 +103,15 @@ impl Tree {
         }
     }
 
+    /// A local export with no declaration, specifiers or source. It declares nothing, evaluates
+    /// nothing and loads nothing; TypeScript keeps it only as a module marker.
+    pub fn empty_export(&self, node: NodeId) -> bool {
+        self.kind(node) == "ExportNamedDeclaration"
+            && self.child(node, "source").is_none()
+            && self.child(node, "declaration").is_none()
+            && self.list(node, "specifiers").is_empty()
+    }
+
     /// The tree an ESTree JSON value spells, or `None` when the value is not a node.
     pub(super) fn from_json(mut value: Value) -> Option<Self> {
         restore_syntax_text(&mut value, "");

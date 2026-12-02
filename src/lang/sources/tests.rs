@@ -201,7 +201,7 @@ fn factories_and_reads_preserve_the_source_authority() {
     assert_eq!(sources.read(&path).as_deref(), Some("committed"));
     assert!(sources.read(&dir.path().join("missing")).is_none());
     assert_eq!(crate::memory::HeapBytes::heap_bytes(&sources), 12345);
-    let fs = CommittedFs(Some(tree));
+    let fs = CommittedFs::of(tree);
     assert_eq!(fs.read(&path).unwrap(), b"committed");
     assert!(fs.metadata(&path).is_ok());
     assert!(fs.symlink_metadata(&path).is_ok());
@@ -224,7 +224,7 @@ fn invalid_text_and_nonregular_metadata_are_recorded() {
             kind,
             errors: Mutex::default(),
         });
-        let fs = CommittedFs(Some(tree.clone()));
+        let fs = CommittedFs::of(tree.clone());
         assert!(fs.read_to_string(&tree.path).is_err());
         assert_eq!(tree.errors.lock().unwrap().len(), 1);
         assert_eq!(
@@ -570,44 +570,150 @@ fn entry_kind_classifies_host_entries_and_preserves_errors() {
     }
 }
 
-/// Transform-config checks cover working and committed views, package gaps and sticky failures.
+/// The working tree keeps its strict transform-config check. A committed view follows the
+/// transform's own discovery, refusing what that discovery skips, with package gaps, sticky
+/// failures and ancestors beyond the owning config.
 #[test]
 fn transform_config_known_checks_working_and_committed_configs() {
-    let working = Sources::default();
-    assert!(working.transform_config_known(Path::new("missing/helper.js")));
-    assert!(!working.transform_config_known(Path::new("missing/helper.ts")));
-
+    const BROKEN: &[u8] = br#"{"extends":"./missing.json"}"#;
+    const ABSENT: &[u8] = br#"{"extends":"missing-pkg/tsconfig.json"}"#;
+    const OWNS: &[u8] = br#"{"include":["./**"]}"#;
+    const EXCLUDES: &[u8] = br#"{"exclude":["**/*"]}"#;
+    const EXTENDS: &[u8] = br#"{"extends":"./base.json"}"#;
+    const INVALID_UTF8: &[u8] = b"\xff\xfe";
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    let working = Sources::default();
+    // The host cases assume nothing about the ancestors of the temporary root.
     let file = root.join("helper.ts");
+    let config = root.join("tsconfig.json");
     std::fs::write(&file, "").unwrap();
-    assert!(working.transform_config_known(&file));
-    std::fs::create_dir(root.join("tsconfig.json")).unwrap();
+    assert!(working.transform_config_known(&root.join("absent").join("helper.js")));
+    assert!(!working.transform_config_known(&root.join("absent").join("helper.ts")));
+    // A directory named as a config is not a readable one.
+    std::fs::create_dir_all(config.join("nested")).unwrap();
     assert!(!working.transform_config_known(&file));
+    std::fs::remove_dir_all(&config).unwrap();
+    // An extended config a transform cannot decode fails it.
+    std::fs::write(&config, EXTENDS).unwrap();
+    std::fs::write(root.join("base.json"), INVALID_UTF8).unwrap();
+    assert!(!working.transform_config_known(&file));
+    std::fs::remove_file(root.join("base.json")).unwrap();
+    // A config a transform cannot read fails it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&config, "{}").unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_to_string(&config).is_err();
+        assert_eq!(working.transform_config_known(&file), !unreadable);
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // A target reached through `extends` may be a link; only ancestor entries must be files.
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(root.join("base.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            root.join("base.json"),
+            root.join("shared").join("tsconfig.json"),
+        )
+        .unwrap();
+        std::fs::write(&config, br#"{"extends":"./shared/tsconfig.json"}"#).unwrap();
+        assert!(working.transform_config_known(&file));
+    }
 
-    for (tsconfig, expected, gap, readable) in [
-        (b"{}" as &[u8], true, false, true),
+    for (module, configs, expected, gap, readable) in [
+        ("helper.ts", vec![], true, false, true),
         (
-            b"{\"extends\":\"missing-pkg/tsconfig.json\"}",
+            "helper.ts",
+            vec![("tsconfig.json", b"{}" as &[u8])],
+            true,
+            false,
+            true,
+        ),
+        (
+            "helper.ts",
+            vec![("tsconfig.json", ABSENT)],
             false,
             true,
             true,
         ),
-        (b"{\"extends\":\"./missing.json\"}", false, false, false),
+        (
+            "helper.ts",
+            vec![("tsconfig.json", BROKEN)],
+            false,
+            false,
+            false,
+        ),
+        // A config that owns the file ends the search; ancestors beyond it are never read.
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", b"{}"), ("tsconfig.json", BROKEN)],
+            true,
+            false,
+            true,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", b"{}"), ("tsconfig.json", ABSENT)],
+            true,
+            false,
+            true,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", OWNS), ("tsconfig.json", BROKEN)],
+            true,
+            false,
+            true,
+        ),
+        // One that does not own the file leaves the ancestor's failure rules in force.
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", EXCLUDES), ("tsconfig.json", BROKEN)],
+            false,
+            false,
+            false,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", EXCLUDES), ("tsconfig.json", ABSENT)],
+            false,
+            true,
+            true,
+        ),
+        // A nearer gap ends the discovery; an ancestor beyond it is never read.
+        (
+            "src/helper.ts",
+            vec![
+                ("src/tsconfig.json", ABSENT),
+                ("tsconfig.json", INVALID_UTF8),
+            ],
+            false,
+            true,
+            true,
+        ),
+        // A failed read inside an extended config is as fatal as one in a config.
+        (
+            "helper.ts",
+            vec![("tsconfig.json", EXTENDS), ("base.json", INVALID_UTF8)],
+            false,
+            false,
+            false,
+        ),
     ] {
-        let repo = crate::modes::tests::repository_with(&[
-            ("tsconfig.json", tsconfig),
-            ("helper.ts", b"export const value = 1;"),
-        ]);
+        let label = format!("{module} with {configs:?}");
+        let mut files = configs;
+        files.push((module, b"export const value = 1;"));
+        let repo = crate::modes::tests::repository_with(&files);
         let repo_root = repo.path().canonicalize().unwrap();
         let catalog =
             Arc::new(crate::modes::RevisionFiles::load(&repo_root, "HEAD", None).unwrap());
         let committed = Sources::committed(catalog.clone());
         assert_eq!(
-            committed.transform_config_known(&repo_root.join("helper.ts")),
-            expected
+            committed.transform_config_known(&repo_root.join(module)),
+            expected,
+            "{label}"
         );
-        assert_eq!(catalog.configuration_degraded(), gap);
-        assert_eq!(catalog.ensure_readable().is_ok(), readable);
+        assert_eq!(catalog.configuration_degraded(), gap, "{label}");
+        assert_eq!(catalog.ensure_readable().is_ok(), readable, "{label}");
     }
 }
