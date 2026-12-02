@@ -360,12 +360,14 @@ fn run_with_engine(
             let mut base_causes = IncompleteCauses::default();
             let base_roof = memory_roof(&args, changed_path_bytes);
             let mut base_files = 0;
-            let revision_files = std::sync::Arc::new(modes::RevisionFiles::load(
+            let (revision_files, roots) = modes::RevisionFiles::load_with_roots(
                 &config.root,
                 revision,
                 memory_budget_bytes(&args)
                     .map(|budget| budget.saturating_sub(changed_path_bytes as u64)),
-            )?);
+                &config.include,
+                &config.exclude,
+            )?;
             let mut base_engine = vitest_dedup::corpus::Engine::with_sources(
                 vitest_dedup::lang::Sources::committed(revision_files.clone()),
             );
@@ -378,60 +380,54 @@ fn run_with_engine(
                 revision_files.clone(),
             );
             // One base file is held at a time; the roof stops the read, not only the extraction.
-            let unread = modes::revision_sources(
-                &config.root,
-                revision_files.commit(),
-                &config.include,
-                &config.exclude,
-                |source| {
-                    base_files += 1;
-                    {
-                        let engine = &mut base_engine;
-                        let files = &revision_files;
-                        let path = config.root.join(&source.relative);
-                        files.regular_root(&path)?;
-                        let (read, admitted) = engine.read_with_admission(
-                            &path,
-                            &source.relative,
-                            &source.content,
-                            vitest_dedup::corpus::Setting {
-                                dialect: vitest_dedup::framework::current().dialect(),
-                                globals: resolved_globals,
-                                root: &config.root,
-                                // From the current tree, as `globals` is: config is not re-read
-                                // against the base revision.
-                                benchmarks: projects.collects_benchmarks(&path)
-                                    && vitest_majors.exports_bench(&path),
-                                formatting: base_majors.formatting(&path),
-                            },
-                            false,
-                            Vec::new(),
-                        );
-                        if admitted {
-                            base_suppressions.scan(&source.content, &source.relative);
-                        }
-                        let partial = read.partial;
-                        // The committed helper text, so a directive the base revision carried
-                        // suppresses the finding it suppressed there.
-                        take_helper_sources(
-                            read.helper_sources,
-                            &config.root,
-                            &mut base_helper_sources,
-                            &mut base_suppressions,
-                            None,
-                        );
-                        files.ensure_readable()?;
-                        base_causes.files_partially_read += usize::from(partial);
-                        base_causes.unresolved_contexts = engine.unresolved;
-                        Ok(!extraction_exceeds_roof(
-                            &base_roof,
-                            engine,
-                            &base_suppressions,
-                            &mut resident,
-                        ))
+            let unread = roots.visit(|source| {
+                base_files += 1;
+                {
+                    let engine = &mut base_engine;
+                    let files = &revision_files;
+                    let path = config.root.join(&source.relative);
+                    files.regular_root(&path)?;
+                    let (read, admitted) = engine.read_with_admission(
+                        &path,
+                        &source.relative,
+                        &source.content,
+                        vitest_dedup::corpus::Setting {
+                            dialect: vitest_dedup::framework::current().dialect(),
+                            globals: resolved_globals,
+                            root: &config.root,
+                            // From the current tree, as `globals` is: config is not re-read
+                            // against the base revision.
+                            benchmarks: projects.collects_benchmarks(&path)
+                                && vitest_majors.exports_bench(&path),
+                            formatting: base_majors.formatting(&path),
+                        },
+                        false,
+                        Vec::new(),
+                    );
+                    if admitted {
+                        base_suppressions.scan(&source.content, &source.relative);
                     }
-                },
-            )?;
+                    let partial = read.partial;
+                    // The committed helper text, so a directive the base revision carried
+                    // suppresses the finding it suppressed there.
+                    take_helper_sources(
+                        read.helper_sources,
+                        &config.root,
+                        &mut base_helper_sources,
+                        &mut base_suppressions,
+                        None,
+                    );
+                    files.ensure_readable()?;
+                    base_causes.files_partially_read += usize::from(partial);
+                    base_causes.unresolved_contexts = engine.unresolved;
+                    Ok(!extraction_exceeds_roof(
+                        &base_roof,
+                        engine,
+                        &base_suppressions,
+                        &mut resident,
+                    ))
+                }
+            })?;
             if unread > 0 {
                 base_causes.files_over_memory_budget = unread;
                 write_roof_diagnostic(&mut stderr, "base revision", &args, base_files, unread)?;

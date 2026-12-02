@@ -1,5 +1,8 @@
 //! Committed source/configuration access: immutable object IDs and no checkout or OS fallback.
-use super::{git_at, revision_commit, terminal_safe, BlobReader, MAX_REVISION_SOURCE_BYTES};
+use super::{
+    git_at, revision_commit, terminal_safe, BlobReader, RevisionSource, SourceSelection,
+    MAX_REVISION_SOURCE_BYTES,
+};
 use crate::lang::{SourceKind, SourceTree};
 use crate::memory::HeapBytes;
 use anyhow::{bail, Context, Result};
@@ -7,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Immutable content identity and filesystem type, never a path passed to cat-file.
 #[derive(Debug)]
@@ -50,11 +53,68 @@ impl std::fmt::Debug for RevisionFiles {
     }
 }
 
+/// The selected sources and the exact index that preflighted their sizes.
+pub struct RevisionRoots {
+    selection: SourceSelection,
+    files: Arc<RevisionFiles>,
+}
+
+impl RevisionRoots {
+    /// Visit sources in Git order using the sizes observed before the first callback.
+    pub fn visit(&self, visit: impl FnMut(RevisionSource) -> Result<bool>) -> Result<usize> {
+        super::deliver_revision_sources(
+            &self.selection,
+            |name| {
+                let size = self
+                    .files
+                    .files
+                    .get(&self.files.analysis_root.join(name))
+                    .and_then(|entry| entry.size)
+                    .with_context(|| {
+                        format!(
+                            "missing preflight size for base file `{}`",
+                            terminal_safe(name)
+                        )
+                    })?;
+                Ok(size > MAX_REVISION_SOURCE_BYTES)
+            },
+            visit,
+        )
+    }
+}
+
 impl RevisionFiles {
     /// Index one commit through bounded plumbing; configuration lookup may use its ancestors
     /// within the repository, while source resolution retains the caller's analysis-root limit.
     pub fn load(root: &Path, revision: &str, budget: Option<u64>) -> Result<Self> {
-        let commit = revision_commit(root, revision)?;
+        Self::load_pinned(root, revision_commit(root, revision)?, budget, None)
+    }
+
+    /// Preflight source admission while indexing the pinned commit for dependency lookups.
+    pub fn load_with_roots(
+        root: &Path,
+        revision: &str,
+        budget: Option<u64>,
+        include: &[String],
+        exclude: &[String],
+    ) -> Result<(Arc<Self>, RevisionRoots)> {
+        let selection = SourceSelection::new(root, revision, include, exclude)?;
+        let files = Arc::new(Self::load_pinned(
+            &selection.root,
+            selection.commit.clone(),
+            budget,
+            Some(&selection),
+        )?);
+        Ok((files.clone(), RevisionRoots { selection, files }))
+    }
+
+    /// Share the full-tree metadata pass between indexing and optional root-source validation.
+    fn load_pinned(
+        root: &Path,
+        commit: String,
+        budget: Option<u64>,
+        roots: Option<&SourceSelection>,
+    ) -> Result<Self> {
         let output = git_at(root)
             .args(["rev-parse", "--show-toplevel"])
             .output()?;
@@ -69,8 +129,8 @@ impl RevisionFiles {
             bail!("could not determine the base revision analysis scope");
         }
         let prefix = String::from_utf8(output.stdout).context("non-UTF-8 analysis prefix")?;
-        let prefix = Path::new(prefix.strip_suffix('\n').unwrap_or(&prefix));
-        if prefix
+        let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+        if Path::new(prefix)
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
         {
@@ -95,7 +155,18 @@ impl RevisionFiles {
                 .args(["ls-tree", "--full-tree", "-r", "-l", "-z", "--"])
                 .arg(&files.commit),
             "indexing the base revision",
-            |record| files.insert(record, budget),
+            |record| {
+                files.insert(record, budget)?;
+                if let Some(roots) = roots {
+                    if let Some(blob) = roots
+                        .selected(record, prefix.as_bytes())?
+                        .filter(|entry| entry.kind == b"blob")
+                    {
+                        blob.oversized()?;
+                    }
+                }
+                Ok(())
+            },
         )?;
         if files
             .files
