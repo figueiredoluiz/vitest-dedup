@@ -113,9 +113,11 @@ fn report_path(prefix: &std::path::Path, extension: &str) -> std::path::PathBuf 
     path
 }
 
-/// The memory roof `--max-memory`/`--no-memory-cap` selected.
-fn memory_roof(args: &ParsedArgs) -> vitest_dedup::memory::MemoryRoof {
-    vitest_dedup::memory::MemoryRoof::new(memory_budget_bytes(args))
+/// Start an extraction pass with its live changed-file scope already charged.
+fn memory_roof(args: &ParsedArgs, changed_path_bytes: usize) -> vitest_dedup::memory::MemoryRoof {
+    let mut roof = vitest_dedup::memory::MemoryRoof::new(memory_budget_bytes(args));
+    roof.charge(&[], changed_path_bytes);
+    roof
 }
 
 /// The resolved byte limit shared by retained corpus and historical-index construction.
@@ -199,10 +201,16 @@ fn run_with_engine(
     // root fails immediately with exit 2 rather than after a full run. Every one of those would
     // otherwise produce an empty changed set, which filters away every finding and reports a clean
     // run over a repository nobody looked at -- see `modes::changed_files_since`.
-    let changed_files = match &args.changed_since {
-        Some(revision) => Some(modes::changed_files_since(&config.root, revision)?),
+    let changed = match &args.changed_since {
+        Some(revision) => Some(modes::changed_files_since_with_budget(
+            &config.root,
+            revision,
+            memory_budget_bytes(&args),
+        )?),
         None => None,
     };
+    let changed_files = changed.as_ref().map(|scope| &scope.paths);
+    let changed_path_bytes = changed.as_ref().map_or(0, |scope| scope.retained_bytes);
     // Loaded up front for the same reason: a stale, malformed, or unreadable baseline must not be
     // discovered only after the analysis it was supposed to filter.
     //
@@ -334,12 +342,13 @@ fn run_with_engine(
     let ref_baseline: Option<modes::Baseline> = match &args.baseline_from_ref {
         Some(revision) => {
             let mut base_causes = IncompleteCauses::default();
-            let base_roof = memory_roof(&args);
+            let base_roof = memory_roof(&args, changed_path_bytes);
             let mut base_files = 0;
             let revision_files = std::sync::Arc::new(modes::RevisionFiles::load(
                 &config.root,
                 revision,
-                memory_budget_bytes(&args),
+                memory_budget_bytes(&args)
+                    .map(|budget| budget.saturating_sub(changed_path_bytes as u64)),
             )?);
             let mut base_engine = vitest_dedup::corpus::Engine::with_sources(
                 vitest_dedup::lang::Sources::committed(revision_files.clone()),
@@ -567,7 +576,7 @@ fn run_with_engine(
     let mut inline_suppressions: Vec<modes::InlineSuppression> = Vec::new();
 
     let mut seen_helper_sources = std::collections::BTreeSet::new();
-    let mut roof = memory_roof(&args);
+    let mut roof = memory_roof(&args, changed_path_bytes);
     for (index, file) in discovered.files.iter().enumerate() {
         // Whole files only: stopping before a file, once the files read so far reach the budget,
         // keeps every per-file side effect consistent, so the run is exactly a run over them.
@@ -930,7 +939,7 @@ fn run_with_engine(
         outcome.findings,
         causes,
         analysis::RunModes {
-            changed_files: changed_files.as_ref(),
+            changed_files,
             // A file baseline and a ref baseline are mutually exclusive by the CLI grammar; one
             // of these is always `None`.
             baseline: baseline.as_ref().or(ref_baseline.as_ref()),
@@ -1089,7 +1098,7 @@ fn run_with_engine(
             changed: args
                 .changed_since
                 .as_deref()
-                .zip(changed_files.as_ref().map(BTreeSet::len)),
+                .zip(changed_files.map(BTreeSet::len)),
             baseline: args.baseline.as_deref().filter(|_| !args.update_baseline),
             diagnostics: &diagnostics,
             files_with_diagnostics: diagnostic_files.len(),
