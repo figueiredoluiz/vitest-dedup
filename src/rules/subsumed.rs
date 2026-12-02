@@ -1,6 +1,6 @@
 //! Directional, strict ordered event inclusion: an opt-in review suggestion.
 
-use super::{keyed, over, Files};
+use super::{keyed_trace, over, Files};
 use crate::config::Config;
 use crate::model::{Finding, GateCase, Rule, Severity};
 use crate::pairs::PairBudget;
@@ -20,7 +20,7 @@ pub(super) fn run(
     if severity == Severity::Off {
         return true;
     }
-    let (entries, groups) = keyed(files, |entry| {
+    let (entries, groups) = keyed_trace(files, |entry| {
         let case = entry.case;
         (case.exclusion.is_none() && case.trace_complete && case.ordinary_events != 0)
             .then_some((entry.path, case.subsumption_key?))

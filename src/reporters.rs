@@ -223,6 +223,7 @@ pub(crate) mod test_support {
             unresolved_contexts: 5,
             pair_budget_exhausted: true,
             hook_scan_exhausted: true,
+            binding_scan_exhausted: true,
             files_over_memory_budget: 6,
             findings_truncated: 7,
             withheld_unchanged: 8,

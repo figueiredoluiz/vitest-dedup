@@ -224,7 +224,8 @@ fn events(
                     HashMap::new(),
                     false,
                     &mut Default::default(),
-                );
+                )
+                .unwrap();
                 Some((title, (events, complete, form)))
             })
             .collect()

@@ -77,14 +77,16 @@ pub(super) fn hooks<'a>(
                 }
                 let shape = digest(&normalizer.shape(callback, HashMap::new(), false));
                 let shape = (!normalizer.take_truncated()).then_some(shape);
-                let (trace, _) = crate::behavior::trace_within(
+                let trace = crate::behavior::trace_within(
                     normalizer,
                     parsed,
                     callback,
                     HashMap::new(),
                     false,
                     work,
-                );
+                )
+                .map(|(trace, _)| trace)
+                .unwrap_or_default();
                 Some(Box::new(Views {
                     body,
                     shape,

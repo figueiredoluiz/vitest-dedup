@@ -17,6 +17,7 @@
 //!     "unresolvedContexts": 3,
 //!     "pairBudgetExhausted": false,
 //!     "hookScanExhausted": false,
+//!     "bindingScanExhausted": false,
 //!     "filesOverMemoryBudget": 0,
 //!     "findingsTruncated": 0,
 //!     "withheldUnchanged": 0,

@@ -46,6 +46,7 @@ fn case(line: u32, site: u32, key: u64, module_key: u64) -> TestCase {
         trace: Vec::new(),
         ordinary_events: 0,
         trace_complete: true,
+        binding_limited: false,
         similarity_key: 0,
         subsumption_key: Some(0),
         callback_form: crate::normal::CallbackForm::Interchangeable,
@@ -94,6 +95,90 @@ fn outline(outcome: &Outcome) -> Vec<(Rule, Vec<String>)> {
             )
         })
         .collect()
+}
+
+/// Only a binding refusal in a multi-declaration comparison population with an enabled trace
+/// rule sets `binding_scan_exhausted`.
+#[test]
+fn binding_limit_requires_multiple_comparable_declarations_and_an_enabled_trace_rule() {
+    let mut files = same_file_pair();
+    files[0].1[0].trace_complete = false;
+    let enabled = |rule: Option<Rule>| {
+        let mut config = config_with(&[
+            (Rule::NearDuplicateTest, Severity::Off),
+            (Rule::SubsumedTest, Severity::Off),
+            (Rule::ParameterizationCandidate, Severity::Off),
+        ]);
+        if let Some(rule) = rule {
+            config.rules.insert(rule, Severity::Warning);
+        }
+        config
+    };
+    assert!(!run(&files, &enabled(Some(Rule::NearDuplicateTest))).binding_scan_exhausted);
+    files[0].1[0].binding_limited = true;
+    assert!(!run(&files, &enabled(None)).binding_scan_exhausted);
+    for rule in [
+        Rule::NearDuplicateTest,
+        Rule::SubsumedTest,
+        Rule::ParameterizationCandidate,
+    ] {
+        assert!(
+            run(&files, &enabled(Some(rule))).binding_scan_exhausted,
+            "{rule:?}"
+        );
+    }
+    // Single declaration (same site): no cross-declaration trace comparison is lost.
+    let second_span = files[0].1[1].span;
+    files[0].1[1].span = files[0].1[0].span;
+    assert!(!run(&files, &enabled(Some(Rule::NearDuplicateTest))).binding_scan_exhausted);
+    files[0].1[1].span = second_span;
+    // Excluding either the peer or the refused test leaves no multi-declaration population.
+    files[0].1[1].exclusion = Some(Exclusion::UnprovedTableRow);
+    assert!(!run(&files, &enabled(Some(Rule::NearDuplicateTest))).binding_scan_exhausted);
+    files[0].1[1].exclusion = None;
+    files[0].1[0].exclusion = Some(Exclusion::UnprovedTableRow);
+    assert!(!run(&files, &enabled(Some(Rule::NearDuplicateTest))).binding_scan_exhausted);
+}
+
+/// Declarations split across separate `Files` entries for the same path share binding-limit status.
+#[test]
+fn binding_limit_aggregates_declarations_across_entries_for_the_same_path() {
+    let mut table_traced = case(5, 100, 1, 1);
+    table_traced.body = 1;
+    table_traced.parameterization_key = Some(7);
+    table_traced.ordinary_events = 2;
+    table_traced.trace = vec![10, 20];
+
+    let mut table_refused = case(5, 100, 2, 2);
+    table_refused.body = 2;
+    table_refused.trace_complete = false;
+    table_refused.binding_limited = true;
+
+    let mut standalone = case(9, 200, 3, 3);
+    standalone.body = 2;
+    standalone.parameterization_key = Some(7);
+    standalone.ordinary_events = 2;
+    standalone.trace = vec![10, 20];
+
+    let files = [
+        file("a.test.ts", vec![table_traced, table_refused]),
+        file("a.test.ts", vec![standalone]),
+    ];
+    let config = config_with(&[
+        (Rule::ParameterizationCandidate, Severity::Warning),
+        (Rule::NearDuplicateTest, Severity::Warning),
+    ]);
+    let outcome = run(&files, &config);
+    assert!(outcome.binding_scan_exhausted);
+    assert!(
+        outcome
+            .findings
+            .iter()
+            .all(|finding| finding.rule != Rule::ParameterizationCandidate
+                && finding.rule != Rule::NearDuplicateTest),
+        "partial table split across entries for one path must abstain: {:?}",
+        outcome.findings
+    );
 }
 
 /// Two compared cases of one file sharing a same-file key.

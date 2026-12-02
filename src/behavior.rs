@@ -73,6 +73,7 @@ const MAX_ASSERTION_CHAIN: usize = 16;
 #[cfg(test)]
 thread_local! {
     pub(crate) static DATAFLOW_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static INITIALIZER_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Remaining binding-pattern nodes a file's traces can inspect, shared across rows and frames.
@@ -151,9 +152,10 @@ pub fn trace<'s>(
         bound_parameters,
         &mut BindingWork::default(),
     )
+    .unwrap_or_else(|form| (Trace::default(), form))
 }
 
-/// Trace a callback against the binding work remaining for the file being read.
+/// Trace a callback against the file's remaining allowance. A refusal returns the callback form.
 pub(crate) fn trace_within<'s>(
     normalizer: &mut Normalizer<'s>,
     parsed: &'s Parsed,
@@ -161,7 +163,7 @@ pub(crate) fn trace_within<'s>(
     substitutions: HashMap<SymbolId, String>,
     bound_parameters: bool,
     work: &mut BindingWork,
-) -> (Trace, CallbackForm) {
+) -> Result<(Trace, CallbackForm), CallbackForm> {
     let (events, ordinary_events, complete, form) = trace_text(
         normalizer,
         parsed,
@@ -169,15 +171,15 @@ pub(crate) fn trace_within<'s>(
         substitutions,
         bound_parameters,
         work,
-    );
-    (
+    )?;
+    Ok((
         Trace {
             events: events.iter().map(|event| sha256_128(event)).collect(),
             ordinary_events,
             complete,
         },
         form,
-    )
+    ))
 }
 
 /// The events as text, for this layer's own controls; the corpus stores only their digests.
@@ -188,10 +190,10 @@ pub(crate) fn trace_text<'s>(
     substitutions: HashMap<SymbolId, String>,
     bound_parameters: bool,
     work: &mut BindingWork,
-) -> (Vec<String>, usize, bool, CallbackForm) {
+) -> Result<(Vec<String>, usize, bool, CallbackForm), CallbackForm> {
     let form = normalizer.callback_form(function);
     let Some(bindings) = retained_bindings(parsed, function, work) else {
-        return (Vec::new(), 0, false, form);
+        return Err(form);
     };
     #[cfg(test)]
     DATAFLOW_RUNS.with(|count| count.set(count.get() + 1));
@@ -274,7 +276,7 @@ pub(crate) fn trace_text<'s>(
     }
     walker.run(function);
     let complete = walker.complete && !walker.walk.class_budget_spent;
-    (walker.events, walker.ordinary_events, complete, form)
+    Ok((walker.events, walker.ordinary_events, complete, form))
 }
 
 /// One binding target whose names may need to participate in the trace.
@@ -297,8 +299,10 @@ fn retained_bindings(
         let Some((target, source)) = binding_of(tree, node) else {
             continue;
         };
-        let silent = names_itself(tree, source) || is_data(parsed, source);
-        if silent && tree.kind(target) == "Identifier" {
+        let silent_source = || names_itself(tree, source) || is_data(parsed, source);
+        let simple = tree.kind(target) == "Identifier";
+        // A simple name with a silent source needs no lookup. Destructuring always does.
+        if simple && silent_source() {
             continue;
         }
         let names = bound_names(parsed, target, work)?;
@@ -307,7 +311,7 @@ fn retained_bindings(
                 target,
                 source,
                 names,
-                silent,
+                silent: !simple && silent_source(),
             });
         }
     }
@@ -366,6 +370,8 @@ fn is_data(parsed: &Parsed, source: NodeId) -> bool {
     match tree.kind(source) {
         "Literal" | "TemplateLiteral" => true,
         "ArrayExpression" | "ObjectExpression" => {
+            #[cfg(test)]
+            INITIALIZER_SCANS.with(|count| count.set(count.get() + 1));
             !tree.descendants(source).any(|node| tree.is_function(node))
         }
         "Identifier" => {

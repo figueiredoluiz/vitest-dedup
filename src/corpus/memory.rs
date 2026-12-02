@@ -54,6 +54,7 @@ impl HeapBytes for TestCase {
             trace,
             ordinary_events,
             trace_complete,
+            binding_limited: _, // Inline flag retains no heap storage.
             similarity_key,
             subsumption_key,
             callback_form,

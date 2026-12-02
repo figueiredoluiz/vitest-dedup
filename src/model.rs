@@ -2045,6 +2045,9 @@ pub struct IncompleteCauses {
     /// this struct exists to avoid. A reader told "a rule work budget ran out" would
     /// go looking at `MAX_PAIR_COMPARISONS`, which was never reached.
     pub hook_scan_exhausted: bool,
+    /// A test's binding allowance prevented an enabled rule from comparing its trace.
+    #[serde(default)]
+    pub binding_scan_exhausted: bool,
     /// Files left unanalyzed because the retained-memory budget (`--max-memory`) was reached.
     pub files_over_memory_budget: usize,
     /// Findings discarded by the presentation cap.
@@ -2075,6 +2078,7 @@ impl IncompleteCauses {
             unresolved_contexts,
             pair_budget_exhausted,
             hook_scan_exhausted,
+            binding_scan_exhausted,
             files_over_memory_budget,
             findings_truncated,
             withheld_unchanged,
@@ -2086,6 +2090,7 @@ impl IncompleteCauses {
             || !missing_prerequisites.is_empty()
             || *pair_budget_exhausted
             || *hook_scan_exhausted
+            || *binding_scan_exhausted
             || *files_too_large > 0
             || *files_unreadable > 0
             || *files_partially_read > 0
@@ -2125,6 +2130,7 @@ impl IncompleteCauses {
             unresolved_contexts,
             pair_budget_exhausted: _pair_budget_exhausted,
             hook_scan_exhausted: _hook_scan_exhausted,
+            binding_scan_exhausted: _binding_scan_exhausted,
             files_over_memory_budget: _files_over_memory_budget,
             findings_truncated: _findings_truncated,
             withheld_unchanged: _withheld_unchanged,
@@ -2161,6 +2167,7 @@ impl IncompleteCauses {
             unresolved_contexts: _unresolved_contexts,
             pair_budget_exhausted,
             hook_scan_exhausted,
+            binding_scan_exhausted,
             files_over_memory_budget,
             findings_truncated,
             withheld_unchanged: _withheld_unchanged,
@@ -2168,6 +2175,7 @@ impl IncompleteCauses {
         } = self;
         *pair_budget_exhausted
             || *hook_scan_exhausted
+            || *binding_scan_exhausted
             || *files_over_memory_budget > 0
             || *findings_truncated > 0
     }
@@ -2216,6 +2224,11 @@ impl IncompleteCauses {
                 "the `redundant-hook` scan budget ran out before every hook chain had been \
                  inspected"
                     .to_string(),
+            );
+        }
+        if self.binding_scan_exhausted {
+            reasons.push(
+                "a file's binding allowance ran out before trace comparisons finished".to_string(),
             );
         }
         if self.files_over_memory_budget > 0 {
@@ -2326,7 +2339,9 @@ pub enum ExclusionReason {
     /// A benchmark, which is counted but not compared yet.
     UnsupportedBenchmark,
     /// A test's behavior was not read to the end, so the rules that read its trace leave it out.
-    /// The other rules still compare it, and the run stays complete.
+    /// Exact comparison remains available. A binding refusal in a file with more than one
+    /// comparable declaration and an enabled trace rule skips trace rules for that file and sets
+    /// the run-level `bindingScanExhausted` cause.
     IncompleteTrace,
     /// A wrapper call, a module load or a registration function read as a value registers tests
     /// the file does not spell.
@@ -3092,7 +3107,7 @@ mod tests {
     /// the struct and handled in `any()` but forgotten here fails this test instead of passing it.
     #[test]
     fn every_incomplete_cause_on_its_own_makes_the_run_incomplete() {
-        let flips: [(&str, CauseSetter); 14] = [
+        let flips: [(&str, CauseSetter); 15] = [
             ("discoveryFailed", |causes| causes.discovery_failed = true),
             ("projectConfigDegraded", |causes| {
                 causes.project_config_degraded = true;
@@ -3114,6 +3129,9 @@ mod tests {
             }),
             ("hookScanExhausted", |causes| {
                 causes.hook_scan_exhausted = true;
+            }),
+            ("bindingScanExhausted", |causes| {
+                causes.binding_scan_exhausted = true
             }),
             ("filesOverMemoryBudget", |causes| {
                 causes.files_over_memory_budget = 1;
@@ -3178,7 +3196,11 @@ mod tests {
     /// compared" prompt different actions.
     #[test]
     fn every_cause_renders_exactly_one_sentence_that_names_only_itself() {
-        let cases: [(CauseSetter, &str); 12] = [
+        let cases: [(CauseSetter, &str); 13] = [
+            (
+                |causes| causes.binding_scan_exhausted = true,
+                "a file's binding allowance ran out before trace comparisons finished",
+            ),
             (
                 |causes| causes.nothing_read = true,
                 "every discovered file failed to read, so nothing was analyzed at all",
@@ -3267,6 +3289,7 @@ mod tests {
         for set in [
             (|c: &mut IncompleteCauses| c.pair_budget_exhausted = true) as fn(&mut _),
             |c: &mut IncompleteCauses| c.hook_scan_exhausted = true,
+            |c: &mut IncompleteCauses| c.binding_scan_exhausted = true,
             |c: &mut IncompleteCauses| c.files_over_memory_budget = 1,
             |c: &mut IncompleteCauses| c.findings_truncated = 1,
         ] {
@@ -3299,6 +3322,7 @@ mod tests {
             unresolved_contexts: 5,
             pair_budget_exhausted: true,
             hook_scan_exhausted: true,
+            binding_scan_exhausted: true,
             files_over_memory_budget: 8,
             findings_truncated: 6,
             withheld_unchanged: 7,
@@ -3321,8 +3345,8 @@ mod tests {
             .collect();
         assert_eq!(
             reasons.len(),
-            14,
-            "every cause fired, so all fourteen speak"
+            15,
+            "every cause fired, so every reason must appear"
         );
         assert!(reasons[0].starts_with("every discovered file failed to read"));
         assert!(reasons[1].starts_with("directory traversal failed"));
@@ -3330,14 +3354,15 @@ mod tests {
         assert!(reasons[3].starts_with("`node_modules` is missing or empty"));
         assert!(reasons[4].starts_with("a rule work budget ran out"));
         assert!(reasons[5].starts_with("the `redundant-hook` scan budget"));
-        assert!(leads[6].starts_with("file(s) were not analyzed because the memory budget"));
-        assert!(leads[7].starts_with("finding(s) were dropped by the display cap"));
-        assert!(leads[8].starts_with("test(s) were excluded from comparison"));
-        assert!(leads[9].starts_with("file(s) could not be read in full"));
-        assert!(leads[10].starts_with("file(s) were skipped because reading them failed"));
-        assert!(leads[11].starts_with("file(s) were skipped for exceeding the source-size limit"));
-        assert!(leads[12].starts_with("file(s) had an undetermined `globals` setting"));
-        assert!(leads[13].starts_with("finding(s) lying entirely within unchanged files"));
+        assert!(reasons[6].starts_with("a file's binding allowance ran out"));
+        assert!(leads[7].starts_with("file(s) were not analyzed because the memory budget"));
+        assert!(leads[8].starts_with("finding(s) were dropped by the display cap"));
+        assert!(leads[9].starts_with("test(s) were excluded from comparison"));
+        assert!(leads[10].starts_with("file(s) could not be read in full"));
+        assert!(leads[11].starts_with("file(s) were skipped because reading them failed"));
+        assert!(leads[12].starts_with("file(s) were skipped for exceeding the source-size limit"));
+        assert!(leads[13].starts_with("file(s) had an undetermined `globals` setting"));
+        assert!(leads[14].starts_with("finding(s) lying entirely within unchanged files"));
     }
 
     // --- context equivalence -----------------------------------------------------------------

@@ -54,7 +54,7 @@ struct TestRecord {
 }
 
 /// Render one execution, keeping declaration identity distinct from caller ownership.
-fn test(path: &Path, case: &TestCase) -> TestRecord {
+fn test(path: &Path, case: &TestCase, trace_allowed: bool) -> TestRecord {
     let (mut record, mut truncated) = header(
         "test",
         case.declaration_path(path),
@@ -102,16 +102,17 @@ fn test(path: &Path, case: &TestCase) -> TestRecord {
     }));
     record["traceComplete"] = json!(case.trace_complete);
     record["ordinaryEvents"] = json!(case.ordinary_events);
-    let near_eligible = compared
+    let trace_compared = compared && trace_allowed;
+    let near_eligible = trace_compared
         && case.trace_complete
         && case.ordinary_events >= crate::analysis::MIN_BEHAVIOR_EVENTS_FOR_NEAR_DUPLICATE;
-    let subsumption_eligible = compared && case.trace_complete && case.ordinary_events != 0;
+    let subsumption_eligible = trace_compared && case.trace_complete && case.ordinary_events != 0;
     let mut events = case.trace.clone();
     events.sort_unstable();
     record["comparisonKeys"] = json!({
         "duplicate":compared.then(|| key(case.key)),
         "crossFile":compared.then(|| key(case.module_key)),
-        "parameterization":compared.then_some(case.parameterization_key).flatten().map(key),
+        "parameterization":trace_compared.then_some(case.parameterization_key).flatten().map(key),
         "similarity":near_eligible.then(|| key(case.similarity_key)),
         "subsumption":subsumption_eligible.then_some(case.subsumption_key).flatten().map(key),
         "name":case.name.as_ref().map(|name| key(digest(&format!("{name:?}")))),
@@ -170,8 +171,10 @@ pub(super) fn write(
             case.gate_row(),
         )
     });
+    let trace_skipped = crate::rules::binding_limited_paths(files);
     for (path, case) in cases {
-        serde_json::to_writer(&mut *writer, &test(path, case))?;
+        let trace_allowed = !trace_skipped.contains(path.as_path());
+        serde_json::to_writer(&mut *writer, &test(path, case, trace_allowed))?;
         writer.write_all(b"\n")?;
     }
     Ok(())
@@ -219,5 +222,77 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 1, 0, 1]
         );
+    }
+
+    /// Binding-limited multi-declaration files withhold trace comparison keys while keeping
+    /// exact keys and raw trace views intact, and leaving independent files unaffected.
+    #[test]
+    fn binding_limited_file_withholds_trace_comparison_keys_in_diagnostics() {
+        let limited_path = Path::new("limited.test.ts");
+        let clean_path = Path::new("clean.test.ts");
+        let source = concat!(
+            "import { test, expect } from 'vitest';\n",
+            "test('one', () => { expect(1).toBe(1); mark(); });\n",
+            "test('two', () => { mark(); expect(1).toBe(1); });\n",
+        );
+        let mut run = crate::corpus::Run::default();
+        let mut limited = crate::corpus::file(
+            limited_path,
+            source,
+            crate::corpus::Setting::vitest5(Path::new(".")),
+            &mut run,
+        )
+        .unwrap()
+        .tests;
+        let clean = crate::corpus::file(
+            clean_path,
+            source,
+            crate::corpus::Setting::vitest5(Path::new(".")),
+            &mut run,
+        )
+        .unwrap()
+        .tests;
+        limited[0].views = Some(Box::new(Views {
+            body: 1,
+            shape: Some(2),
+            trace: Some(3),
+            context: 4,
+            modifiers: 5,
+        }));
+        limited[1].binding_limited = true;
+        limited[1].trace_complete = false;
+
+        let mut output = Vec::new();
+        write(
+            &[(limited_path.into(), limited), (clean_path.into(), clean)],
+            &[],
+            &mut output,
+        )
+        .unwrap();
+        let records: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let traced_in_limited = records
+            .iter()
+            .find(|r| r["path"] == "limited.test.ts" && r["title"] == "one")
+            .unwrap();
+        assert_eq!(traced_in_limited["traceComplete"], true);
+        assert!(traced_in_limited["views"]["trace"].is_string());
+        let limited_keys = &traced_in_limited["comparisonKeys"];
+        assert!(limited_keys["duplicate"].is_string());
+        assert!(limited_keys["crossFile"].is_string());
+        for field in ["parameterization", "similarity", "subsumption", "eventSet"] {
+            assert!(limited_keys[field].is_null(), "{field} must be null");
+        }
+        let traced_in_clean = records
+            .iter()
+            .find(|r| r["path"] == "clean.test.ts" && r["title"] == "one")
+            .unwrap();
+        let clean_keys = &traced_in_clean["comparisonKeys"];
+        for field in ["parameterization", "similarity", "subsumption", "eventSet"] {
+            assert!(clean_keys[field].is_string(), "{field} must remain present");
+        }
     }
 }

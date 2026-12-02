@@ -274,6 +274,8 @@ pub struct TestCase {
     /// where it did not, and say so: a trace with a hole is no evidence either way. Rules keyed on
     /// the flat form do not read it.
     pub trace_complete: bool,
+    /// True only when the file's binding-pattern allowance prevented this test's trace from running.
+    pub binding_limited: bool,
     /// Equal for two tests of one file the near-duplicate rule may pair: chain, expected
     /// failure, options, unbound row cells, context and callback form — everything two
     /// near-duplicates must agree on before their events are compared at all.
@@ -520,6 +522,7 @@ fn unkeyed_case(span: Span, title: Option<String>, exclusion: Option<Exclusion>)
         trace: Vec::new(),
         ordinary_events: 0,
         trace_complete: false,
+        binding_limited: false,
         similarity_key: 0,
         subsumption_key: None,
         callback_form: normal::CallbackForm::Interchangeable,
@@ -1381,8 +1384,7 @@ fn read_parsed(
                     (matches!(rows[index].value, normal::Row::Fields(_)) && !unbound.is_empty())
                         .then_some(Exclusion::UnprovedTableRow)
                 });
-                let (trace, callback_form) = if retain_tests && (exclusion.is_none() || emit_views)
-                {
+                let traced = if retain_tests && (exclusion.is_none() || emit_views) {
                     let work = if exclusion.is_none() {
                         &mut run.binding_work
                     } else {
@@ -1397,11 +1399,14 @@ fn read_parsed(
                         work,
                     )
                 } else {
-                    (
+                    Ok((
                         crate::behavior::Trace::default(),
                         normalizer.callback_form(traced_body),
-                    )
+                    ))
                 };
+                let binding_limited = traced.is_err() && exclusion.is_none();
+                let (trace, callback_form) =
+                    traced.unwrap_or_else(|form| (crate::behavior::Trace::default(), form));
                 let name =
                     comparison_name(modifiers.rows.as_ref().and_then(|rows| rows.get(index)));
                 let full_title = table_site(site)
@@ -1478,6 +1483,7 @@ fn read_parsed(
                     trace: trace.events,
                     ordinary_events: trace.ordinary_events,
                     trace_complete: trace.complete,
+                    binding_limited,
                     similarity_key: digest(&format!(
                         "{chain}{fails}\u{1}{options}\u{1}{unbound}\u{1}{context}\u{1}{form}"
                     )),
