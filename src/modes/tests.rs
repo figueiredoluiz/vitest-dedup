@@ -924,6 +924,36 @@ fn an_unreadable_base_entry_is_an_error_naming_the_file_and_quoting_git() {
     );
 }
 
+/// Each delivery reads one new record after preflight, in the order Git lists the paths.
+#[test]
+fn revision_source_callbacks_interleave_with_listing_reads() {
+    let repository = repository_with(&[("a/b.test.ts", b"nested"), ("a.b.test.ts", b"first")]);
+    let (_, roots) = RevisionFiles::load_with_roots(
+        repository.path(),
+        "HEAD",
+        None,
+        &["**/*.test.ts".into()],
+        &[],
+    )
+    .unwrap();
+    let before = listing::RECORDS.get();
+    let mut seen = Vec::new();
+    let unread = roots
+        .visit(|source| {
+            seen.push((source.relative, listing::RECORDS.get() - before));
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(unread, 0);
+    assert_eq!(
+        seen,
+        [
+            (PathBuf::from("a.b.test.ts"), 1),
+            (PathBuf::from("a/b.test.ts"), 2)
+        ]
+    );
+}
+
 /// A visitor that stops reads no further blob, and a non-blob entry past the stop still fails
 /// the read: stopping early must not make the gate more lenient.
 #[test]
@@ -976,6 +1006,55 @@ fn a_stopped_base_read_reads_no_further_blob_but_still_refuses_a_gitlink() {
     );
 }
 
+/// Preflight and delivery use the same subtree even if a library caller changes directory.
+#[test]
+fn revision_roots_keep_the_preflight_directory() {
+    const CHILD: &str = "VITEST_DEDUP_TEST_REVISION_ROOT_CWD";
+    if std::env::var_os(CHILD).is_some() {
+        let (_, roots) = RevisionFiles::load_with_roots(
+            Path::new("."),
+            "HEAD",
+            None,
+            &["**/*.test.ts".into()],
+            &[],
+        )
+        .unwrap();
+        std::env::set_current_dir("nested").unwrap();
+        let mut contents = Vec::new();
+        let unread = roots
+            .visit(|source| {
+                contents.push((source.relative, source.content));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(unread, 0);
+        assert_eq!(
+            contents,
+            [
+                ("nested/run.test.ts".into(), "nested".into()),
+                ("run.test.ts".into(), "root".into()),
+            ]
+        );
+        return;
+    }
+    // A private test process keeps the directory change isolated from parallel tests.
+    let repo = repository_with(&[("run.test.ts", b"root"), ("nested/run.test.ts", b"nested")]);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "modes::tests::revision_roots_keep_the_preflight_directory",
+        ])
+        .env(CHILD, "1")
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let result = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && result.contains("1 passed"),
+        "{result}"
+    );
+}
+
 /// Each refusal before any file is read, under the flag's own name: an invalid glob in either
 /// list, a revision that is not a commit, and a directory outside any repository.
 #[test]
@@ -1023,6 +1102,9 @@ fn a_base_blob_changed_after_listing_is_an_error_naming_the_unread_file() {
     for corrupt in [false, true] {
         let repository = repository_with(&[("a.test.ts", b"first"), ("z.test.ts", b"second")]);
         let root = repository.path();
+        let (_, indexed) =
+            RevisionFiles::load_with_roots(root, "HEAD", None, &["**/*.test.ts".into()], &[])
+                .unwrap();
         let object = fixture_git()
             .args(["rev-parse", "HEAD:z.test.ts"])
             .current_dir(root)
@@ -1053,6 +1135,22 @@ fn a_base_blob_changed_after_listing_is_an_error_naming_the_unread_file() {
         .unwrap_err();
         assert_eq!(visited, vec![PathBuf::from("a.test.ts")]);
         let text = format!("{error:#}");
+        // Delivery from the preflighted index must give the same error even when Git
+        // first learns that the later object disappeared after the preflight finished.
+        let indexed_error = indexed.visit(|_| Ok(true)).unwrap_err();
+        assert!(
+            format!("{indexed_error:#}").contains("git failed while reading base file `z.test.ts`")
+        );
+        assert!(format!("{indexed_error:#}").contains("unexpected git cat-file answer"));
+        visited.clear();
+        let unread = indexed
+            .visit(|source| {
+                visited.push(source.relative);
+                Ok(false)
+            })
+            .unwrap();
+        assert_eq!(visited, [PathBuf::from("a.test.ts")]);
+        assert_eq!(unread, 1);
         assert!(
             text.contains("git failed while reading base file `z.test.ts`"),
             "{text}"

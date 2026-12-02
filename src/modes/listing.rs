@@ -8,6 +8,12 @@ use std::thread::JoinHandle;
 /// Includes the terminating NUL and accommodates supported OS path lengths and tree headers.
 const MAX_ENTRY_BYTES: u64 = 128 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// Complete records delivered on this thread, including those scanned at preflight.
+    pub(super) static RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Deliver one complete record at a time and reuse the scratch allocation between records.
 pub(super) fn read_records(
     mut input: impl BufRead,
@@ -23,6 +29,8 @@ pub(super) fn read_records(
         if entry.len() as u64 > limit || entry.pop() != Some(0) {
             bail!("Git listing entry exceeds the path byte limit or is unterminated");
         }
+        #[cfg(test)]
+        RECORDS.set(RECORDS.get() + 1);
         visit(&entry)?;
     }
 }

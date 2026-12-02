@@ -740,7 +740,7 @@ fn missing_external_package_without_project_name_keeps_allowance() {
     assert!(!stderr.contains("baseline may be partial"), "{stderr}");
 }
 
-/// An unqueryable filename outside a nested analysis root is not an indexing prerequisite.
+/// Invalid names fail before any source callback and leave a disjoint nested baseline usable.
 #[cfg(unix)]
 #[test]
 fn unrelated_non_utf8_entry_does_not_abort_nested_baseline() {
@@ -776,6 +776,18 @@ fn unrelated_non_utf8_entry_does_not_abort_nested_baseline() {
             "test(fixture): include unrelated non-UTF-8 Git entry",
         ],
     );
+    let mut seen = 0;
+    let include = ["**/*.test.ts".into()];
+    let error = vitest_dedup::modes::revision_sources(dir.path(), "HEAD", &include, &[], |_| {
+        seen += 1;
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("non-UTF-8 file name"));
+    assert_eq!(seen, 0);
+    let (code, _, stderr) = baseline(dir.path(), &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("non-UTF-8 file name"), "{stderr}");
     let (code, records, stderr) = baseline(&dir.path().join("nested"), &[]);
     assert_eq!(code, 0, "{stderr}");
     assert_modes(&records, 2, 1, 0);
