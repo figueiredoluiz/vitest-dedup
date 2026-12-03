@@ -53,7 +53,12 @@ fn pair(path: &str, title: &str, line: u32) -> Finding {
 #[test]
 fn finishing_counts_distinct_weighted_cases_before_the_display_cap() {
     let path = "cart.test.ts";
-    let accepted = pair(path, "repeated", 20);
+    let excluded_pair = |path: &str, title: &str, line| {
+        let mut finding = pair(path, title, line);
+        finding.cases.push((location(path, line), None, None, 1));
+        finding
+    };
+    let accepted = excluded_pair(path, "repeated", 20);
     let baseline = baseline_from_findings(std::slice::from_ref(&accepted));
     let mut repeated = pair(path, "repeated", 40);
     let case = |row, call| {
@@ -74,11 +79,11 @@ fn finishing_counts_distinct_weighted_cases_before_the_display_cap() {
         cases: vec![case(0, 1), case(0, 2)],
     });
     let findings = vec![
-        pair(path, "repeated", 2),
+        excluded_pair(path, "repeated", 2),
         accepted,
         repeated,
         suite,
-        pair("untouched.test.ts", "elsewhere", 1),
+        excluded_pair("untouched.test.ts", "elsewhere", 1),
     ];
     let suppressions = scan_inline_suppressions(
         "// vitest-dedup-disable-next-line recorded\ntest()",
