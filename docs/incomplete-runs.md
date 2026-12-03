@@ -41,8 +41,8 @@ for different responses.
   and [missing prerequisites](#missing-prerequisites).
 - `=limits` counts only the analyzer's own bounded work being capped: rule comparison and coverage
   budgets, the hook-scan budget, the binding allowance for enabled trace rules, the memory
-  budget, and truncated findings. A binding refusal counts for `=any` and `=limits`. It leaves
-  `=reads` unaffected.
+  budget, and truncated findings. When the [conditions above](#what-incomplete-means) set
+  `bindingScanExhausted`, it counts for `=any` and `=limits` and leaves `=reads` unaffected.
 
 The value needs the `=`; with a space, `reads` would be read as the path.
 
