@@ -27,11 +27,17 @@ pub(super) fn run(
     });
     // Each declaration pair is one finding; later row pairs of the same two tables add their cases,
     // each once, as they arrive (two long tables would otherwise hold every pair's copy).
-    let mut claimed: BTreeMap<_, (usize, BTreeSet<GateCase>)> = BTreeMap::new();
+    let mut claimed = BTreeMap::new();
     let settle = |findings: &mut Vec<Finding>,
-                  claimed: BTreeMap<_, (usize, BTreeSet<GateCase>)>| {
+                  claimed: BTreeMap<_, (usize, Option<BTreeSet<GateCase>>)>| {
         for (index, cases) in claimed.into_values() {
-            findings[index].cases = cases.into_iter().collect();
+            let retained = &mut findings[index].cases;
+            if let Some(cases) = cases {
+                *retained = cases.into_iter().collect();
+            } else {
+                retained.sort_unstable();
+                retained.dedup();
+            }
         }
     };
     for group in groups {
@@ -74,20 +80,18 @@ pub(super) fn run(
                     members[0].declaration(),
                     members[1].declaration(),
                 );
-                if let Some((_, cases)) = claimed.get_mut(&claim) {
+                if let Some((index, repeated)) = claimed.get_mut(&claim) {
+                    // A single match already owns its cases. Move them into a set only when
+                    // another row pair contributes to the same finding.
+                    let cases = repeated.get_or_insert_with(|| {
+                        std::mem::take(&mut findings[*index].cases)
+                            .into_iter()
+                            .collect()
+                    });
                     cases.extend(members.iter().filter_map(|member| member.gate_case()));
                     continue;
                 }
-                claimed.insert(
-                    claim,
-                    (
-                        findings.len(),
-                        members
-                            .iter()
-                            .filter_map(|member| member.gate_case())
-                            .collect(),
-                    ),
-                );
+                claimed.insert(claim, (findings.len(), None));
                 let message = format!(
                     "one test's {} behavior events are a strict ordered subset of the other's {}; the \
                      smaller test may add no coverage, but only review can confirm the larger test's \
