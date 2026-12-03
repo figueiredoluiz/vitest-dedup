@@ -444,8 +444,7 @@ fn run_with_engine(
                     &config,
                     &base_suppressions,
                 );
-                base_causes.pair_budget_exhausted |= outcome.budget_exhausted;
-                base_causes.hook_scan_exhausted |= outcome.hook_scan_exhausted;
+                outcome.record_limits(&mut base_causes);
                 let finished = analysis::finish_indexed_findings(
                     outcome.findings,
                     base_causes,
@@ -934,8 +933,7 @@ fn run_with_engine(
         &config,
         &inline_suppressions,
     );
-    causes.pair_budget_exhausted |= outcome.budget_exhausted;
-    causes.hook_scan_exhausted |= outcome.hook_scan_exhausted;
+    outcome.record_limits(&mut causes);
     causes.unresolved_contexts = engine.unresolved;
     let mut finished = analysis::finish_indexed_findings(
         outcome.findings,
@@ -1480,6 +1478,32 @@ mod tests {
             ExitCode::OperationalError,
             "twelve unreadable files is exactly what =reads exists to gate"
         );
+    }
+
+    /// Binding-limited comparisons fail only the strict modes that count analyzer limits.
+    #[test]
+    fn binding_limit_respects_the_selected_incompleteness_mode() {
+        let config = config_with_threshold(0);
+        let result = AnalysisResult {
+            tests_analyzed: 2,
+            incomplete_causes: IncompleteCauses {
+                binding_scan_exhausted: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for mode in [None, Some(FailOnIncomplete::Reads)] {
+            assert_eq!(
+                final_exit_code(mode, None, &result, &config),
+                analysis::exit_code(&result, &config)
+            );
+        }
+        for mode in [FailOnIncomplete::Any, FailOnIncomplete::Limits] {
+            assert_eq!(
+                final_exit_code(Some(mode), None, &result, &config),
+                ExitCode::OperationalError
+            );
+        }
     }
 
     /// C10: `=limits` is the mirror -- read-side degradation must not trip it.

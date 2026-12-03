@@ -19,6 +19,386 @@ mod normal_properties;
 mod runners;
 mod sequence_values;
 
+/// A file's table rows share binding work and retain flat comparison when the trace runs out.
+#[test]
+fn rows_share_binding_work_without_losing_flat_comparisons() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rows.test.ts");
+    let source = r"
+        import { beforeEach, test, expect } from 'vitest';
+        beforeEach(() => { const [left, right] = values; expect(left).toBe(right); });
+        test.each([1, 2, 3])('row %i', (n) => {
+            const [left, right] = [n, 2];
+            expect(left + right).toBe(n);
+        });
+        test('plain', () => { expect(1).toBe(1); });
+    ";
+    let parsed = crate::lang::parse(&path, source).unwrap();
+    let setting = Setting::vitest5(directory.path());
+    let mut run = Run {
+        diagnostics: true,
+        binding_work: crate::behavior::BindingWork::with_limit(3),
+        diagnostic_binding_work: crate::behavior::BindingWork::with_limit(3),
+        ..Run::default()
+    };
+    crate::behavior::DATAFLOW_RUNS.with(|count| count.set(0));
+    crate::behavior::INITIALIZER_SCANS.with(|count| count.set(0));
+    let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+    let cases = corpus.tests;
+    assert_eq!(cases.len(), 4);
+    assert_eq!(
+        crate::behavior::INITIALIZER_SCANS.with(|count| count.get()),
+        1,
+        "Only the row whose binding fits needs its initializer classified"
+    );
+    assert!(cases.iter().all(|case| case.exclusion.is_none()));
+    assert_eq!(corpus.diagnostic_hooks.len(), 1);
+    let (_, hook) = &corpus.diagnostic_hooks[0];
+    assert!(hook.views.as_ref().unwrap().trace.is_some());
+    assert_eq!(
+        run.diagnostic_binding_work,
+        crate::behavior::BindingWork::with_limit(0)
+    );
+    assert_eq!(
+        crate::behavior::DATAFLOW_RUNS.with(|count| count.get()),
+        3,
+        "Only the first row, the plain test and the diagnostic hook need dataflow"
+    );
+    let traces: Vec<_> = cases
+        .iter()
+        .map(|case| (case.title.as_deref(), case.trace_complete))
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            (Some("row %i"), true),
+            (Some("row %i"), false),
+            (Some("row %i"), false),
+            (Some("plain"), true)
+        ]
+    );
+
+    let fresh = file(&path, source, setting, &mut run).unwrap();
+    assert_eq!(fresh.tests.len(), 4);
+    assert!(fresh.tests.iter().all(|case| case.trace_complete));
+}
+
+/// Analyze one input with a deliberately small binding allowance.
+fn with_binding_allowance(path: &Path, source: &str, limit: usize) -> FileCorpus {
+    let parsed = crate::lang::parse(path, source).unwrap();
+    let mut run = Run {
+        binding_work: crate::behavior::BindingWork::with_limit(limit),
+        ..Run::default()
+    };
+    super::read_parsed(
+        path,
+        source,
+        Setting::vitest5(path.parent().unwrap()),
+        &mut run,
+        &parsed,
+        None,
+    )
+    .unwrap()
+}
+
+/// Select the trace rule whose contribution to the strict gate is under test.
+fn with_trace_rule(enabled: Option<crate::model::Rule>) -> crate::config::Config {
+    use crate::model::{Rule, Severity};
+    let mut config = subsumption_config();
+    for rule in [
+        Rule::NearDuplicateTest,
+        Rule::SubsumedTest,
+        Rule::ParameterizationCandidate,
+    ] {
+        config.rules.insert(
+            rule,
+            if Some(rule) == enabled {
+                Severity::Warning
+            } else {
+                Severity::Off
+            },
+        );
+    }
+    config
+}
+
+/// Rows with distinct inputs still belong to a single registration and cannot pair with each other.
+#[test]
+fn binding_limit_on_rows_of_one_declaration_keeps_the_run_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.test.ts");
+    let source = "import {test,expect} from 'vitest'; test.each([1,2,3])('row %i', n => { const [a,b] = input; expect(a).toBe(n); expect(b).toBe(n); });";
+    let corpus = with_binding_allowance(&path, source, 0);
+    assert_eq!(corpus.tests.len(), 3);
+    assert!(corpus
+        .tests
+        .iter()
+        .all(|case| case.exclusion.is_none() && case.binding_limited));
+    let mut engine = Engine::default();
+    engine.record(&path, Ok(Ok(corpus)), false, vec![], false, None);
+    let outcome = crate::rules::run(&engine.take_files(), &subsumption_config());
+    let mut causes = crate::model::IncompleteCauses::default();
+    outcome.record_limits(&mut causes);
+    assert!(
+        !causes.any(),
+        "rows from one declaration cannot lose a comparison"
+    );
+}
+
+/// An unsupported trace shape alone does not mark the run binding-limited.
+#[test]
+fn unsupported_trace_shape_alone_leaves_the_run_complete() {
+    use crate::model::Rule;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shape.test.ts");
+    let source = "import { test, expect } from 'vitest'; test('branch', () => { const [x] = [1]; if (x) { expect(x).toBe(1); } }); test('plain', () => { expect(2).toBe(2); expect(3).toBe(3); });";
+    let corpus = with_binding_allowance(&path, source, 100);
+    assert_eq!(corpus.tests.len(), 2);
+    assert!(!corpus.tests[0].trace_complete);
+    assert!(corpus.tests.iter().all(|case| !case.binding_limited));
+    let files = [(path, corpus.tests)];
+    for rule in [
+        Rule::NearDuplicateTest,
+        Rule::SubsumedTest,
+        Rule::ParameterizationCandidate,
+    ] {
+        let report = crate::rules::run(&files, &with_trace_rule(Some(rule)));
+        assert!(!report.binding_scan_exhausted, "{rule:?}");
+    }
+}
+
+/// A binding-limited multi-declaration file skips trace rules without affecting exact rules
+/// or other files, preventing partial-table findings and budget-induced near matches.
+#[test]
+fn binding_limit_skips_trace_rules_only_in_the_exhausted_file() {
+    use crate::model::Rule;
+    let dir = tempfile::tempdir().unwrap();
+    let limited_path = dir.path().join("limited.test.ts");
+    let clean_path = dir.path().join("clean.test.ts");
+    // Three tests with the same parameterization shape and near-duplicate events: the first two
+    // trace cleanly and the third exhausts the binding allowance.
+    let limited_source = concat!(
+        "import { test, expect } from 'vitest';",
+        "test('one', () => { const [x] = [1]; expect(x).toBe(1); mark(); });",
+        "test('two', () => { const [x] = [2]; expect(x).toBe(2); mark(); });",
+        "test('three', () => { const [x] = [3]; expect(x).toBe(3); mark(); });",
+    );
+    let clean_source = concat!(
+        "import { test, expect } from 'vitest';",
+        "test('clean-a', () => { expect(1).toBe(1); mark(); });",
+        "test('clean-b', () => { mark(); expect(1).toBe(1); });",
+    );
+    let limited_cases = with_binding_allowance(&limited_path, limited_source, 4).tests;
+    assert_eq!(limited_cases.len(), 3);
+    assert_eq!(
+        limited_cases
+            .iter()
+            .filter(|case| case.binding_limited)
+            .count(),
+        1
+    );
+    let clean_cases = with_binding_allowance(&clean_path, clean_source, 100).tests;
+    let files = [
+        (limited_path.clone(), limited_cases),
+        (clean_path, clean_cases),
+    ];
+    let config = subsumption_config();
+    let report = crate::rules::run(&files, &config);
+    assert!(report.binding_scan_exhausted);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.locations.iter().all(|loc| loc.path != limited_path)),
+        "exhausted file must not emit partial parameterization or budget-induced near matches: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == Rule::NearDuplicateTest),
+        "independent clean file must still report its trace findings"
+    );
+}
+
+/// A partially traced table must still cover a standalone declaration matching its missing row.
+#[test]
+fn partial_table_keeps_its_covered_parameterization_cases() {
+    use crate::model::Rule;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("coverage.test.ts");
+    let source = "import { test, expect } from 'vitest'; test('standalone', () => { const [x] = [2]; expect(x).toBe(2); }); test.each([1, 2])('row %i', n => { const [x] = [n]; expect(x).toBe(n); });";
+    for (allowance, refused) in [(100, 0), (4, 1)] {
+        let cases = with_binding_allowance(&path, source, allowance).tests;
+        assert_eq!(cases.len(), 3);
+        assert_eq!(
+            cases.iter().filter(|case| case.binding_limited).count(),
+            refused
+        );
+        let rule = Rule::ParameterizationCandidate;
+        let report = crate::rules::run(&[(path.clone(), cases)], &with_trace_rule(Some(rule)));
+        assert!(
+            !report.findings.iter().any(|finding| finding.rule == rule),
+            "standalone already covered, allowance {allowance}"
+        );
+        assert_eq!(report.binding_scan_exhausted, refused != 0);
+    }
+}
+
+/// The owned mixed-rule case keeps exact findings when only trace comparisons lose their budget.
+#[test]
+fn binding_work_keeps_owned_exact_findings_at_exhaustion() {
+    use crate::model::Rule;
+    let source = concat!(
+        "test.each`value\n${1}`('unbound input', () => { const [a, b] = [1, 1]; expect(this).toBe(this); });\n",
+        include_str!("../../fixtures/recall/mixed-duplicate-test-and-subsumed/cart.test.ts")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cart.test.ts");
+    let parsed = crate::lang::parse(&path, source).unwrap();
+    let setting = Setting::vitest5(dir.path());
+    for (limit, subsets) in [(8, 1), (0, 0)] {
+        let mut run = Run::default();
+        // Start the fixture at the tail of a file's production allowance.
+        run.binding_work.spend(256 * 1024 - limit).unwrap();
+        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        assert_eq!(corpus.tests.len(), 5);
+        assert_eq!(
+            corpus.exclusions().get(&Exclusion::UnprovedTableRow),
+            Some(&1)
+        );
+        assert_eq!(
+            corpus
+                .tests
+                .iter()
+                .filter(|test| test.exclusion.is_none() && test.trace_complete)
+                .count(),
+            if limit == 0 { 0 } else { 4 }
+        );
+        let mut engine = Engine::default();
+        let (excluded, _) = engine.record(&path, Ok(Ok(corpus)), false, vec![], false, None);
+        assert_eq!(
+            excluded
+                .unwrap()
+                .other_reasons
+                .contains(&ExclusionReason::IncompleteTrace),
+            limit == 0
+        );
+        let files = engine.take_files();
+        for enabled in [
+            None,
+            Some(Rule::NearDuplicateTest),
+            Some(Rule::SubsumedTest),
+            Some(Rule::ParameterizationCandidate),
+        ] {
+            let report = crate::rules::run(&files, &with_trace_rule(enabled));
+            let mut causes = crate::model::IncompleteCauses::default();
+            report.record_limits(&mut causes);
+            assert_eq!(
+                causes.hit_limits(),
+                limit == 0 && enabled.is_some(),
+                "{enabled:?}, allowance {limit}"
+            );
+            assert_eq!(causes.any(), causes.hit_limits());
+            assert!(!causes.failed_reads());
+            assert_eq!(
+                report
+                    .findings
+                    .iter()
+                    .filter(|item| item.rule == Rule::DuplicateTest)
+                    .count(),
+                1
+            );
+        }
+        let outcome = crate::rules::run(&files, &subsumption_config());
+        let matches = |rule| {
+            outcome
+                .findings
+                .iter()
+                .filter(move |finding| finding.rule == rule)
+        };
+        assert_eq!(matches(Rule::DuplicateTest).count(), 1, "budget {limit}");
+        let exact = matches(Rule::DuplicateTest).next().unwrap();
+        assert_eq!(
+            exact.titles,
+            ["settles the balance", "settles the balance again"]
+        );
+        assert_eq!(
+            matches(Rule::SubsumedTest).count(),
+            subsets,
+            "budget {limit}"
+        );
+    }
+}
+
+/// Diagnostic hook collection re-reads a runner without changing the caller's trace eligibility.
+#[test]
+fn binding_work_is_independent_of_imported_hook_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("case.test.ts");
+    let helper = "import { beforeEach, test, expect } from 'vitest';
+        let ready = 0;
+        export function install() { beforeEach(() => { ready = 1; });
+          test('expanded', () => { const [left, right] = [1, 1]; expect(left).toBe(right); }); }";
+    fs::write(dir.path().join("helper.ts"), helper).unwrap();
+    for (invoke, diagnostics, admitted) in [
+        ("install();", false, true),
+        ("install();", true, true),
+        ("describe('scope', () => { install(); });", true, false),
+    ] {
+        let source = format!("import {{ test, describe, expect }} from 'vitest'; import {{ install }} from './helper';
+            {invoke} test('later', () => {{ const [left, right] = [1, 1]; expect(left).toBe(right); }});");
+        fs::write(&path, &source).unwrap();
+        let parsed = crate::lang::parse(&path, &source).unwrap();
+        let mut run = Run {
+            diagnostics,
+            binding_work: crate::behavior::BindingWork::with_limit(if admitted { 6 } else { 3 }),
+            diagnostic_binding_work: crate::behavior::BindingWork::with_limit(2),
+            ..Run::default()
+        };
+        let corpus = super::read_parsed(
+            &path,
+            &source,
+            Setting::vitest5(dir.path()),
+            &mut run,
+            &parsed,
+            None,
+        )
+        .unwrap();
+        assert_eq!(corpus.tests.len(), 2, "{diagnostics}");
+        assert_eq!(
+            corpus.diagnostic_hooks.len(),
+            usize::from(admitted && diagnostics)
+        );
+        assert!(
+            corpus.diagnostic_hooks.iter().all(|(_, hook)| hook
+                .views
+                .as_ref()
+                .is_some_and(|views| views.trace.is_some())),
+            "the emitted hook keeps its trace"
+        );
+        assert_eq!(
+            run.diagnostic_binding_work,
+            crate::behavior::BindingWork::with_limit(2),
+            "the hook needs no binding visits and the diagnostic pass discards its test traces"
+        );
+        let complete: Vec<_> = corpus
+            .tests
+            .iter()
+            .filter(|test| test.exclusion.is_none() && test.trace_complete)
+            .collect();
+        assert_eq!(
+            complete.len(),
+            if admitted { 2 } else { 1 },
+            "{invoke}, diagnostics {diagnostics}"
+        );
+        assert!(complete
+            .iter()
+            .any(|test| test.title.as_deref() == Some("later")));
+    }
+}
+
 /// An uncertain imported registration excludes its calls and their direct neighbors.
 fn assert_unproved_registration_corpus(corpus: &FileCorpus, wrappers: usize) {
     assert_eq!(corpus.tests.len(), wrappers + 2, "{corpus:?}");

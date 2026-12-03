@@ -1,6 +1,6 @@
 //! Same structure with different literal inputs: retain every case in one table.
 
-use super::{emit, keyed, reduce, whole, Entry, Files, Reduced};
+use super::{emit, keyed_trace, reduce, whole, Entry, Files, Reduced};
 use crate::config::Config;
 use crate::model::{Finding, Rule, Severity};
 use crate::pairs::PairBudget;
@@ -31,7 +31,7 @@ pub(super) fn run<'a>(
     if severity == Severity::Off {
         return (true, Reported::new());
     }
-    let (entries, groups) = keyed(files, |entry| {
+    let (entries, groups) = keyed_trace(files, |entry| {
         let case = entry.case;
         case.exclusion.is_none().then_some(())?;
         Some((entry.path, case.parameterization_key?))

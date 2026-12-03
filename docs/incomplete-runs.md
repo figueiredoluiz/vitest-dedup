@@ -2,9 +2,16 @@
 
 ## What `incomplete` means
 
-`incomplete` is true when some tests could not be compared: an unreadable config, a dynamic title, a
-table that cannot be resolved statically, a limit reached. The absence of a finding is then not
-evidence of its absence.
+`incomplete` is true when the analyzer records a run-level cause such as an unreadable config, an
+unresolved table or an exhausted rule-comparison budget. Findings then cover only the work completed.
+
+The analyzer limits how much work it spends looking up names in declarations across each file
+(262,144 binding-pattern node visits). When a test's behavior trace reaches that limit, the file
+lists `incomplete-trace` and the test remains eligible for exact duplicate comparison. If the file
+has more than one comparable declaration and any trace-based rule (`near-duplicate-test`,
+`subsumed-test` or `parameterization-candidate`) is enabled, those trace rules skip that file and
+the run sets `incomplete` with `bindingScanExhausted`. Rows from one declaration alone, or an
+unsupported trace shape alone, leave the run complete.
 
 How each reporter says so:
 
@@ -33,7 +40,9 @@ for different responses.
   partially read files, undetermined config, tests whose context could not be resolved,
   and [missing prerequisites](#missing-prerequisites).
 - `=limits` counts only the analyzer's own bounded work being capped: rule comparison and coverage
-  budgets, the hook-scan budget, the memory budget, and truncated findings.
+  budgets, the hook-scan budget, the binding allowance for enabled trace rules, the memory
+  budget, and truncated findings. When the [conditions above](#what-incomplete-means) set
+  `bindingScanExhausted`, it counts for `=any` and `=limits` and leaves `=reads` unaffected.
 
 The value needs the `=`; with a space, `reads` would be read as the path.
 
@@ -117,7 +126,7 @@ alone. Past the cap the files with the fewest excluded tests are left out of the
 | `named-callback` | A test's callback is passed by name rather than written inline; the analyzer does not read it. |
 | `unreadable-callback` | A spread argument may hide the callback a test runs. |
 | `unsupported-benchmark` | A top-level `bench` is counted but not compared: its file is not one `benchmark.include` collects, its project's Vitest is not known to be 4 (Vitest 5 has no top-level `bench`), its file calls a member Vitest 4's `bench` does not have (such as `each`, `for` or `concurrent`), or its options are not plain literal data and so may hold a `setup` or `teardown` whose effects are not read. |
-| `incomplete-trace` | A test holds a branch or a shape the behavior trace does not model, so `near-duplicate-test`, `subsumed-test` and `parameterization-candidate` leave it out. The other rules still compare it, and the run stays complete. |
+| `incomplete-trace` | A test holds an unsupported shape, or collecting its trace bindings would exceed the file’s allowance of 262,144 binding-pattern node visits. The test remains eligible for exact duplicate comparison. When a binding refusal occurs in a file with more than one comparable declaration and an enabled `near-duplicate-test`, `subsumed-test` or `parameterization-candidate` rule, those trace rules skip that file and the run sets `bindingScanExhausted`. Allowances spent only on optional diagnostics or an unsuccessful runner expansion do not count. |
 | `registered-elsewhere` | A wrapper call, a call of a function that returns a registration function, alone, inside a returned object, array or conditional, or as another such function's result (`return test.extend({...})`, `return { it: test }`), or through what it returns (or, for one defined in the file, resolves to), a call through the `test` a suite callback receives (`describe('s', (test) => ...)`), an import of a module that registers while it loads, or a registration function read as a value registers tests the file does not spell. One test is counted per such call, import or read. A call of a helper found to register only hooks is not counted: it registers no test, and its hooks are part of the context of the tests around it. Neither is a call that runs only while a test, row or hook callback runs, directly or through a local function only such code calls: Vitest has collected the file by then. |
 | `parse-error` | The parser reported errors. |
 | `unsupported-source` | The source type is unsupported. |

@@ -14,6 +14,8 @@ use std::rc::Rc;
 /// One already bound template; its node and symbol IDs belong only to its own parsed module.
 #[derive(Clone)]
 pub(super) struct Frame {
+    /// The caller consumes only diagnostic hook records from this read of the template.
+    pub diagnostic_only: bool,
     /// Derived registrations proved throughout this caller batch, used only for mutation facts.
     pub mutation_sites: HashSet<(u32, u32)>,
     /// Complete module inventory checked by the planner before normalization.
@@ -148,9 +150,13 @@ pub(super) fn expand(
     setting: Setting,
     run: &mut Run,
 ) -> Batch {
+    let binding_work = (run.binding_work, run.diagnostic_binding_work);
     if let Some(batch) = closed_batch(path, source, parsed, found, setting, run) {
         return batch;
     }
+    // A file attempts one batch. A refusal discards all its traces and leaves the file's
+    // allowances available to the remaining handwritten tests and diagnostic hooks.
+    (run.binding_work, run.diagnostic_binding_work) = binding_work;
     let structure = normal::Structure::of(parsed, found);
     let normalizer = normal::Normalizer::new(
         path,
@@ -1980,6 +1986,7 @@ impl<'a> Planner<'a> {
             self.inherited_work(parsed, function, &parent.bindings)?;
         }
         let mut frame = Frame {
+            diagnostic_only: false,
             mutation_sites: self
                 .mutation_sites
                 .get(module.path)
@@ -2141,6 +2148,7 @@ impl<'a> Planner<'a> {
                 self.frame_facts_copy_work(&frame)?;
                 self.frame_facts_copy_work(&frame)?;
                 let mut diagnostic_frame = frame.clone();
+                diagnostic_frame.diagnostic_only = true;
                 diagnostic_frame.sites.extend(hook_sites.iter().copied());
                 let diagnostics = super::read_parsed(
                     module.path,

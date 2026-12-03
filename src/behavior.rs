@@ -35,7 +35,7 @@ use crate::lang::{Name, NodeId, Parsed, Scopes, Span, SymbolId, Tree};
 use crate::model::sha256_128;
 use crate::normal::{CallbackForm, Normalizer, Walk, MAX_CLASS_RENDER_BYTES, UNSCOPED_PRIVATE};
 use dataflow::Dataflow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The symbol an identifier node reads or binds, when the scope analysis recorded one.
 fn symbol_at(parsed: &Parsed, node: NodeId) -> Option<SymbolId> {
@@ -69,6 +69,44 @@ const MAX_TRACE_DEPTH: u32 = 256;
 /// How many links a chai-style property chain may carry. A chain is recognized whole or not at
 /// all: a bound that truncated would report the longest accepted prefix of itself.
 const MAX_ASSERTION_CHAIN: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DATAFLOW_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static INITIALIZER_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Remaining binding-pattern nodes a file's traces can inspect, shared across rows and frames.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
+pub(crate) struct BindingWork(usize);
+
+impl BindingWork {
+    /// Allow this many binding-pattern node visits before a trace must abstain.
+    pub(crate) fn with_limit(nodes: usize) -> Self {
+        Self(nodes)
+    }
+
+    /// Charge binding visits before using the corresponding nodes.
+    pub(crate) fn spend(&mut self, nodes: usize) -> Option<()> {
+        self.0 = self.0.checked_sub(nodes)?;
+        Some(())
+    }
+}
+
+impl Default for BindingWork {
+    fn default() -> Self {
+        Self::with_limit(256 * 1024)
+    }
+}
+
+impl crate::memory::HeapBytes for BindingWork {
+    /// The allowance retains only the inline count of remaining nodes.
+    fn heap_bytes(&self) -> usize {
+        let Self(remaining) = self;
+        remaining.heap_bytes()
+    }
+}
 
 /// A body's ordered behavior trace: one 128-bit digest per event, in source order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,21 +144,42 @@ pub fn trace<'s>(
     substitutions: HashMap<SymbolId, String>,
     bound_parameters: bool,
 ) -> (Trace, CallbackForm) {
+    trace_within(
+        normalizer,
+        parsed,
+        function,
+        substitutions,
+        bound_parameters,
+        &mut BindingWork::default(),
+    )
+    .unwrap_or_else(|form| (Trace::default(), form))
+}
+
+/// Trace a callback against the file's remaining allowance. A refusal returns the callback form.
+pub(crate) fn trace_within<'s>(
+    normalizer: &mut Normalizer<'s>,
+    parsed: &'s Parsed,
+    function: NodeId,
+    substitutions: HashMap<SymbolId, String>,
+    bound_parameters: bool,
+    work: &mut BindingWork,
+) -> Result<(Trace, CallbackForm), CallbackForm> {
     let (events, ordinary_events, complete, form) = trace_text(
         normalizer,
         parsed,
         function,
         substitutions,
         bound_parameters,
-    );
-    (
+        work,
+    )?;
+    Ok((
         Trace {
             events: events.iter().map(|event| sha256_128(event)).collect(),
             ordinary_events,
             complete,
         },
         form,
-    )
+    ))
 }
 
 /// The events as text, for this layer's own controls; the corpus stores only their digests.
@@ -130,8 +189,14 @@ pub(crate) fn trace_text<'s>(
     function: NodeId,
     substitutions: HashMap<SymbolId, String>,
     bound_parameters: bool,
-) -> (Vec<String>, usize, bool, CallbackForm) {
+    work: &mut BindingWork,
+) -> Result<(Vec<String>, usize, bool, CallbackForm), CallbackForm> {
     let form = normalizer.callback_form(function);
+    let Some(bindings) = retained_bindings(parsed, function, work) else {
+        return Err(form);
+    };
+    #[cfg(test)]
+    DATAFLOW_RUNS.with(|count| count.set(count.get() + 1));
     let dataflow = dataflow::analyze(parsed, function);
     let mut walk = normalizer.body_walk(function, substitutions, bound_parameters);
     walk.suffixes = dataflow.names.clone();
@@ -194,7 +259,7 @@ pub(crate) fn trace_text<'s>(
             }
         }
     }
-    tag_retained_sources(normalizer, parsed, function, &dataflow, &mut walk);
+    tag_retained_sources(normalizer, bindings, &dataflow, &mut walk);
     let root = walk.root;
     let mut walker = Walker {
         normalizer,
@@ -211,7 +276,46 @@ pub(crate) fn trace_text<'s>(
     }
     walker.run(function);
     let complete = walker.complete && !walker.walk.class_budget_spent;
-    (walker.events, walker.ordinary_events, complete, form)
+    Ok((walker.events, walker.ordinary_events, complete, form))
+}
+
+/// One binding target whose names may need to participate in the trace.
+struct RetainedBinding {
+    target: NodeId,
+    source: NodeId,
+    names: Vec<SymbolId>,
+    silent: bool,
+}
+
+/// Collect candidates in declaration order before starting the callback's dataflow analysis.
+fn retained_bindings(
+    parsed: &Parsed,
+    function: NodeId,
+    work: &mut BindingWork,
+) -> Option<Vec<RetainedBinding>> {
+    let tree = &parsed.tree;
+    let mut bindings = Vec::new();
+    for node in tree.descendants(function) {
+        let Some((target, source)) = binding_of(tree, node) else {
+            continue;
+        };
+        let silent_source = || names_itself(tree, source) || is_data(parsed, source);
+        let simple = tree.kind(target) == "Identifier";
+        // A simple name with a silent source needs no lookup. Destructuring always does.
+        if simple && silent_source() {
+            continue;
+        }
+        let names = bound_names(parsed, target, work)?;
+        if !names.is_empty() {
+            bindings.push(RetainedBinding {
+                target,
+                source,
+                names,
+                silent: !simple && silent_source(),
+            });
+        }
+    }
+    Some(bindings)
 }
 
 /// Tags every read of a retained name with what bound it, since its reads name only the local and
@@ -221,21 +325,17 @@ pub(crate) fn trace_text<'s>(
 /// want one table. A plain name bound from either leaves nothing to tag. Source order, so a source reading an earlier local carries its tag.
 fn tag_retained_sources<'s>(
     normalizer: &mut Normalizer<'s>,
-    parsed: &'s Parsed,
-    function: NodeId,
+    bindings: Vec<RetainedBinding>,
     dataflow: &Dataflow,
     walk: &mut Walk,
 ) {
-    let tree = &parsed.tree;
-    for node in tree.descendants(function) {
-        let Some((target, source)) = binding_of(tree, node) else {
-            continue;
-        };
-        let silent = names_itself(tree, source) || is_data(parsed, source);
-        if silent && tree.kind(target) == "Identifier" {
-            continue;
-        }
-        let names = bound_names(parsed, target);
+    for RetainedBinding {
+        target,
+        source,
+        names,
+        silent,
+    } in bindings
+    {
         let retained = |symbol: &SymbolId| {
             !dataflow.inline.contains_key(symbol) && !dataflow.member.contains_key(symbol)
         };
@@ -270,6 +370,8 @@ fn is_data(parsed: &Parsed, source: NodeId) -> bool {
     match tree.kind(source) {
         "Literal" | "TemplateLiteral" => true,
         "ArrayExpression" | "ObjectExpression" => {
+            #[cfg(test)]
+            INITIALIZER_SCANS.with(|count| count.set(count.get() + 1));
             !tree.descendants(source).any(|node| tree.is_function(node))
         }
         "Identifier" => {
@@ -313,10 +415,13 @@ fn binding_of(tree: &Tree, node: NodeId) -> Option<(NodeId, NodeId)> {
 
 /// The symbols `pattern` declares, in source order. A local a default or a computed key reads is
 /// not one of them.
-fn bound_names(parsed: &Parsed, pattern: NodeId) -> Vec<SymbolId> {
+fn bound_names(parsed: &Parsed, pattern: NodeId, work: &mut BindingWork) -> Option<Vec<SymbolId>> {
     let tree = &parsed.tree;
     let mut names = Vec::new();
+    // Most targets declare one name. Only a second distinct name needs a membership index.
+    let mut others = HashSet::new();
     for node in std::iter::once(pattern).chain(tree.descendants(pattern)) {
+        work.spend(1)?;
         if tree.kind(node) != "Identifier" {
             continue;
         }
@@ -324,11 +429,11 @@ fn bound_names(parsed: &Parsed, pattern: NodeId) -> Vec<SymbolId> {
             continue;
         };
         let declared = tree.span(node).contains(parsed.scopes.symbol(symbol).span);
-        if declared && !names.contains(&symbol) {
+        if declared && (names.is_empty() || (names[0] != symbol && others.insert(symbol))) {
             names.push(symbol);
         }
     }
-    names
+    Some(names)
 }
 
 /// One body's trace walk: the event grammar, driven over the owned tree, naming through the

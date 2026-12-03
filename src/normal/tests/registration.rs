@@ -95,14 +95,16 @@ fn invocation_boundaries_preserve_normal_and_trace_dimensions() {
                 parsed,
                 callbacks["bound"],
                 HashMap::new(),
-                false
+                false,
+                &mut Default::default()
             ),
             crate::behavior::trace_text(
                 &mut ordinary,
                 parsed,
                 callbacks["literal"],
                 HashMap::new(),
-                false
+                false,
+                &mut Default::default()
             )
         );
     });

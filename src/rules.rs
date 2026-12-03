@@ -28,6 +28,8 @@ pub type Files = [(PathBuf, Vec<TestCase>)];
 /// What one pass of the ported rules found.
 #[derive(Debug, Default)]
 pub struct Outcome {
+    /// An enabled rule lacked a comparable test's trace because its binding allowance ran out.
+    pub binding_scan_exhausted: bool,
     /// Hook-chain candidate scanning ran out before every chain was inspected.
     pub hook_scan_exhausted: bool,
     /// Findings in report order.
@@ -36,6 +38,15 @@ pub struct Outcome {
     pub budget_exhausted: bool,
     /// Findings removed under inline directives during suite coverage planning.
     pub inline_suppressed: usize,
+}
+
+impl Outcome {
+    /// Add the work limits encountered by this rule pass to the run's incompleteness report.
+    pub fn record_limits(&self, causes: &mut crate::model::IncompleteCauses) {
+        causes.binding_scan_exhausted |= self.binding_scan_exhausted;
+        causes.pair_budget_exhausted |= self.budget_exhausted;
+        causes.hook_scan_exhausted |= self.hook_scan_exhausted;
+    }
 }
 
 /// One compared case, as a rule sees it: the file that spells it and what the corpus keyed.
@@ -285,6 +296,7 @@ fn run_all(
     budget_exhausted |= hook_pairs_exhausted;
     crate::analysis::sort_findings(&mut findings);
     Outcome {
+        binding_scan_exhausted: binding_scan_exhausted(files, config),
         hook_scan_exhausted,
         findings,
         budget_exhausted,
@@ -292,15 +304,69 @@ fn run_all(
     }
 }
 
+/// Paths that contain a non-excluded test refused by the binding allowance alongside at least
+/// one other non-excluded declaration under the same path (even across separate `Files` entries).
+pub(crate) fn binding_limited_paths(files: &Files) -> BTreeSet<&Path> {
+    let mut states = BTreeMap::new();
+    for (path, cases) in files {
+        let state = states.entry(path.as_path()).or_insert((false, None, false));
+        for case in cases.iter().filter(|case| case.exclusion.is_none()) {
+            let declaration = Entry { path, case }.declaration();
+            state.0 |= case.binding_limited;
+            match state.1 {
+                None => state.1 = Some(declaration),
+                Some(first) if first != declaration => state.2 = true,
+                Some(_) => {}
+            }
+        }
+    }
+    states
+        .into_iter()
+        .filter_map(|(path, (limited, _, multi_decl))| (limited && multi_decl).then_some(path))
+        .collect()
+}
+
+/// Report binding-allowance exhaustion when a file with multiple comparable declarations loses a
+/// trace and at least one trace-based rule is enabled.
+fn binding_scan_exhausted(files: &Files, config: &Config) -> bool {
+    let any_trace_rule = [
+        Rule::NearDuplicateTest,
+        Rule::SubsumedTest,
+        Rule::ParameterizationCandidate,
+    ]
+    .into_iter()
+    .any(|rule| config.severity(rule) != Severity::Off);
+    any_trace_rule && !binding_limited_paths(files).is_empty()
+}
+
+/// Like [`keyed`], skipping files whose trace comparisons were cut short by the binding allowance
+/// so partial tables and shifted chains cannot invent findings or enter revision baselines.
+fn keyed_trace<'a, K: Ord>(
+    files: &'a Files,
+    key: impl Fn(&Entry<'a>) -> Option<K>,
+) -> (Vec<Entry<'a>>, Vec<Vec<usize>>) {
+    let excluded = binding_limited_paths(files);
+    keyed_where(files, |path| !excluded.contains(path), key)
+}
+
 /// Flattens `files` into ordered entries and groups them by `key`, dropping groups smaller than
 /// two. Members of a group are ordered by where they are; groups by their first member.
-fn keyed<'a, K, KeyFn>(files: &'a Files, key: KeyFn) -> (Vec<Entry<'a>>, Vec<Vec<usize>>)
-where
-    K: Ord,
-    KeyFn: Fn(&Entry<'a>) -> Option<K>,
-{
+fn keyed<'a, K: Ord>(
+    files: &'a Files,
+    key: impl Fn(&Entry<'a>) -> Option<K>,
+) -> (Vec<Entry<'a>>, Vec<Vec<usize>>) {
+    keyed_where(files, |_| true, key)
+}
+
+/// Flattens selected `files` into ordered entries and groups them by `key`.
+fn keyed_where<'a, K: Ord>(
+    files: &'a Files,
+    include_file: impl Fn(&Path) -> bool,
+    key: impl Fn(&Entry<'a>) -> Option<K>,
+) -> (Vec<Entry<'a>>, Vec<Vec<usize>>) {
     let entries: Vec<Entry<'a>> = files
         .iter()
+        .filter(|(path, _)| include_file(path))
         .flat_map(|(path, cases)| cases.iter().map(move |case| Entry { path, case }))
         .collect();
     let groups = group_and_order(&entries, key);

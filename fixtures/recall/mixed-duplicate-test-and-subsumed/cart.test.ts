@@ -17,24 +17,26 @@ import { describe, expect, test } from 'vitest'
 import { buildCart, settle, balance } from './cart'
 
 test('settles the balance', () => {
-  settle('order-1')
-  expect(balance('order-1')).toBe(0)
+  const [order] = ['order-1']
+  settle(order)
+  expect(balance(order)).toBe(0)
 })
 
 test('settles the balance again', () => {
-  settle('order-1')
-  expect(balance('order-1')).toBe(0)
+  const [order] = ['order-1']
+  settle(order)
+  expect(balance(order)).toBe(0)
 })
 
 describe('cart', () => {
   test('applies the coupon', () => {
-    const cart = buildCart()
+    const [cart] = [buildCart()]
     cart.applyCoupon('SAVE')
     expect(cart.total).toBe(90)
   })
 
   test('applies the coupon and recalculates', () => {
-    const cart = buildCart()
+    const [cart] = [buildCart()]
     cart.applyCoupon('SAVE')
     expect(cart.total).toBe(90)
     cart.recalculate()

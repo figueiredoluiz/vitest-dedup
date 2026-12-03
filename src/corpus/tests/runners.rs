@@ -367,6 +367,7 @@ fn derived_handoff_reaches_caller_mutation_analysis() {
     let registrations = batch.calls.iter().map(|call| call.call).collect();
     batch.promote_inventory(&project.parsed, &mut project.found);
     let frame = crate::corpus::runners::Frame {
+        diagnostic_only: false,
         mutation_sites: Default::default(),
         inventory: Some(Box::new(project.found.clone())),
         function: project.parsed.tree.root(),
