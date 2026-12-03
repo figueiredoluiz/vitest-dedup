@@ -134,11 +134,30 @@ pub fn finish_findings(
 
 /// Finish a run using the suppression index already consulted by suite coverage.
 pub fn finish_indexed_findings(
+    findings: Vec<Finding>,
+    causes: IncompleteCauses,
+    changed_files: Option<&BTreeSet<PathBuf>>,
+    baseline: Option<&modes::Baseline>,
+    index: &modes::InlineSuppressionIndex,
+) -> FinishedFindings {
+    finish_with_display_limit(
+        findings,
+        causes,
+        changed_files,
+        baseline,
+        index,
+        MAX_FINDINGS,
+    )
+}
+
+/// Apply modes and count gate cases across every finding before limiting the displayed list.
+pub(crate) fn finish_with_display_limit(
     mut findings: Vec<Finding>,
     mut causes: IncompleteCauses,
     changed_files: Option<&BTreeSet<PathBuf>>,
     baseline: Option<&modes::Baseline>,
     index: &modes::InlineSuppressionIndex,
+    display_limit: usize,
 ) -> FinishedFindings {
     let mut mode_summary = ModeSummary {
         suppressions_applied: index.apply(&mut findings),
@@ -177,16 +196,16 @@ pub fn finish_indexed_findings(
     let error_cases = findings
         .iter()
         .filter(|finding| !finding.baselined)
-        .flat_map(|finding| finding.gate_cases(Severity::Error))
+        .flat_map(|finding| finding.gate_case_slice(Severity::Error))
         .collect::<BTreeSet<_>>()
         .iter()
         .map(|(.., iterations)| *iterations as usize)
         .sum();
-    if findings.len() > MAX_FINDINGS {
+    if findings.len() > display_limit {
         // Recorded as a count rather than a flag: "the display cap dropped 4 findings" and "the
         // display cap dropped 40,000" are the same bool and very different reports.
-        causes.findings_truncated = findings.len() - MAX_FINDINGS;
-        findings.truncate(MAX_FINDINGS);
+        causes.findings_truncated = findings.len() - display_limit;
+        findings.truncate(display_limit);
     }
     FinishedFindings {
         findings,
