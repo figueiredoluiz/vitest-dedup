@@ -41,16 +41,6 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
     let check_module_syntax = parsed.diagnostics.is_empty()
         && path.extension().and_then(|extension| extension.to_str()) != Some("cts")
         && tree.nodes().nth(MAX_MODULE_SYNTAX_NODES).is_none()
-        && tree
-            .list(tree.root(), "body")
-            .into_iter()
-            .flatten()
-            .any(|statement| match tree.kind(statement) {
-                "IfStatement" | "BlockStatement" => true,
-                "ImportDeclaration" => tree.list(statement, "specifiers").is_empty(),
-                "ExportAllDeclaration" => tree.child(statement, "exported").is_some(),
-                _ => false,
-            })
         && tree.nodes().all(|node| match tree.kind(node) {
             "ImportDeclaration"
             | "ExportAllDeclaration"
@@ -70,13 +60,13 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         .with_check_syntax_error(check_module_syntax)
         .build(program);
     // ESTree represents absent and empty specifier and attribute lists alike.
-    let mut bare_import = None;
+    let mut bare_imports = Vec::new();
     let module_syntax_proved = check_module_syntax
         && checked.diagnostics.is_empty()
         && program.body.iter().all(|statement| match statement {
             Statement::ImportDeclaration(import) => {
-                if import.specifiers.is_none() && bare_import.replace(import.span.start).is_some() {
-                    return false;
+                if import.specifiers.is_none() {
+                    bare_imports.push(import.span.start);
                 }
                 import.phase.is_none() && import.with_clause.is_none()
             }
@@ -85,7 +75,7 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
             _ => true,
         });
     if !module_syntax_proved {
-        bare_import = None;
+        bare_imports.clear();
     }
     let semantic = checked.semantic;
     let scopes = scopes(&semantic, &tree);
@@ -101,7 +91,7 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         jsx_imports,
         parse_errors: parsed.diagnostics.len(),
         module_syntax_proved,
-        bare_import,
+        bare_imports,
     })
 }
 

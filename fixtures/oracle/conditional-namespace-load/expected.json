@@ -10,6 +10,13 @@
       "wrapperSites": [],
       "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
+    "dependency.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "alias-mocked.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} },
+    "dependency-mocked.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} },
     "eager-glob.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} }
   },
   "knownSites": [{

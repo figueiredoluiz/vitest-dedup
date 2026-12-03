@@ -96,6 +96,8 @@ impl Sources {
         resolved: &Path,
         root: &Path,
     ) -> bool {
+        #[cfg(test)]
+        crate::lang::UNIQUE_RELATIVE_CHECKS.with(|count| count.set(count.get() + 1));
         if !(specifier.starts_with("./") || specifier.starts_with("../"))
             || specifier.ends_with('/')
             || specifier.contains('\\')
@@ -178,6 +180,8 @@ impl Sources {
     /// config that discovery skips because it cannot be read fails here, since a transform reads
     /// it instead.
     pub(crate) fn transform_config_known(&self, from: &Path) -> bool {
+        #[cfg(test)]
+        crate::lang::TRANSFORM_KNOWN_CHECKS.with(|count| count.set(count.get() + 1));
         if !matches!(
             from.extension().and_then(|extension| extension.to_str()),
             Some("ts" | "mts" | "tsx" | "jsx")

@@ -2336,7 +2336,10 @@ fn module_export_cache_retains_owned_bytes() {
             "module.ts".into(),
             (false, crate::framework::Formatting::Unknown),
         ),
-        [("named".repeat(2048), super::Export::Namespace)].into(),
+        super::ModuleExports {
+            names: [("named".repeat(2048), super::Export::Namespace)].into(),
+            ..super::ModuleExports::default()
+        },
     );
     assert!(modules.heap_bytes() > reserved);
 }
@@ -2357,4 +2360,41 @@ fn a_local_wrapper_result_holding_a_function_stays_opaque() {
         found.iter().any(|site| site.starts_with("wrapper@4:")),
         "{found:?}"
     );
+}
+
+/// An exported alias of the mocking receiver or framework namespace escapes the local proof.
+#[test]
+fn exported_mocking_alias_escapes_receiver_proof() {
+    let control = sites(
+        "import { test } from 'vitest'\n\
+         const run = (0, test.extend({}))\n\
+         run('stored', () => {})",
+        &[],
+        false,
+    );
+    assert!(
+        control.iter().any(|site| site.starts_with("wrapper@3:")),
+        "{control:?}"
+    );
+    for escaped in [
+        "import { test, vi } from 'vitest'\n\
+         export const mocks = vi\n\
+         const run = (0, test.extend({}))\n\
+         run('stored', () => {})",
+        "import { test, vi } from 'vitest'\n\
+         const alias = vi\n\
+         export const mocks = alias\n\
+         const run = (0, test.extend({}))\n\
+         run('stored', () => {})",
+        "import * as vitest from 'vitest'\n\
+         export const ns = vitest\n\
+         const run = (0, vitest.test.extend({}))\n\
+         run('stored', () => {})",
+    ] {
+        let found = sites(escaped, &[], false);
+        assert!(
+            found.is_empty(),
+            "expected escaped receiver to withhold stored sequence builder proof:\n{escaped}\ngot {found:?}"
+        );
+    }
 }

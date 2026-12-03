@@ -66,6 +66,50 @@ pub enum Export {
     EagerLoad,
 }
 
+/// Conditional registration state carried across static project dependencies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ConditionalLoad {
+    /// No proved conditional registration provider reached.
+    #[default]
+    None,
+    /// Exactly one proved conditional registration provider reached.
+    One {
+        /// Reached through a runtime namespace re-export on the path.
+        through_namespace: bool,
+    },
+    /// Multiple or repeated providers — outside the single-provider slice.
+    Multiple,
+}
+
+impl ConditionalLoad {
+    /// Combine two independent dependency states, capping at one provider.
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::None, state) | (state, Self::None) => state,
+            _ => Self::Multiple,
+        }
+    }
+
+    /// Mark a proved single provider as reached through a runtime namespace re-export.
+    fn through_namespace(self) -> Self {
+        match self {
+            Self::One { .. } => Self::One {
+                through_namespace: true,
+            },
+            state => state,
+        }
+    }
+}
+
+/// A module's named exports and its separate single-provider conditional load proof.
+#[derive(Clone, Debug, Default)]
+struct ModuleExports {
+    names: HashMap<String, Export>,
+    conditional: ConditionalLoad,
+    /// This module and its static runtime dependencies are proved safe to evaluate.
+    safe_dependency: bool,
+}
+
 impl Export {
     /// A later star needs the same proven terminal binding, not merely the same reach.
     fn through_star(self, prior: Option<Self>, first: bool, spelled: bool) -> Self {
@@ -373,7 +417,7 @@ struct SourceLimitEdge {
 #[derive(Debug)]
 struct RefusedExports {
     edge: SourceLimitEdge,
-    exports: HashMap<String, Export>,
+    exports: ModuleExports,
 }
 
 /// The project lookups that the owned AST's import and re-export routes actually make.
@@ -385,6 +429,8 @@ struct ProjectImports {
     resolved_first: Option<Option<PathBuf>>,
     /// The resolved project file of the most recent lookup, including a replay.
     last_resolved: Option<PathBuf>,
+    /// Whether the most recent project lookup satisfied the exact relative-source check.
+    last_unique_relative: bool,
 }
 
 /// A cycle result belongs to its sorted active ancestors and resolved dependency.
@@ -402,7 +448,7 @@ struct ImportWork {
     /// Lookups that cut or reused a cut on an active path. Their ancestors are partial.
     cycle_cuts: usize,
     /// Cycle-cut summaries scoped to this root reading and its retries.
-    cycle_exports: HashMap<CycleContext, HashMap<String, Export>>,
+    cycle_exports: HashMap<CycleContext, ModuleExports>,
     /// The part of retained_bytes that may be carried through a retry.
     cycle_bytes: usize,
     refusal: Option<ImportLimit>,
@@ -442,7 +488,7 @@ impl Default for ImportWork {
 #[derive(Debug, Default)]
 pub struct Modules {
     sources: crate::lang::Sources,
-    cache: crate::memory::RetainedMap<(PathBuf, (bool, Formatting)), HashMap<String, Export>>,
+    cache: crate::memory::RetainedMap<(PathBuf, (bool, Formatting)), ModuleExports>,
     /// Advances only when a new complete module proof enters `cache`.
     cache_generation: usize,
     active: HashSet<PathBuf>,
@@ -511,7 +557,7 @@ impl Modules {
         setting: Setting,
         depth: usize,
         imports: &mut ProjectImports,
-    ) -> Option<HashMap<String, Export>> {
+    ) -> Option<ModuleExports> {
         let resolved = imports
             .resolved_first
             .take()
@@ -519,6 +565,15 @@ impl Modules {
         let exports = resolved
             .as_ref()
             .map(|path| self.exports(path, setting, depth));
+        // The consumers of `last_unique_relative` all conjoin it with this summary's
+        // `safe_dependency`, so a summary that cannot prove safety skips the metadata work.
+        imports.last_unique_relative = exports
+            .as_ref()
+            .is_some_and(|summary| summary.safe_dependency)
+            && resolved.as_deref().is_some_and(|file| {
+                self.sources
+                    .unique_relative_source(from, specifier, file, setting.root)
+            });
         imports.sole_source_limit = if imports.seen {
             None
         } else {
@@ -535,20 +590,6 @@ impl Modules {
         exports
     }
 
-    /// The current source view and the original resolver agree on this relative module edge.
-    fn unique_relative_import(
-        &self,
-        from: &Path,
-        specifier: &str,
-        setting: Setting,
-        imports: &ProjectImports,
-    ) -> bool {
-        imports.last_resolved.as_deref().is_some_and(|file| {
-            self.sources
-                .unique_relative_source(from, specifier, file, setting.root)
-        })
-    }
-
     /// Replay one direct source refusal after rechecking its resolution and depth.
     fn replay_refused_exports(
         &mut self,
@@ -557,7 +598,7 @@ impl Modules {
         depth: usize,
         proof: &RefusedExports,
         imports: &mut ProjectImports,
-    ) -> Option<HashMap<String, Export>> {
+    ) -> Option<ModuleExports> {
         if depth >= MAX_DEPTH || self.work.replay_checks >= MAX_IMPORT_ANALYSES {
             return None;
         }
@@ -592,7 +633,7 @@ impl Modules {
         source: String,
         setting: Setting,
         depth: usize,
-    ) -> Result<HashMap<String, Export>, crate::lang::Refusal> {
+    ) -> Result<ModuleExports, crate::lang::Refusal> {
         let mut imports = ProjectImports::default();
         if let Some((key, entry)) = self.work.parsed_imports.remove_entry(path) {
             if entry.source == source {
@@ -677,9 +718,9 @@ impl Modules {
     /// The registering exports of the module at `path`, with what each may register, analysed
     /// once unless a bound cut the analysis short. An empty map after a cutoff is partial:
     /// the root's inventory records the refusal and cannot license comparison claims.
-    fn exports(&mut self, path: &Path, setting: Setting, depth: usize) -> HashMap<String, Export> {
+    fn exports(&mut self, path: &Path, setting: Setting, depth: usize) -> ModuleExports {
         if self.work.refusal.is_some() {
-            return HashMap::new();
+            return ModuleExports::default();
         }
         let key = setting.key(path);
         if let Some(found) = self.cache.get(&key) {
@@ -695,20 +736,20 @@ impl Modules {
         }
         if depth > MAX_DEPTH {
             self.refuse(ImportLimitKind::Depth, path, setting, depth);
-            return HashMap::new();
+            return ModuleExports::default();
         }
         if self.work.source_limit_refusals.contains(path) {
             self.record_unread_import();
-            return HashMap::new();
+            return ModuleExports::default();
         }
         if !self.active.insert(path.to_path_buf()) {
             self.work.cycle_cuts += 1;
-            return HashMap::new();
+            return ModuleExports::default();
         }
         if self.work.analyses >= MAX_IMPORT_ANALYSES {
             self.active.remove(path);
             self.refuse(ImportLimitKind::Analyses, path, setting, depth);
-            return HashMap::new();
+            return ModuleExports::default();
         }
         self.work.analyses += 1;
         let cycle_cuts_before = self.work.cycle_cuts;
@@ -761,7 +802,7 @@ impl Modules {
                 let bytes = context
                     .heap_bytes()
                     .saturating_add(exports.heap_bytes())
-                    .saturating_add(std::mem::size_of::<(CycleContext, HashMap<String, Export>)>());
+                    .saturating_add(std::mem::size_of::<(CycleContext, ModuleExports)>());
                 if bytes <= MAX_IMPORT_RETAINED_BYTES - self.work.retained_bytes {
                     self.work.cycle_exports.insert(context, exports.clone());
                     self.work.cycle_bytes += bytes;
@@ -853,6 +894,13 @@ impl crate::memory::HeapBytes for Export {
             Self::Api { registers, .. } | Self::Derived(registers) => registers.heap_bytes(),
             Self::Wrapper(Reach::Hook | Reach::Hooks | Reach::Tasks) => 0,
         }
+    }
+}
+
+impl crate::memory::HeapBytes for ModuleExports {
+    /// Conditional load state and safety flag are inline; charge only the named export table.
+    fn heap_bytes(&self) -> usize {
+        self.names.heap_bytes()
     }
 }
 
