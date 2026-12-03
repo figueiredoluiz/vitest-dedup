@@ -1099,12 +1099,17 @@ impl Finding {
     /// that promotes it. Carried children never stand in for a suite already at that severity, so
     /// suppressing a child cannot raise the count.
     pub fn gate_cases(&self, severity: Severity) -> Vec<GateCase> {
+        self.gate_case_slice(severity).to_vec()
+    }
+
+    /// Borrow the selected cases while the finding still owns its gate evidence.
+    pub(crate) fn gate_case_slice(&self, severity: Severity) -> &[GateCase] {
         if self.severity == severity {
-            return self.cases.clone();
+            return &self.cases;
         }
         match &self.covers {
-            Some(covers) if covers.severity == severity => covers.cases.clone(),
-            _ => Vec::new(),
+            Some(covers) if covers.severity == severity => &covers.cases,
+            _ => &[],
         }
     }
 

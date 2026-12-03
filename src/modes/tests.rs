@@ -49,6 +49,63 @@ fn pair(path: &str, title: &str, line: u32) -> Finding {
 
 // -- round trip ------------------------------------------------------------------------
 
+/// Gate cases shared by direct and covered findings count once after suppression and baselining.
+#[test]
+fn finishing_counts_distinct_weighted_cases_before_the_display_cap() {
+    let path = "cart.test.ts";
+    let accepted = pair(path, "repeated", 20);
+    let baseline = baseline_from_findings(std::slice::from_ref(&accepted));
+    let mut repeated = pair(path, "repeated", 40);
+    let case = |row, call| {
+        (
+            location(path, 40),
+            Some(row),
+            Some(("caller.test.ts".into(), vec![call])),
+            2,
+        )
+    };
+    repeated.cases = vec![case(0, 1), case(1, 1)];
+    let mut suite = pair(path, "suite", 70);
+    suite.rule = Rule::DuplicateSuite;
+    suite.severity = Severity::Warning;
+    suite.covers = Some(crate::model::Covers {
+        severity: Severity::Error,
+        locations: vec![location(path, 40)],
+        cases: vec![case(0, 1), case(0, 2)],
+    });
+    let findings = vec![
+        pair(path, "repeated", 2),
+        accepted,
+        repeated,
+        suite,
+        pair("untouched.test.ts", "elsewhere", 1),
+    ];
+    let suppressions = scan_inline_suppressions(
+        "// vitest-dedup-disable-next-line recorded\ntest()",
+        path.into(),
+    );
+    let finished = crate::analysis::finish_with_display_limit(
+        findings,
+        Default::default(),
+        Some(&BTreeSet::from([PathBuf::from(path)])),
+        Some(&baseline),
+        &InlineSuppressionIndex::new(&suppressions),
+        1,
+    );
+    assert_eq!(finished.modes.suppressions_applied, 1);
+    assert_eq!(finished.modes.withheld_unchanged, 1);
+    assert_eq!(
+        (finished.modes.baselined, finished.modes.new_findings),
+        (1, 2)
+    );
+    assert_eq!(finished.error_cases, 6);
+    assert!(finished.had_error_finding);
+    assert_eq!(finished.findings.len(), 1);
+    assert_eq!(finished.causes.findings_truncated, 2);
+    assert!(finished.findings[0].baselined);
+    assert_eq!(finished.findings[0].locations[0].span.start.line, 20);
+}
+
 /// A formerly colliding title has its own allowance; old versions cannot lend it acceptance.
 #[test]
 fn nc65_baselines_distinguish_code_units_and_reject_lossy_versions() {
