@@ -160,7 +160,7 @@ fn run_with_suites_and_budget(
         suites,
         &[],
         config,
-        suppressions,
+        &crate::modes::InlineSuppressionIndex::new(suppressions),
         max_pair_comparisons,
         crate::analysis::MAX_HOOK_PAIR_SCANS,
     )
@@ -173,6 +173,23 @@ pub fn run_with_hooks(
     hooks: &[(PathBuf, crate::corpus::Hooks)],
     config: &Config,
     suppressions: &[crate::modes::InlineSuppression],
+) -> Outcome {
+    run_with_suppression_index(
+        files,
+        suites,
+        hooks,
+        config,
+        &crate::modes::InlineSuppressionIndex::new(suppressions),
+    )
+}
+
+/// Run the rules with the same retained index used later for final reporting.
+pub fn run_with_suppression_index(
+    files: &Files,
+    suites: &Files,
+    hooks: &[(PathBuf, crate::corpus::Hooks)],
+    config: &Config,
+    suppressions: &crate::modes::InlineSuppressionIndex,
 ) -> Outcome {
     run_all(
         files,
@@ -191,18 +208,17 @@ fn run_all(
     suites: &Files,
     hooks: &[(PathBuf, crate::corpus::Hooks)],
     config: &Config,
-    suppressions: &[crate::modes::InlineSuppression],
+    suppressions: &crate::modes::InlineSuppressionIndex,
     max_pair_comparisons: u64,
     max_hook_scans: u64,
 ) -> Outcome {
     let mut findings = Vec::new();
     let mut budget = PairBudget::new(max_pair_comparisons);
-    let suppressions = crate::modes::InlineSuppressionIndex::new(suppressions);
     let (twins, mut budget_exhausted) = suites::run(
         suites,
         files,
         config,
-        &suppressions,
+        suppressions,
         &mut budget,
         &mut findings,
     );
@@ -273,7 +289,7 @@ fn run_all(
     budget_exhausted |= !subsumed::run(files, config, &mut budget, &mut trace_work, &mut findings);
 
     let mut suite_work = PairBudget::new(crate::analysis::MAX_RULE_WORK);
-    let inline_suppressed = twins.suppress(&mut findings, &suppressions, &mut suite_work);
+    let inline_suppressed = twins.suppress(&mut findings, suppressions, &mut suite_work);
     budget_exhausted |= inline_suppressed.is_none();
     let (hook_scan_exhausted, hook_pairs_exhausted) =
         hooks::run(hooks, config, max_hook_scans, &mut budget, &mut findings);

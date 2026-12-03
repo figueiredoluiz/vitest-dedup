@@ -18,6 +18,11 @@ destination-symlink and failure handling as file reports. It is refused when the
 represented caller in a file changed since that revision. Findings withheld this way force
 `incomplete`: they are real, were found, and are not in this report.
 
+Tracked changes and untracked paths share the `--max-memory` budget. If the complete path
+listing exceeds it, the command stops with exit 2 before analysis. Raise the budget or pass
+`--no-memory-cap` to remove the aggregate limit. Each Git path record, including its terminator,
+must fit in 128 KiB.
+
 Git-backed modes use local objects and ignore inherited `GIT_*` command/repository settings and
 replacement refs. They retain file-based Git settings, including ignores, line endings and linked
 worktrees. Commands do not refresh the index or fetch missing objects. Changed-file comparison does
@@ -60,6 +65,11 @@ file.
   current configuration. Current findings are still detected and gated normally. Missing relative
   configuration, escaped paths, malformed committed config, and failed committed reads remain errors. `#`-mapped
   tsconfig extensions are not included in this admission and remain explicit errors.
+- A module's transform configuration is checked in the order a transform reads it: from the
+  nearest ancestor's `tsconfig.json` up to the one that owns the file through `files`, `include`,
+  `exclude` or a project reference. Each config must be a readable file and follows the rules
+  above, and a valid one that owns the file ends the search, so a broken one farther up is never
+  resolved and cannot fail the pass. The working-tree check stays strict and reads every ancestor.
 - Historical source/helper symlinks are refused, as are actual dependency/configuration access
   failures. Oversized or invalid-UTF-8 root sources retain the shared reader's skip policy
   and explicit skip diagnostics. The retained Git source index counts toward the memory budget;

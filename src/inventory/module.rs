@@ -5,7 +5,7 @@ use super::{
     Escape, Export, InPlaceMock, Inventory, Label, Modules, ProjectImports, Provenance, Reach,
     Setting, Site, SiteKind, ON_LOAD, UNREADABLE_FIXTURE,
 };
-use crate::framework::{Chain, Mocking, Registers};
+use crate::framework::{Chain, Formatting, Mocking, Registers};
 use crate::lang::{
     bound_symbols, callee_link, export_name, fresh_array_own_slot, fresh_object_own_field,
     logical_results, member_name, property_name, value_role, CalleeLinkKind, Declaration, Field,
@@ -14,9 +14,21 @@ use crate::lang::{
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+/// A direct selected test under the single-helper module proof.
+const SELECTED_LOAD: &str = "\0selected-load";
+/// That selected test reached through the barrel's sole namespace re-export.
+const SELECTED_NAMESPACE_LOAD: &str = "\0selected-namespace-load";
+
 #[cfg(test)]
 thread_local! {
     static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOCK_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Return and clear the number of mock receiver bindings classified on this thread.
+#[cfg(test)]
+pub(crate) fn take_mock_bindings() -> usize {
+    MOCK_BINDINGS.with(|bindings| bindings.replace(0))
 }
 
 /// Reset and return this thread's resolver entries for deterministic work regressions.
@@ -116,6 +128,15 @@ struct ResolvedCallee<'t> {
     member: Option<NodeId>,
 }
 
+/// Stable receivers used to classify mock calls in a module.
+#[derive(Default)]
+struct MockNamespaces {
+    /// Bindings of the mocking value, including its constant aliases.
+    values: HashMap<SymbolId, bool>,
+    /// Namespace imports used as the receiver of a mocking member.
+    modules: HashMap<SymbolId, bool>,
+}
+
 /// The analysis of one module.
 struct Module<'s> {
     path: &'s Path,
@@ -149,6 +170,8 @@ struct Module<'s> {
     /// Globals the module writes through the global object, `None` for a key only known when it
     /// runs, which may be any of them.
     rewritten_globals: HashSet<Option<String>>,
+    /// Mock receiver origins by symbol, shared by the inventory passes over this module.
+    mock_namespaces: std::cell::RefCell<MockNamespaces>,
     /// Set while one scan runs: origins and wrappers cannot change until it ends, so neither can a
     /// callee chain's answer.
     scanning: std::cell::Cell<bool>,
@@ -157,6 +180,8 @@ struct Module<'s> {
     dead_chains: std::cell::RefCell<HashSet<NodeId>>,
     /// An imported registration API was built with a fixture value this core cannot model.
     imported_unreadable_fixture: bool,
+    /// An isolated side-effect import that may reach a selected test through a namespace.
+    selected_namespace_import: Option<NodeId>,
 }
 
 /// The inventory of a module, and the export names whose value registers when called with what
@@ -189,9 +214,11 @@ pub(super) fn analyse(
         redeclared: HashSet::new(),
         evaluates: false,
         rewritten_globals: HashSet::new(),
+        mock_namespaces: std::cell::RefCell::default(),
         scanning: std::cell::Cell::new(false),
         dead_chains: std::cell::RefCell::default(),
         imported_unreadable_fixture: false,
+        selected_namespace_import: None,
     };
     module.redeclared = module.redeclarations();
     module.evaluates = super::direct_eval(parsed);
@@ -224,6 +251,26 @@ pub(super) fn analyse(
                 .any(|(_, span, ..)| !bodies.iter().any(|body| body.contains(*span)))
         {
             exports.insert(ON_LOAD.to_owned(), Export::Wrapper(Reach::Tasks));
+        }
+    }
+    if depth > 0
+        && exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
+        && module.selected_module_tests(None) == Some(true)
+        && modules.sources.transform_config_known(path)
+    {
+        exports.insert(SELECTED_LOAD.to_owned(), Export::EagerLoad);
+    }
+    if let Some(import) = module.selected_namespace_import {
+        if module.selected_module_tests(Some(import)).is_some()
+            && crate::framework::vitest::config::default_module_collection(
+                path,
+                setting.root,
+                source,
+                &modules.sources,
+            )
+            && modules.sources.transform_config_known(path)
+        {
+            module.loads.push(module.tree.span(import).start);
         }
     }
     let calls: HashMap<NodeId, SiteKind> = found
@@ -357,7 +404,7 @@ impl<'s> Module<'s> {
     fn mock_call(&self, call: NodeId) -> Option<MockCall> {
         let (object, member) = self.member_call(call)?;
         let mocking = self.setting.dialect.mocking_member(member)?;
-        if !self.mocking_namespace(object, &mut HashSet::new()) {
+        if !self.mocking_namespace(object) {
             return None;
         }
         Some(match mocking {
@@ -373,13 +420,24 @@ impl<'s> Module<'s> {
         })
     }
 
+    /// The nth present argument, without copying the call's argument list.
+    fn call_argument(&self, call: NodeId, position: usize) -> Option<NodeId> {
+        let Field::List(items) = self.tree.field_of(call, "arguments") else {
+            return None;
+        };
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Field::Node(child) => Some(*child),
+                _ => None,
+            })
+            .nth(position)
+    }
+
     /// Whether the call's first argument is an `import()` or an awaited one.
     fn imported_mock_target(&self, call: NodeId) -> bool {
         let tree = self.tree;
-        tree.list(call, "arguments")
-            .into_iter()
-            .flatten()
-            .next()
+        self.call_argument(call, 0)
             .map(|target| tree.inner(target))
             .map(|target| {
                 if tree.kind(target) == "AwaitExpression" {
@@ -531,21 +589,17 @@ impl<'s> Module<'s> {
     /// inline.
     fn unreadable_mock_factory(&self) -> bool {
         self.tree.nodes().any(|call| {
-            if !matches!(
-                self.mock_call(call),
-                Some(MockCall::Hoisted | MockCall::InPlace)
-            ) {
+            if self.tree.kind(call) != "CallExpression" {
                 return false;
             }
-            let arguments: Vec<NodeId> = self
-                .tree
-                .list(call, "arguments")
-                .into_iter()
-                .flatten()
-                .collect();
-            arguments.len() > 1
-                && !self.inline_factory(arguments[1])
-                && !self.spy_options(arguments[1])
+            let Some(factory) = self.call_argument(call, 1) else {
+                return false;
+            };
+            matches!(
+                self.mock_call(call),
+                Some(MockCall::Hoisted | MockCall::InPlace)
+            ) && !self.inline_factory(factory)
+                && !self.spy_options(factory)
         })
     }
 
@@ -770,72 +824,107 @@ impl<'s> Module<'s> {
     }
 
     /// Whether `node` is a stable binding of the framework's mocking namespace.
-    fn mocking_namespace(&self, node: NodeId, seen: &mut HashSet<SymbolId>) -> bool {
+    fn mocking_namespace(&self, node: NodeId) -> bool {
         let tree = self.tree;
-        let node = tree.inner(node);
-        if tree.kind(node) == "MemberExpression"
-            && member_name(tree, node).is_some_and(|name| {
-                self.setting.dialect.namespace(name) == self.setting.dialect.mocking_namespace
-            })
-        {
-            return tree
-                .child(node, "object")
-                .is_some_and(|object| self.vitest_module_namespace(object));
-        }
-        if tree.kind(node) != "Identifier" {
-            return false;
-        }
-        let Some(symbol) = self.read(node) else {
-            return self.setting.globals
-                && tree.text(node, "name").is_some_and(|name| {
-                    self.setting.dialect.namespace(name) == self.setting.dialect.mocking_namespace
-                        && !self.global_was_rewritten(name)
-                });
-        };
-        if self.reassigned(symbol) || !seen.insert(symbol) {
-            return false;
-        }
-        match &self.parsed.scopes.symbol(symbol).declaration {
-            Declaration::Import {
-                import,
-                specifier,
-                imported: Imported::Named(name),
-            } => self.runtime_mocking_import(*import, *specifier, name),
-            Declaration::Variable(declarator)
-                if tree
-                    .outer_parent(*declarator)
-                    .and_then(|declaration| tree.text(declaration, "kind"))
-                    == Some("const")
+        let mut cache = self.mock_namespaces.borrow_mut();
+        let mut visited = Vec::new();
+        let mut receiver = tree.inner(node);
+        let origin = loop {
+            if tree.kind(receiver) != "Identifier" {
+                break tree.kind(receiver) == "MemberExpression"
+                    && member_name(tree, receiver).is_some_and(|name| {
+                        self.setting.dialect.namespace(name)
+                            == self.setting.dialect.mocking_namespace
+                    })
                     && tree
-                        .child(*declarator, "id")
-                        .is_some_and(|id| tree.kind(id) == "Identifier") =>
-            {
-                tree.child(*declarator, "init")
-                    .is_some_and(|init| self.mocking_namespace(init, seen))
+                        .child(receiver, "object")
+                        .is_some_and(|object| self.vitest_module_namespace(object, &mut cache));
             }
-            _ => false,
-        }
-    }
-
-    /// Whether `node` is a namespace import from the framework module.
-    fn vitest_module_namespace(&self, node: NodeId) -> bool {
-        let tree = self.tree;
-        let node = tree.inner(node);
-        if tree.kind(node) != "Identifier" {
-            return false;
-        }
-        let Some(symbol) = self.read(node) else {
-            return false;
-        };
-        !self.reassigned(symbol)
-            && matches!(
-                &self.parsed.scopes.symbol(symbol).declaration,
+            let Some(symbol) = self.read(receiver) else {
+                break self.setting.globals
+                    && tree.text(receiver, "name").is_some_and(|name| {
+                        self.setting.dialect.namespace(name)
+                            == self.setting.dialect.mocking_namespace
+                            && !self.global_was_rewritten(name)
+                    });
+            };
+            let declaration = &self.parsed.scopes.symbol(symbol).declaration;
+            if matches!(
+                declaration,
+                Declaration::Import {
+                    imported: Imported::Namespace,
+                    ..
+                }
+            ) {
+                break false;
+            }
+            match cache.values.entry(symbol) {
+                std::collections::hash_map::Entry::Occupied(entry) => break *entry.get(),
+                // A cycle cannot establish a namespace. A proved origin replaces these entries.
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(false);
+                }
+            }
+            #[cfg(test)]
+            MOCK_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
+            if self.reassigned(symbol) {
+                break false;
+            }
+            visited.push(symbol);
+            match declaration {
                 Declaration::Import {
                     import,
                     specifier,
-                    imported: Imported::Namespace,
-                } if self.runtime_api_import(*import, *specifier)
-            )
+                    imported: Imported::Named(name),
+                } => break self.runtime_mocking_import(*import, *specifier, name),
+                Declaration::Variable(declarator)
+                    if tree
+                        .outer_parent(*declarator)
+                        .and_then(|declaration| tree.text(declaration, "kind"))
+                        == Some("const")
+                        && tree
+                            .child(*declarator, "id")
+                            .is_some_and(|id| tree.kind(id) == "Identifier") =>
+                {
+                    let Some(init) = tree.child(*declarator, "init") else {
+                        break false;
+                    };
+                    receiver = tree.inner(init);
+                }
+                _ => break false,
+            }
+        };
+        if origin {
+            cache
+                .values
+                .extend(visited.into_iter().map(|symbol| (symbol, true)));
+        }
+        origin
+    }
+
+    /// Whether `node` is a namespace import from the framework module.
+    fn vitest_module_namespace(&self, node: NodeId, cache: &mut MockNamespaces) -> bool {
+        let tree = self.tree;
+        let node = tree.inner(node);
+        if tree.kind(node) != "Identifier" {
+            return false;
+        }
+        let Some(symbol) = self.read(node) else {
+            return false;
+        };
+        let Declaration::Import {
+            import,
+            specifier,
+            imported: Imported::Namespace,
+        } = &self.parsed.scopes.symbol(symbol).declaration
+        else {
+            return false;
+        };
+        *cache.modules.entry(symbol).or_insert_with(|| {
+            #[cfg(test)]
+            MOCK_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
+            self.runtime_api_import(*import, *specifier) && !self.reassigned(symbol)
+        })
     }
 
     /// Whether an import specifier is a runtime import from the configured framework module.
@@ -1445,6 +1534,14 @@ impl<'s> Module<'s> {
             {
                 self.loads.push(tree.span(statement).start);
                 eager_dependency |= *load == Export::EagerLoad;
+            } else if depth == 0
+                && self.parsed.bare_import == Some(tree.span(statement).start)
+                && wrapper_exports.as_ref().is_some_and(|exports| {
+                    exports.get(SELECTED_NAMESPACE_LOAD) == Some(&Export::EagerLoad)
+                })
+                && modules.unique_relative_import(self.path, source, self.setting, imports)
+            {
+                self.selected_namespace_import = Some(statement);
             }
             for specifier in specifiers.into_iter().flatten() {
                 if tree.text(specifier, "importKind") == Some("type") {
@@ -1939,16 +2036,18 @@ impl<'s> Module<'s> {
 
     /// A primitive read or a plain test declaration with an inline, deferred body.
     fn builder_prefix_preserves_extension(&self, operand: NodeId) -> bool {
+        let operand = self.tree.inner(operand);
+        crate::lang::primitive(self.tree, operand) || self.plain_test_call(operand)
+    }
+
+    /// An ordinary test from a stable named framework import with deferred body and string title.
+    fn plain_test_call(&self, call: NodeId) -> bool {
         let tree = self.tree;
-        let operand = tree.inner(operand);
-        if crate::lang::primitive(tree, operand) {
-            return true;
-        }
-        if tree.kind(operand) != "CallExpression" || tree.flag(operand, "optional") {
+        if tree.kind(call) != "CallExpression" || tree.flag(call, "optional") {
             return false;
         }
-        let callee = tree.inner(self.callee(operand));
-        let arguments = tree.list(operand, "arguments");
+        let callee = tree.inner(self.callee(call));
+        let arguments = tree.list(call, "arguments");
         let [Some(title), Some(body)] = arguments.as_slice() else {
             return false;
         };
@@ -1964,6 +2063,61 @@ impl<'s> Module<'s> {
                 self.root_origin(callee),
                 Some((Origin::Api(Registers::Test), _))
             )
+    }
+
+    /// Prove evaluation of a simple test module with at most the one allowed project link.
+    fn selected_module_tests(&self, project_import: Option<NodeId>) -> Option<bool> {
+        if self.evaluates
+            || self.setting.globals
+            || !self.parsed.module_syntax_proved
+            || self.setting.major == Formatting::Unmeasured
+        {
+            return None;
+        }
+        crate::lang::selected_module_expression(
+            self.tree,
+            &self.parsed.scopes,
+            |statement| {
+                Some(statement) == project_import || self.named_framework_test_import(statement)
+            },
+            |expression| self.plain_test_call(expression),
+        )
+        .filter(|_| {
+            // Transforms may visit dead arms and deferred test bodies.
+            !self.tree.nodes().any(|node| {
+                matches!(self.tree.kind(node), "JSXElement" | "JSXFragment")
+                    || self.is_import_meta(node)
+                    || (self.tree.kind(node) == "MemberExpression"
+                        && self
+                            .tree
+                            .child(node, "object")
+                            .and_then(|receiver| self.tree.text(self.tree.inner(receiver), "name"))
+                            .is_some_and(|name| self.setting.dialect.hoists(name)))
+            })
+        })
+    }
+
+    /// Allow only named registration or assertion imports from the framework itself.
+    fn named_framework_test_import(&self, statement: NodeId) -> bool {
+        let tree = self.tree;
+        let dialect = self.setting.dialect;
+        let specifiers = tree.list(statement, "specifiers");
+        tree.child(statement, "source")
+            .is_some_and(|source| self.literal_framework_module(source))
+            && !specifiers.is_empty()
+            && specifiers.into_iter().all(|specifier| {
+                specifier.is_some_and(|specifier| {
+                    tree.text(specifier, "importKind") == Some("type")
+                        || (tree.kind(specifier) == "ImportSpecifier"
+                            && tree.child(specifier, "imported").is_some_and(|imported| {
+                                let name = export_name(tree, imported);
+                                (dialect.registration(&name).is_some_and(|registration| {
+                                    registration.registers == Registers::Test
+                                }) || dialect.is_assertion_namespace(&name))
+                                    && dialect.has_common_namespace_export(&name)
+                            }))
+                })
+            })
     }
 
     /// `const t = test`, `const myTest = test.extend({...})`, `const { test } = import.meta.vitest`.
@@ -3102,7 +3256,15 @@ impl<'s> Module<'s> {
                     .then_some(Export::StoredSequenceBuilder)
             })
         };
-        for statement in tree.list(tree.root(), "body").into_iter().flatten() {
+        let body = tree.list(tree.root(), "body");
+        // An empty statement and an empty local export evaluate nothing.
+        let mut runtime = body.iter().flatten().copied().filter(|&statement| {
+            !tree.erased_declaration(statement)
+                && !matches!(tree.kind(statement), "EmptyStatement")
+                && !tree.empty_export(statement)
+        });
+        let sole_runtime_statement = runtime.next().filter(|_| runtime.next().is_none());
+        for statement in body.into_iter().flatten() {
             if type_only(tree, statement) {
                 continue;
             }
@@ -3243,22 +3405,31 @@ impl<'s> Module<'s> {
                     if let Some(name) = tree.child(statement, "exported") {
                         if dialect.is_api_module(source) {
                             add(export_name(tree, name), Export::Namespace);
-                        } else if depth > 0
-                            && modules
-                                .project_exports(
-                                    self.path,
-                                    source,
-                                    self.setting,
-                                    depth + 1,
-                                    imports,
-                                )
-                                .is_some_and(|exports| {
-                                    exports.get(ON_LOAD) == Some(&Export::EagerLoad)
-                                })
-                        {
-                            // Re-exporting a namespace loads its source module. Its members still
-                            // need their own callability proof.
-                            add(ON_LOAD.to_owned(), Export::EagerLoad);
+                        } else if depth > 0 {
+                            if let Some(exports) = modules.project_exports(
+                                self.path,
+                                source,
+                                self.setting,
+                                depth + 1,
+                                imports,
+                            ) {
+                                // Namespace members still need their own callability proof.
+                                if exports.get(ON_LOAD) == Some(&Export::EagerLoad) {
+                                    add(ON_LOAD.to_owned(), Export::EagerLoad);
+                                } else if exports.get(SELECTED_LOAD) == Some(&Export::EagerLoad)
+                                    && self.parsed.module_syntax_proved
+                                    && sole_runtime_statement == Some(statement)
+                                    && modules.sources.transform_config_known(self.path)
+                                    && modules.unique_relative_import(
+                                        self.path,
+                                        source,
+                                        self.setting,
+                                        imports,
+                                    )
+                                {
+                                    add(SELECTED_NAMESPACE_LOAD.to_owned(), Export::EagerLoad);
+                                }
+                            }
                         }
                         continue;
                     }
@@ -3285,6 +3456,11 @@ impl<'s> Module<'s> {
                             .unwrap_or_default()
                     };
                     for (name, export) in theirs {
+                        if export == Export::EagerLoad
+                            && matches!(name.as_str(), SELECTED_LOAD | SELECTED_NAMESPACE_LOAD)
+                        {
+                            continue;
+                        }
                         if export != Export::StoredSequenceBuilder
                             && name != "default"
                             && name != unreadable_fixture_export("default")

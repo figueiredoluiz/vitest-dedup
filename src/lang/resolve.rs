@@ -60,6 +60,11 @@ pub(super) fn emit_options(from: &Path, root: &Path) -> Option<super::EmitOption
     lookup(|resolver| resolver.emit_options(from, root)).ok()
 }
 
+/// Whether an explicit working-tree tsconfig resolves under the project metadata policy.
+pub(super) fn validate_tsconfig(path: &Path) -> bool {
+    lookup(|resolver| resolver.validate_tsconfig(path)).is_ok()
+}
+
 /// Serialize bounded manifest lookups with the drain of their refusal slot.
 fn lookup<T>(
     read: impl FnOnce(&super::manifest_fs::ManifestResolver) -> Result<T, ResolveError>,

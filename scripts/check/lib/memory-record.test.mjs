@@ -487,3 +487,23 @@ test('both gates reject a second positional rather than measuring the first', ()
     assert.equal(result.status, 2, `${gate} accepted two binaries`)
   }
 })
+test('both snapshot types account for suppression storage, including at zero tests', () => {
+  const empty = valid({ testsAnalyzed: 0, filesAnalyzed: 0, declarationsRetained: 0 })
+  for (const group of [empty.fields, empty.contextFields]) {
+    for (const key of Object.keys(group)) group[key] = 0
+  }
+  empty.retainedBytes = 0
+  for (const record of [owned(), valid(), empty]) {
+    record.fields.inlineSuppressions = 37
+    record.retainedBytes += 37
+    record.bytesPerTest = record.testsAnalyzed ? Math.floor(record.retainedBytes / record.testsAnalyzed) : 0
+    assert.deepEqual(validateMemoryRecord(record), [])
+    const lines = []
+    printBreakdown(record, line => lines.push(line))
+    const row = lines.find(line => line.trim().startsWith('inlineSuppressions '))
+    assert.ok(row)
+    if (!record.testsAnalyzed) assert.match(row, /37 bytes$/)
+    record.fields.inlineSuppressions++
+    assert.ok(validateMemoryRecord(record).some(problem => problem.includes('sum')))
+  }
+})

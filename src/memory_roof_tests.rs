@@ -4,6 +4,16 @@ use super::*;
 use std::ffi::OsString;
 use std::path::Path;
 
+/// The changed scope counts against retained memory while the RSS limit stays process-wide.
+#[test]
+fn changed_paths_share_the_extraction_roof() {
+    let args = ParsedArgs::parse_from(["vitest-dedup", "--max-memory", "1"]).unwrap();
+    let mib = 1024 * 1024;
+    let roof = memory_roof(&args, mib - 8);
+    assert!(!roof.exceeded_with_heap(8, || Some((mib + mib / 2) as u64)));
+    assert!(roof.exceeded_with_heap(9, || None));
+}
+
 /// Run the real pipeline while controlling only the OS residency reading.
 fn analyze(
     root: &Path,

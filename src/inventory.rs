@@ -11,6 +11,8 @@
 //! API names are read from the [`Dialect`]; this module spells none.
 
 mod module;
+#[cfg(test)]
+pub(crate) use module::take_mock_bindings;
 mod reach;
 pub mod runners;
 
@@ -60,7 +62,7 @@ pub enum Export {
     Wrapper(Reach),
     /// A stable sequence-selected fixture builder, usable through an isolated module chain.
     StoredSequenceBuilder,
-    /// An eager task registration effect, stored only under `ON_LOAD`.
+    /// An eager task registration effect, stored under an internal load key.
     EagerLoad,
 }
 
@@ -381,6 +383,8 @@ struct ProjectImports {
     sole_source_limit: Option<SourceLimitEdge>,
     /// The first lookup already performed while validating a replay that missed.
     resolved_first: Option<Option<PathBuf>>,
+    /// The resolved project file of the most recent lookup, including a replay.
+    last_resolved: Option<PathBuf>,
 }
 
 /// A cycle result belongs to its sorted active ancestors and resolved dependency.
@@ -519,14 +523,30 @@ impl Modules {
             None
         } else {
             resolved
-                .filter(|path| self.work.source_limit_refusals.contains(path))
+                .as_ref()
+                .filter(|path| self.work.source_limit_refusals.contains(*path))
                 .map(|dependency| SourceLimitEdge {
                     specifier: specifier.to_owned(),
-                    dependency,
+                    dependency: dependency.clone(),
                 })
         };
+        imports.last_resolved = resolved;
         imports.seen = true;
         exports
+    }
+
+    /// The current source view and the original resolver agree on this relative module edge.
+    fn unique_relative_import(
+        &self,
+        from: &Path,
+        specifier: &str,
+        setting: Setting,
+        imports: &ProjectImports,
+    ) -> bool {
+        imports.last_resolved.as_deref().is_some_and(|file| {
+            self.sources
+                .unique_relative_source(from, specifier, file, setting.root)
+        })
     }
 
     /// Replay one direct source refusal after rechecking its resolution and depth.

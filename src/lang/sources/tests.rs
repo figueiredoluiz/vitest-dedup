@@ -201,7 +201,7 @@ fn factories_and_reads_preserve_the_source_authority() {
     assert_eq!(sources.read(&path).as_deref(), Some("committed"));
     assert!(sources.read(&dir.path().join("missing")).is_none());
     assert_eq!(crate::memory::HeapBytes::heap_bytes(&sources), 12345);
-    let fs = CommittedFs(Some(tree));
+    let fs = CommittedFs::of(tree);
     assert_eq!(fs.read(&path).unwrap(), b"committed");
     assert!(fs.metadata(&path).is_ok());
     assert!(fs.symlink_metadata(&path).is_ok());
@@ -224,7 +224,7 @@ fn invalid_text_and_nonregular_metadata_are_recorded() {
             kind,
             errors: Mutex::default(),
         });
-        let fs = CommittedFs(Some(tree.clone()));
+        let fs = CommittedFs::of(tree.clone());
         assert!(fs.read_to_string(&tree.path).is_err());
         assert_eq!(tree.errors.lock().unwrap().len(), 1);
         assert_eq!(
@@ -487,4 +487,233 @@ fn resolver_uses_the_catalogs_importer_identity() {
         assert_eq!(tree.canonicalize(&resolved).unwrap(), expected);
     }
     tree.catalog.ensure_readable().unwrap();
+}
+
+/// Relative-source proofs reject non-relative, malformed, escaping and ambiguous edges.
+#[test]
+fn unique_relative_source_refuses_invalid_escaped_and_ambiguous_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let from = root.join("run.test.ts");
+    let helper = root.join("helper.ts");
+    let cts = root.join("helper.cts");
+    let no_ext = root.join("plain");
+    let subdir = root.join("sub.ts");
+    std::fs::write(&from, "").unwrap();
+    std::fs::write(&helper, "").unwrap();
+    std::fs::write(&cts, "").unwrap();
+    std::fs::write(&no_ext, "").unwrap();
+    std::fs::create_dir(&subdir).unwrap();
+    let working = Sources::default();
+
+    assert!(working.unique_relative_source(&from, "./helper.ts", &helper, &root));
+    assert!(working.unique_relative_source(&from, "./helper", &helper, &root));
+
+    let lone = crate::lang::text::from_utf16("./".encode_utf16().chain([0xd800]));
+    for bad in [
+        "pkg",
+        "./helper/",
+        "./a\\b",
+        "./helper?raw",
+        "../outside",
+        lone.as_str(),
+    ] {
+        assert!(
+            !working.unique_relative_source(&from, bad, &helper, &root),
+            "{bad}"
+        );
+    }
+    assert!(!working.unique_relative_source(Path::new(""), "./helper.ts", &helper, &root));
+    assert!(!working.unique_relative_source(&from, "./plain", &no_ext, &root));
+    assert!(!working.unique_relative_source(&from, "./helper", &cts, &root));
+    assert!(!working.unique_relative_source(&from, "./sub.ts", &subdir, &root));
+
+    // A competing extensionless entry or Vite-default sibling makes an omitted suffix ambiguous.
+    let exact = root.join("helper");
+    std::fs::write(&exact, "").unwrap();
+    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+    std::fs::remove_file(&exact).unwrap();
+    std::fs::write(root.join("helper.js"), "").unwrap();
+    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+}
+
+/// Host entry classification distinguishes files, directories, special entries and I/O errors.
+#[test]
+fn entry_kind_classifies_host_entries_and_preserves_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("file.ts");
+    std::fs::write(&file, "").unwrap();
+    let working = Sources::default();
+
+    assert_eq!(working.entry_kind(&file).unwrap(), Some(SourceKind::File));
+    assert_eq!(
+        working.entry_kind(&root).unwrap(),
+        Some(SourceKind::Directory)
+    );
+    assert_eq!(working.entry_kind(&root.join("absent")).unwrap(), None);
+    assert!(working.entry_kind(Path::new("bad\0name")).is_err());
+    assert!(!working.entry_absent(Path::new("bad\0name")));
+
+    #[cfg(unix)]
+    {
+        let link = root.join("link.ts");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(
+            working.entry_kind(&link).unwrap(),
+            Some(SourceKind::Symlink)
+        );
+        assert_eq!(
+            working.entry_kind(Path::new("/dev/null")).unwrap(),
+            Some(SourceKind::Other)
+        );
+    }
+}
+
+/// The working tree keeps its strict transform-config check. A committed view follows the
+/// transform's own discovery, refusing what that discovery skips, with package gaps, sticky
+/// failures and ancestors beyond the owning config.
+#[test]
+fn transform_config_known_checks_working_and_committed_configs() {
+    const BROKEN: &[u8] = br#"{"extends":"./missing.json"}"#;
+    const ABSENT: &[u8] = br#"{"extends":"missing-pkg/tsconfig.json"}"#;
+    const OWNS: &[u8] = br#"{"include":["./**"]}"#;
+    const EXCLUDES: &[u8] = br#"{"exclude":["**/*"]}"#;
+    const EXTENDS: &[u8] = br#"{"extends":"./base.json"}"#;
+    const INVALID_UTF8: &[u8] = b"\xff\xfe";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let working = Sources::default();
+    // The host cases assume nothing about the ancestors of the temporary root.
+    let file = root.join("helper.ts");
+    let config = root.join("tsconfig.json");
+    std::fs::write(&file, "").unwrap();
+    assert!(working.transform_config_known(&root.join("absent").join("helper.js")));
+    assert!(!working.transform_config_known(&root.join("absent").join("helper.ts")));
+    // A directory named as a config is not a readable one.
+    std::fs::create_dir_all(config.join("nested")).unwrap();
+    assert!(!working.transform_config_known(&file));
+    std::fs::remove_dir_all(&config).unwrap();
+    // An extended config a transform cannot decode fails it.
+    std::fs::write(&config, EXTENDS).unwrap();
+    std::fs::write(root.join("base.json"), INVALID_UTF8).unwrap();
+    assert!(!working.transform_config_known(&file));
+    std::fs::remove_file(root.join("base.json")).unwrap();
+    // A config a transform cannot read fails it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&config, "{}").unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_to_string(&config).is_err();
+        assert_eq!(working.transform_config_known(&file), !unreadable);
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // A target reached through `extends` may be a link; only ancestor entries must be files.
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(root.join("base.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            root.join("base.json"),
+            root.join("shared").join("tsconfig.json"),
+        )
+        .unwrap();
+        std::fs::write(&config, br#"{"extends":"./shared/tsconfig.json"}"#).unwrap();
+        assert!(working.transform_config_known(&file));
+    }
+
+    for (module, configs, expected, gap, readable) in [
+        ("helper.ts", vec![], true, false, true),
+        (
+            "helper.ts",
+            vec![("tsconfig.json", b"{}" as &[u8])],
+            true,
+            false,
+            true,
+        ),
+        (
+            "helper.ts",
+            vec![("tsconfig.json", ABSENT)],
+            false,
+            true,
+            true,
+        ),
+        (
+            "helper.ts",
+            vec![("tsconfig.json", BROKEN)],
+            false,
+            false,
+            false,
+        ),
+        // A config that owns the file ends the search; ancestors beyond it are never read.
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", b"{}"), ("tsconfig.json", BROKEN)],
+            true,
+            false,
+            true,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", b"{}"), ("tsconfig.json", ABSENT)],
+            true,
+            false,
+            true,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", OWNS), ("tsconfig.json", BROKEN)],
+            true,
+            false,
+            true,
+        ),
+        // One that does not own the file leaves the ancestor's failure rules in force.
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", EXCLUDES), ("tsconfig.json", BROKEN)],
+            false,
+            false,
+            false,
+        ),
+        (
+            "src/helper.ts",
+            vec![("src/tsconfig.json", EXCLUDES), ("tsconfig.json", ABSENT)],
+            false,
+            true,
+            true,
+        ),
+        // A nearer gap ends the discovery; an ancestor beyond it is never read.
+        (
+            "src/helper.ts",
+            vec![
+                ("src/tsconfig.json", ABSENT),
+                ("tsconfig.json", INVALID_UTF8),
+            ],
+            false,
+            true,
+            true,
+        ),
+        // A failed read inside an extended config is as fatal as one in a config.
+        (
+            "helper.ts",
+            vec![("tsconfig.json", EXTENDS), ("base.json", INVALID_UTF8)],
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let label = format!("{module} with {configs:?}");
+        let mut files = configs;
+        files.push((module, b"export const value = 1;"));
+        let repo = crate::modes::tests::repository_with(&files);
+        let repo_root = repo.path().canonicalize().unwrap();
+        let catalog =
+            Arc::new(crate::modes::RevisionFiles::load(&repo_root, "HEAD", None).unwrap());
+        let committed = Sources::committed(catalog.clone());
+        assert_eq!(
+            committed.transform_config_known(&repo_root.join(module)),
+            expected,
+            "{label}"
+        );
+        assert_eq!(catalog.configuration_degraded(), gap, "{label}");
+        assert_eq!(catalog.ensure_readable().is_ok(), readable, "{label}");
+    }
 }

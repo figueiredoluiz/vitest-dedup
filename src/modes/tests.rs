@@ -467,9 +467,21 @@ fn changed_files_are_relative_to_the_root_and_include_untracked_files() {
     std::fs::write(root.join("packages/app/src/untouched.test.ts"), "same").unwrap();
     init_repository(root);
     std::fs::write(root.join("packages/app/src/tracked.test.ts"), "after").unwrap();
-    std::fs::write(root.join("packages/app/src/fresh.test.ts"), "new").unwrap();
-
     let scoped = root.join("packages/app");
+    let tracked = changed_files_since_with_budget(&scoped, "HEAD", None).unwrap();
+    assert_eq!(tracked.paths.len(), 1);
+    let single = tracked.retained_bytes as u64;
+    assert!(single > "src/tracked.test.ts".len() as u64);
+    assert_eq!(
+        changed_files_since_with_budget(&scoped, "HEAD", Some(single))
+            .unwrap()
+            .paths,
+        tracked.paths
+    );
+    std::fs::write(root.join("packages/app/src/fresh.test.ts"), "new").unwrap();
+    let error = changed_files_since_with_budget(&scoped, "HEAD", Some(single)).unwrap_err();
+    assert!(format!("{error:#}").contains("--changed-since path listing exceeds the memory budget"));
+
     let changed = changed_files_since(&scoped, "HEAD").unwrap();
     assert_eq!(
         changed,
@@ -479,6 +491,48 @@ fn changed_files_are_relative_to_the_root_and_include_untracked_files() {
         ]),
         "paths must be relative to the analysis root, matching a Finding's location path"
     );
+    let all = changed_files_since_with_budget(&scoped, "HEAD", None).unwrap();
+    assert_eq!(all.paths, changed);
+    let exact = all.retained_bytes as u64;
+    assert_eq!(
+        changed_files_since_with_budget(&scoped, "HEAD", Some(exact))
+            .unwrap()
+            .paths,
+        changed
+    );
+    assert!(changed_files_since_with_budget(&scoped, "HEAD", Some(exact - 1)).is_err());
+}
+
+/// Two listings can observe the same path when its staging state changes between commands.
+#[test]
+fn repeated_changed_path_fits_an_exact_budget() {
+    let mut changed = ChangedFiles::default();
+    changed.admit(b"one.ts", None).unwrap();
+    let exact = changed.retained_bytes;
+    let budget = Some(exact as u64);
+    changed.admit(b"one.ts", budget).unwrap();
+    assert!(changed.admit(b"two.ts", budget).is_err());
+    assert_eq!(changed.paths, BTreeSet::from([PathBuf::from("one.ts")]));
+    assert_eq!(changed.retained_bytes, exact);
+}
+
+/// A Git listing delivers only complete records, including at the exact byte limit.
+#[test]
+fn git_listing_record_boundaries() {
+    for (input, complete, expected) in [
+        (b"a\0bb\0".as_slice(), true, vec![b"a".as_slice(), b"bb"]),
+        (b"\0", true, vec![b"".as_slice()]),
+        (b"a\0bbb\0", false, vec![b"a".as_slice()]),
+        (b"a\0bb", false, vec![b"a".as_slice()]),
+    ] {
+        let mut records = Vec::new();
+        let result = listing::read_records(input, 3, |record| {
+            records.push(record.to_owned());
+            Ok(())
+        });
+        assert_eq!(records, expected);
+        assert_eq!(result.is_ok(), complete);
+    }
 }
 
 /// A revision that does not resolve is an error naming `--changed-since`, never an empty set.
@@ -595,7 +649,7 @@ fn a_flooding_stderr_is_drained_so_the_child_can_exit() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let stderr = drain_stderr(child.stderr.take().unwrap());
+        let stderr = drain_stderr(child.stderr.take().unwrap()).unwrap();
         let status = child.wait().unwrap();
         let _ = done.send((status.success(), stderr.join().unwrap().len()));
     });
@@ -707,10 +761,10 @@ fn a_failing_git_listing_is_an_error_naming_the_listing_and_quoting_git() {
     std::fs::write(directory.path().join("a.test.ts"), "x").unwrap();
     init_repository(directory.path());
 
-    let error = git_paths(
-        directory.path(),
-        &["ls-files", "--no-such-option", "-z", "--"],
+    let error = listing::visit(
+        git_at(directory.path()).args(["ls-files", "--no-such-option", "-z", "--"]),
         "listing untracked files for --changed-since",
+        |_| Ok(()),
     )
     .unwrap_err();
     let text = format!("{error:#}");
@@ -870,6 +924,36 @@ fn an_unreadable_base_entry_is_an_error_naming_the_file_and_quoting_git() {
     );
 }
 
+/// Each delivery reads one new record after preflight, in the order Git lists the paths.
+#[test]
+fn revision_source_callbacks_interleave_with_listing_reads() {
+    let repository = repository_with(&[("a/b.test.ts", b"nested"), ("a.b.test.ts", b"first")]);
+    let (_, roots) = RevisionFiles::load_with_roots(
+        repository.path(),
+        "HEAD",
+        None,
+        &["**/*.test.ts".into()],
+        &[],
+    )
+    .unwrap();
+    let before = listing::RECORDS.get();
+    let mut seen = Vec::new();
+    let unread = roots
+        .visit(|source| {
+            seen.push((source.relative, listing::RECORDS.get() - before));
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(unread, 0);
+    assert_eq!(
+        seen,
+        [
+            (PathBuf::from("a.b.test.ts"), 1),
+            (PathBuf::from("a/b.test.ts"), 2)
+        ]
+    );
+}
+
 /// A visitor that stops reads no further blob, and a non-blob entry past the stop still fails
 /// the read: stopping early must not make the gate more lenient.
 #[test]
@@ -922,6 +1006,55 @@ fn a_stopped_base_read_reads_no_further_blob_but_still_refuses_a_gitlink() {
     );
 }
 
+/// Preflight and delivery use the same subtree even if a library caller changes directory.
+#[test]
+fn revision_roots_keep_the_preflight_directory() {
+    const CHILD: &str = "VITEST_DEDUP_TEST_REVISION_ROOT_CWD";
+    if std::env::var_os(CHILD).is_some() {
+        let (_, roots) = RevisionFiles::load_with_roots(
+            Path::new("."),
+            "HEAD",
+            None,
+            &["**/*.test.ts".into()],
+            &[],
+        )
+        .unwrap();
+        std::env::set_current_dir("nested").unwrap();
+        let mut contents = Vec::new();
+        let unread = roots
+            .visit(|source| {
+                contents.push((source.relative, source.content));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(unread, 0);
+        assert_eq!(
+            contents,
+            [
+                ("nested/run.test.ts".into(), "nested".into()),
+                ("run.test.ts".into(), "root".into()),
+            ]
+        );
+        return;
+    }
+    // A private test process keeps the directory change isolated from parallel tests.
+    let repo = repository_with(&[("run.test.ts", b"root"), ("nested/run.test.ts", b"nested")]);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "modes::tests::revision_roots_keep_the_preflight_directory",
+        ])
+        .env(CHILD, "1")
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let result = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && result.contains("1 passed"),
+        "{result}"
+    );
+}
+
 /// Each refusal before any file is read, under the flag's own name: an invalid glob in either
 /// list, a revision that is not a commit, and a directory outside any repository.
 #[test]
@@ -969,6 +1102,9 @@ fn a_base_blob_changed_after_listing_is_an_error_naming_the_unread_file() {
     for corrupt in [false, true] {
         let repository = repository_with(&[("a.test.ts", b"first"), ("z.test.ts", b"second")]);
         let root = repository.path();
+        let (_, indexed) =
+            RevisionFiles::load_with_roots(root, "HEAD", None, &["**/*.test.ts".into()], &[])
+                .unwrap();
         let object = fixture_git()
             .args(["rev-parse", "HEAD:z.test.ts"])
             .current_dir(root)
@@ -999,6 +1135,22 @@ fn a_base_blob_changed_after_listing_is_an_error_naming_the_unread_file() {
         .unwrap_err();
         assert_eq!(visited, vec![PathBuf::from("a.test.ts")]);
         let text = format!("{error:#}");
+        // Delivery from the preflighted index must give the same error even when Git
+        // first learns that the later object disappeared after the preflight finished.
+        let indexed_error = indexed.visit(|_| Ok(true)).unwrap_err();
+        assert!(
+            format!("{indexed_error:#}").contains("git failed while reading base file `z.test.ts`")
+        );
+        assert!(format!("{indexed_error:#}").contains("unexpected git cat-file answer"));
+        visited.clear();
+        let unread = indexed
+            .visit(|source| {
+                visited.push(source.relative);
+                Ok(false)
+            })
+            .unwrap();
+        assert_eq!(visited, [PathBuf::from("a.test.ts")]);
+        assert_eq!(unread, 1);
         assert!(
             text.contains("git failed while reading base file `z.test.ts`"),
             "{text}"
@@ -1032,7 +1184,7 @@ fn protocol_reader(response: &str, diagnostic: &str, status: i32) -> BlobReader 
         .unwrap();
     let input = child.stdin.take();
     let output = std::io::BufReader::new(child.stdout.take().unwrap());
-    let stderr = Some(drain_stderr(child.stderr.take().unwrap()));
+    let stderr = Some(drain_stderr(child.stderr.take().unwrap()).unwrap());
     BlobReader {
         child,
         input,
@@ -1150,7 +1302,12 @@ fn git_process_boundaries_report_os_refusals() {
     let root = Path::new("invalid\0root");
     let error = format!(
         "{:#}",
-        git_paths(root, &["status"], "listing owned paths").unwrap_err()
+        listing::visit(
+            git_at(root).arg("status"),
+            "listing owned paths",
+            |_| Ok(())
+        )
+        .unwrap_err()
     );
     assert!(
         error.contains("failed to run git while listing owned paths"),

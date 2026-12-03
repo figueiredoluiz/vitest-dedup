@@ -170,10 +170,12 @@ export function validateMemoryRecord(record) {
     (record.fields !== null && typeof record.fields === 'object' && Object.hasOwn(record.fields, 'engine'))
   const fieldKeys = owned && record.fields && Object.hasOwn(record.fields, 'engine')
     ? [...FIELDS, 'engine'] : FIELDS
+  const runFieldKeys = record.fields && Object.hasOwn(record.fields, 'inlineSuppressions')
+    ? [...fieldKeys, 'inlineSuppressions'] : fieldKeys
   if (owned && (typeof record.engineMemoryNotice !== 'string' || record.engineMemoryNotice.length === 0)) {
     problems.push('`engineMemoryNotice` must explain the owned retained-memory estimate')
   }
-  const breakdowns = [['fields', fieldKeys], ['contextFields', CONTEXT_FIELDS]]
+  const breakdowns = [['fields', runFieldKeys], ['contextFields', CONTEXT_FIELDS]]
   if (owned) breakdowns.push(['engineFields', ENGINE_FIELDS])
   for (const [name, keys] of breakdowns) {
     const group = record[name]
@@ -231,7 +233,7 @@ export function validateMemoryRecord(record) {
       problems.push('owned memory records must not mix legacy field attribution with `fields.engine`')
     }
   }
-  const fieldTotal = sum(record.fields, fieldKeys)
+  const fieldTotal = sum(record.fields, runFieldKeys)
   if (fieldTotal !== record.retainedBytes) {
     problems.push(
       `\`fields\` sums to ${fieldTotal} but \`retainedBytes\` is ${record.retainedBytes}. The ` +

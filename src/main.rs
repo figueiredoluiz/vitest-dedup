@@ -113,15 +113,33 @@ fn report_path(prefix: &std::path::Path, extension: &str) -> std::path::PathBuf 
     path
 }
 
-/// The memory roof `--max-memory`/`--no-memory-cap` selected.
-fn memory_roof(args: &ParsedArgs) -> vitest_dedup::memory::MemoryRoof {
-    vitest_dedup::memory::MemoryRoof::new(memory_budget_bytes(args))
+/// Start an extraction pass with its live changed-file scope already charged.
+fn memory_roof(args: &ParsedArgs, changed_path_bytes: usize) -> vitest_dedup::memory::MemoryRoof {
+    let mut roof = vitest_dedup::memory::MemoryRoof::new(memory_budget_bytes(args));
+    roof.charge(&[], changed_path_bytes);
+    roof
 }
 
 /// The resolved byte limit shared by retained corpus and historical-index construction.
 fn memory_budget_bytes(args: &ParsedArgs) -> Option<u64> {
     args.memory_budget_mib
         .map(|mib| mib.saturating_mul(1024 * 1024))
+}
+
+/// Compare all retained extraction data at a file boundary in either analysis pass.
+fn extraction_exceeds_roof(
+    roof: &vitest_dedup::memory::MemoryRoof,
+    engine: &vitest_dedup::corpus::Engine,
+    suppressions: &modes::InlineSuppressionIndex,
+    resident: impl FnOnce() -> Option<u64>,
+) -> bool {
+    use vitest_dedup::memory::HeapBytes;
+    roof.exceeded_with_heap(
+        engine
+            .heap_bytes()
+            .saturating_add(suppressions.heap_bytes()),
+        resident,
+    )
 }
 
 /// Names where the memory roof stopped a pass and what to do about it.
@@ -148,7 +166,7 @@ fn take_helper_sources(
     sources: impl IntoIterator<Item = (PathBuf, String)>,
     root: &Path,
     seen: &mut BTreeSet<PathBuf>,
-    suppressions: &mut Vec<modes::InlineSuppression>,
+    suppressions: &mut modes::InlineSuppressionIndex,
     mut retain: Option<(&mut BTreeMap<PathBuf, String>, &mut usize)>,
 ) {
     for (path, source) in sources {
@@ -162,7 +180,7 @@ fn take_helper_sources(
         } else {
             path.clone()
         };
-        suppressions.extend(modes::scan_inline_suppressions(&source, relative.clone()));
+        suppressions.scan(&source, &relative);
         if let Some((kept, text)) = retain.as_mut() {
             let length = source.len();
             if kept.insert(relative, source).is_none() {
@@ -199,10 +217,16 @@ fn run_with_engine(
     // root fails immediately with exit 2 rather than after a full run. Every one of those would
     // otherwise produce an empty changed set, which filters away every finding and reports a clean
     // run over a repository nobody looked at -- see `modes::changed_files_since`.
-    let changed_files = match &args.changed_since {
-        Some(revision) => Some(modes::changed_files_since(&config.root, revision)?),
+    let changed = match &args.changed_since {
+        Some(revision) => Some(modes::changed_files_since_with_budget(
+            &config.root,
+            revision,
+            memory_budget_bytes(&args),
+        )?),
         None => None,
     };
+    let changed_files = changed.as_ref().map(|scope| &scope.paths);
+    let changed_path_bytes = changed.as_ref().map_or(0, |scope| scope.retained_bytes);
     // Loaded up front for the same reason: a stale, malformed, or unreadable baseline must not be
     // discovered only after the analysis it was supposed to filter.
     //
@@ -334,17 +358,20 @@ fn run_with_engine(
     let ref_baseline: Option<modes::Baseline> = match &args.baseline_from_ref {
         Some(revision) => {
             let mut base_causes = IncompleteCauses::default();
-            let base_roof = memory_roof(&args);
+            let base_roof = memory_roof(&args, changed_path_bytes);
             let mut base_files = 0;
-            let revision_files = std::sync::Arc::new(modes::RevisionFiles::load(
+            let (revision_files, roots) = modes::RevisionFiles::load_with_roots(
                 &config.root,
                 revision,
-                memory_budget_bytes(&args),
-            )?);
+                memory_budget_bytes(&args)
+                    .map(|budget| budget.saturating_sub(changed_path_bytes as u64)),
+                &config.include,
+                &config.exclude,
+            )?;
             let mut base_engine = vitest_dedup::corpus::Engine::with_sources(
                 vitest_dedup::lang::Sources::committed(revision_files.clone()),
             );
-            let mut base_suppressions = Vec::new();
+            let mut base_suppressions = modes::InlineSuppressionIndex::default();
             let mut base_helper_sources = BTreeSet::new();
             // Titles render as the base revision's own committed Vitest major.
             let mut base_majors = vitest_dedup::framework::vitest::version::Majors::committed(
@@ -353,59 +380,54 @@ fn run_with_engine(
                 revision_files.clone(),
             );
             // One base file is held at a time; the roof stops the read, not only the extraction.
-            let unread = modes::revision_sources(
-                &config.root,
-                revision_files.commit(),
-                &config.include,
-                &config.exclude,
-                |source| {
-                    base_files += 1;
-                    {
-                        let engine = &mut base_engine;
-                        let files = &revision_files;
-                        let path = config.root.join(&source.relative);
-                        files.regular_root(&path)?;
-                        base_suppressions.extend(modes::scan_inline_suppressions(
-                            &source.content,
-                            source.relative.clone(),
-                        ));
-                        let read = engine.read_with_sources(
-                            &path,
-                            &source.relative,
-                            &source.content,
-                            vitest_dedup::corpus::Setting {
-                                dialect: vitest_dedup::framework::current().dialect(),
-                                globals: resolved_globals,
-                                root: &config.root,
-                                // From the current tree, as `globals` is: config is not re-read
-                                // against the base revision.
-                                benchmarks: projects.collects_benchmarks(&path)
-                                    && vitest_majors.exports_bench(&path),
-                                formatting: base_majors.formatting(&path),
-                            },
-                            false,
-                            Vec::new(),
-                        );
-                        let partial = read.partial;
-                        // The committed helper text, so a directive the base revision carried
-                        // suppresses the finding it suppressed there.
-                        take_helper_sources(
-                            read.helper_sources,
-                            &config.root,
-                            &mut base_helper_sources,
-                            &mut base_suppressions,
-                            None,
-                        );
-                        files.ensure_readable()?;
-                        base_causes.files_partially_read += usize::from(partial);
-                        base_causes.unresolved_contexts = engine.unresolved;
-                        Ok(!base_roof.exceeded_with_heap(
-                            vitest_dedup::memory::HeapBytes::heap_bytes(engine),
-                            &mut resident,
-                        ))
+            let unread = roots.visit(|source| {
+                base_files += 1;
+                {
+                    let engine = &mut base_engine;
+                    let files = &revision_files;
+                    let path = config.root.join(&source.relative);
+                    files.regular_root(&path)?;
+                    let (read, admitted) = engine.read_with_admission(
+                        &path,
+                        &source.relative,
+                        &source.content,
+                        vitest_dedup::corpus::Setting {
+                            dialect: vitest_dedup::framework::current().dialect(),
+                            globals: resolved_globals,
+                            root: &config.root,
+                            // From the current tree, as `globals` is: config is not re-read
+                            // against the base revision.
+                            benchmarks: projects.collects_benchmarks(&path)
+                                && vitest_majors.exports_bench(&path),
+                            formatting: base_majors.formatting(&path),
+                        },
+                        false,
+                        Vec::new(),
+                    );
+                    if admitted {
+                        base_suppressions.scan(&source.content, &source.relative);
                     }
-                },
-            )?;
+                    let partial = read.partial;
+                    // The committed helper text, so a directive the base revision carried
+                    // suppresses the finding it suppressed there.
+                    take_helper_sources(
+                        read.helper_sources,
+                        &config.root,
+                        &mut base_helper_sources,
+                        &mut base_suppressions,
+                        None,
+                    );
+                    files.ensure_readable()?;
+                    base_causes.files_partially_read += usize::from(partial);
+                    base_causes.unresolved_contexts = engine.unresolved;
+                    Ok(!extraction_exceeds_roof(
+                        &base_roof,
+                        engine,
+                        &base_suppressions,
+                        &mut resident,
+                    ))
+                }
+            })?;
             if unread > 0 {
                 base_causes.files_over_memory_budget = unread;
                 write_roof_diagnostic(&mut stderr, "base revision", &args, base_files, unread)?;
@@ -415,7 +437,7 @@ fn run_with_engine(
             let (mut base_findings, base_incomplete) = {
                 let mut engine = base_engine;
                 let files = engine.take_files();
-                let outcome = vitest_dedup::rules::run_with_hooks(
+                let outcome = vitest_dedup::rules::run_with_suppression_index(
                     &files,
                     engine.suites(),
                     engine.hooks(),
@@ -423,14 +445,12 @@ fn run_with_engine(
                     &base_suppressions,
                 );
                 outcome.record_limits(&mut base_causes);
-                let finished = analysis::finish_findings(
+                let finished = analysis::finish_indexed_findings(
                     outcome.findings,
                     base_causes,
-                    analysis::RunModes {
-                        changed_files: None,
-                        baseline: None,
-                        suppressions: &base_suppressions,
-                    },
+                    None,
+                    None,
+                    &base_suppressions,
                 );
                 (finished.findings, finished.causes.any())
             };
@@ -563,18 +583,14 @@ fn run_with_engine(
     // Inline suppression directives (P3): scanned from the same text extraction parses, so a
     // directive and the finding it suppresses always come from the same view of the file.
     // Kept as a Vec even when empty -- `RunModes` borrows it either way.
-    let mut inline_suppressions: Vec<modes::InlineSuppression> = Vec::new();
+    let mut inline_suppressions = modes::InlineSuppressionIndex::default();
 
     let mut seen_helper_sources = std::collections::BTreeSet::new();
-    let mut roof = memory_roof(&args);
+    let mut roof = memory_roof(&args, changed_path_bytes);
     for (index, file) in discovered.files.iter().enumerate() {
         // Whole files only: stopping before a file, once the files read so far reach the budget,
         // keeps every per-file side effect consistent, so the run is exactly a run over them.
-        if index > 0
-            && roof.exceeded_with_heap(
-                vitest_dedup::memory::HeapBytes::heap_bytes(&engine),
-                &mut resident,
-            )
+        if index > 0 && extraction_exceeds_roof(&roof, &engine, &inline_suppressions, &mut resident)
         {
             let remaining = discovered.files.len() - index;
             causes.files_over_memory_budget = remaining;
@@ -650,10 +666,6 @@ fn run_with_engine(
                 retained_text += source.len();
             }
         }
-        inline_suppressions.extend(modes::scan_inline_suppressions(
-            &source,
-            relativize_test_path(&file.path, &config.root),
-        ));
         // `resolved_globals` was already decided above: an explicit `--globals` wins outright,
         // otherwise it is whatever the Vite/Vitest config detector determined (falling back to
         // `Disabled` when detection was inconclusive). Every file in this run shares that one
@@ -744,7 +756,7 @@ fn run_with_engine(
             formatting: vitest_majors.formatting(&file.path),
         };
         let relative = relativize_test_path(&file.path, &config.root);
-        let read = engine.read_with_sources(
+        let (read, admitted) = engine.read_with_admission(
             &file.path,
             &relative,
             &source,
@@ -755,6 +767,9 @@ fn run_with_engine(
                 .into_iter()
                 .collect(),
         );
+        if admitted {
+            inline_suppressions.scan(&source, &relative);
+        }
         let (entry, partial) = (read.excluded_file, read.partial);
         take_helper_sources(
             read.helper_sources,
@@ -905,17 +920,13 @@ fn run_with_engine(
     //
     // Costs nothing when the flag is off: one walk of the corpus is proportional to the corpus,
     // which is exactly what a default run should not pay for an answer nobody asked for.
-    let memory_reports = if args.debug_memory {
-        vec![engine.memory_report(files_read)]
-    } else {
-        Vec::new()
-    };
+    let memory_report = args.debug_memory.then(|| engine.memory_report(files_read));
 
     let parsing_time = parsing_started.map(|started| started.elapsed());
     let analysis_started = metrics_enabled.then(Instant::now);
     // The rules read the corpus the engine retained once every file has been read.
     let engine_files = engine.take_files();
-    let outcome = vitest_dedup::rules::run_with_hooks(
+    let outcome = vitest_dedup::rules::run_with_suppression_index(
         &engine_files,
         engine.suites(),
         engine.hooks(),
@@ -924,16 +935,12 @@ fn run_with_engine(
     );
     outcome.record_limits(&mut causes);
     causes.unresolved_contexts = engine.unresolved;
-    let mut finished = analysis::finish_findings(
+    let mut finished = analysis::finish_indexed_findings(
         outcome.findings,
         causes,
-        analysis::RunModes {
-            changed_files: changed_files.as_ref(),
-            // A file baseline and a ref baseline are mutually exclusive by the CLI grammar; one
-            // of these is always `None`.
-            baseline: baseline.as_ref().or(ref_baseline.as_ref()),
-            suppressions: &inline_suppressions,
-        },
+        changed_files,
+        baseline.as_ref().or(ref_baseline.as_ref()),
+        &inline_suppressions,
     );
     finished.modes.suppressions_applied += outcome.inline_suppressed;
     let (excluded_files, exclusions) = excluded.finish();
@@ -1007,12 +1014,12 @@ fn run_with_engine(
     // correct by construction: it is a run-level fact, and `getrusage` reports a maximum, not an
     // instantaneous reading, so a later sample can never be smaller than an earlier one.
     let peak_rss = args.debug_memory.then(rss::peak_bytes).flatten();
-    let memory_reports: Vec<_> = memory_reports
-        .into_iter()
-        .map(|report| report.with_peak_rss(peak_rss))
-        .collect();
+    let memory_report = memory_report.map(|report| report.with_peak_rss(peak_rss));
     let jsonl_reporter = JsonlReporter::new()
-        .with_memory(memory_reports)
+        .with_run_memory(
+            memory_report,
+            vitest_dedup::memory::HeapBytes::heap_bytes(&inline_suppressions),
+        )
         .with_owned(
             if args.emit_test_fingerprints {
                 engine_files
@@ -1087,7 +1094,7 @@ fn run_with_engine(
             changed: args
                 .changed_since
                 .as_deref()
-                .zip(changed_files.as_ref().map(BTreeSet::len)),
+                .zip(changed_files.map(BTreeSet::len)),
             baseline: args.baseline.as_deref().filter(|_| !args.update_baseline),
             diagnostics: &diagnostics,
             files_with_diagnostics: diagnostic_files.len(),
@@ -1185,6 +1192,34 @@ fn enable_stdout_ansi() -> bool {
 mod tests {
     use super::*;
     use vitest_dedup::config::ConfigOverrides;
+
+    /// Both passes admit an exact fit and preserve previously charged retained data.
+    #[test]
+    fn extraction_roof_includes_the_retained_suppression_index() {
+        use vitest_dedup::memory::{HeapBytes, MemoryRoof};
+        let engine = vitest_dedup::corpus::Engine::default();
+        let mut index = modes::InlineSuppressionIndex::default();
+        index.scan(
+            "// vitest-dedup-disable-next-line example\ntest()",
+            Path::new("unit.test.ts"),
+        );
+        let previous = 31;
+        let measured = engine.heap_bytes() + index.heap_bytes() + previous;
+        for (limit, exceeded) in [(measured, false), (measured - 1, true)] {
+            let mut roof = MemoryRoof::new(Some(limit as u64));
+            roof.charge(&[], previous);
+            assert_eq!(
+                extraction_exceeds_roof(&roof, &engine, &index, || None),
+                exceeded
+            );
+        }
+        assert!(!extraction_exceeds_roof(
+            &MemoryRoof::new(None),
+            &engine,
+            &index,
+            || panic!("disabled roof sampled RSS")
+        ));
+    }
 
     /// Every TTY/NO_COLOR combination follows the same policy as CukeDedup.
     #[test]

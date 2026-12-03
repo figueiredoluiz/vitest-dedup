@@ -51,7 +51,7 @@ impl Twins {
     pub(super) fn suppress(
         &self,
         findings: &mut Vec<Finding>,
-        suppressions: &InlineSuppressionIndex<'_>,
+        suppressions: &InlineSuppressionIndex,
         work: &mut PairBudget,
     ) -> Option<usize> {
         if self.0.is_empty() {
@@ -77,7 +77,7 @@ impl Twins {
     fn plan(
         &self,
         findings: &[Finding],
-        suppressions: &InlineSuppressionIndex<'_>,
+        suppressions: &InlineSuppressionIndex,
         work: &mut PairBudget,
     ) -> Result<SuppressionPlan, ()> {
         let twins = Scopes::new(self.0.iter().enumerate().flat_map(|(group, locations)| {
@@ -280,7 +280,7 @@ pub(super) fn run(
     files: &Files,
     tests: &Files,
     config: &Config,
-    suppressions: &InlineSuppressionIndex<'_>,
+    suppressions: &InlineSuppressionIndex,
     budget: &mut PairBudget,
     findings: &mut Vec<Finding>,
 ) -> (Twins, bool) {

@@ -68,8 +68,9 @@
 //! cannot reach a terminal through this path at all. They are sanitized and length-bounded on the
 //! way *in* to the file as well, so the file itself stays reviewable.
 
+mod listing;
 mod revision;
-pub use revision::RevisionFiles;
+pub use revision::{RevisionFiles, RevisionRoots};
 
 use crate::model::{Finding, Location, FINGERPRINT_VERSION};
 use crate::reporters::terminal_safe;
@@ -510,119 +511,180 @@ pub fn revision_sources(
     revision: &str,
     include_globs: &[String],
     exclude_globs: &[String],
-    mut visit: impl FnMut(RevisionSource) -> Result<bool>,
+    visit: impl FnMut(RevisionSource) -> Result<bool>,
 ) -> Result<usize> {
-    let commit = revision_commit(root, revision)?;
+    use std::io::{Read, Seek, Write};
+    let roots = SourceSelection::new(root, revision, include_globs, exclude_globs)?;
+    // Standalone callers have no dependency index. Keep only positions of oversized blobs.
+    // Scratch beyond 64 KiB spills to an anonymous file.
+    let mut oversized = tempfile::spooled_tempfile(64 * 1024);
+    let mut position = 0u64;
+    roots.entries(true, |entry| {
+        if entry.kind == b"blob" {
+            if entry.oversized()? {
+                oversized.write_all(&position.to_le_bytes())?;
+            }
+            position += 1;
+        }
+        Ok(())
+    })?;
+    oversized.write_all(&u64::MAX.to_le_bytes())?;
+    oversized.rewind()?;
+    let mut next_position = || -> Result<u64> {
+        let mut bytes = [0; 8];
+        oversized.read_exact(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    };
+    let mut next = next_position()?;
+    position = 0;
+    deliver_revision_sources(
+        &roots,
+        |_| {
+            let skip = position == next;
+            if skip {
+                next = next_position()?;
+            }
+            position += 1;
+            Ok(skip)
+        },
+        visit,
+    )
+}
 
-    let include = compile_revision_globs(include_globs, "include")?;
-    let exclude = compile_revision_globs(exclude_globs, "exclude")?;
+/// Selected baseline sources in Git order, pinned to the same commit as their metadata preflight.
+struct SourceSelection {
+    root: PathBuf,
+    commit: String,
+    include: globset::GlobSet,
+    exclude: globset::GlobSet,
+}
 
-    // `-z` because an analyzed repository controls its own filenames: a newline in a filename
-    // would otherwise split into two entries, and `--` so a path can never read as an option.
-    // `-l` adds each entry's object id and size, so an oversized blob is skipped unread and the
-    // admitted ones are read by id through one `cat-file --batch` (see [`BlobReader`]).
-    let listing = git_at(root)
-        .args(["ls-tree", "-r", "-l", "-z", "--"])
-        .arg(&commit)
-        .output()
-        .with_context(|| "git failed while listing the base revision's files")?;
-    if !listing.status.success() {
-        bail!(
-            "git failed while listing the base revision's files: {}",
-            String::from_utf8_lossy(&listing.stderr).trim()
-        );
+impl SourceSelection {
+    /// Resolve the ref and compile its selection once for preflight and delivery.
+    fn new(root: &Path, revision: &str, include: &[String], exclude: &[String]) -> Result<Self> {
+        let root = root
+            .canonicalize()
+            .context("resolving the base revision analysis directory")?;
+        let commit = revision_commit(&root, revision)?;
+        Ok(Self {
+            root,
+            commit,
+            include: compile_revision_globs(include, "include")?,
+            exclude: compile_revision_globs(exclude, "exclude")?,
+        })
     }
 
-    let mut admitted = Vec::new();
-    for entry in listing.stdout.split(|byte| *byte == b'\0') {
-        if entry.is_empty() {
-            continue;
-        }
-        // `<mode> <type> <object> <size>\t<path>`; the path follows the first tab.
+    /// Apply source admission to one record in the analysis subtree. Git's prefix ends in '/'.
+    fn selected<'a>(&self, entry: &'a [u8], prefix: &[u8]) -> Result<Option<AdmittedEntry<'a>>> {
         let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
             bail!("git returned an unreadable listing entry for the base revision");
         };
-        let path_text = std::str::from_utf8(&entry[tab + 1..])
+        let Some(name) = entry[tab + 1..].strip_prefix(prefix) else {
+            return Ok(None);
+        };
+        let path_text = std::str::from_utf8(name)
             .with_context(|| "git returned a non-UTF-8 file name for the base revision")?;
-        let relative = PathBuf::from(path_text);
+        let relative = Path::new(path_text);
         // A tree path cannot escape its tree, but admission is asserted here rather than
         // assumed: the classifier and the globs decide, and anything they decline is skipped.
-        if crate::discovery::classify_source_file(&relative).is_none() {
-            continue;
+        if crate::discovery::classify_source_file(relative).is_none() {
+            return Ok(None);
         }
         let forward = path_text.replace('\\', "/");
-        if exclude.is_match(Path::new(&forward)) || !include.is_match(Path::new(&forward)) {
-            continue;
+        if self.exclude.is_match(Path::new(&forward)) || !self.include.is_match(Path::new(&forward))
+        {
+            return Ok(None);
         }
-        let fields: Vec<&[u8]> = entry[..tab]
+        let mut fields = entry[..tab]
             .split(u8::is_ascii_whitespace)
             .filter(|field| !field.is_empty())
-            .collect();
-        let (Some(kind), Some(object), Some(size)) = (fields.get(1), fields.get(2), fields.get(3))
-        else {
+            .skip(1);
+        let (Some(kind), Some(object)) = (fields.next(), fields.next()) else {
             bail!(
                 "git returned an unreadable listing entry for base file `{}`",
                 terminal_safe(path_text)
             );
         };
-        let size = std::str::from_utf8(size)
-            .ok()
-            .and_then(|size| size.parse::<u64>().ok());
-        if *kind == b"blob" && size.is_none() {
-            bail!(
-                "git could not read the size of base file `{}` from local objects",
-                terminal_safe(path_text)
-            );
-        }
-        let too_large = size.is_none_or(|size| size > MAX_REVISION_SOURCE_BYTES);
-        admitted.push(AdmittedEntry {
-            path_text: path_text.to_owned(),
-            relative,
-            kind: String::from_utf8_lossy(kind).into_owned(),
-            object: String::from_utf8_lossy(object).into_owned(),
-            too_large,
-        });
+        Ok(Some(AdmittedEntry {
+            path_text,
+            kind,
+            object,
+            size: fields.next(),
+        }))
     }
+    /// Run the visitor before reading another NUL-delimited listing record.
+    fn entries(
+        &self,
+        with_sizes: bool,
+        mut visit: impl FnMut(AdmittedEntry<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut command = git_at(&self.root);
+        command.args(["ls-tree", "-r", "-z"]);
+        if with_sizes {
+            command.arg("-l");
+        }
+        listing::visit(
+            command.arg("--").arg(&self.commit),
+            "listing the base revision's files",
+            |entry| {
+                if let Some(selected) = self.selected(entry, b"")? {
+                    visit(selected)?;
+                }
+                Ok(())
+            },
+        )
+    }
+}
 
+/// Deliver preflighted sources one at a time and count readable entries after a visitor stops.
+fn deliver_revision_sources(
+    roots: &SourceSelection,
+    mut oversized: impl FnMut(&str) -> Result<bool>,
+    mut visit: impl FnMut(RevisionSource) -> Result<bool>,
+) -> Result<usize> {
     let mut reader = None;
     let mut stopped = false;
     let mut unread = 0;
-    for AdmittedEntry {
-        path_text,
-        relative,
-        kind,
-        object,
-        too_large,
-    } in admitted
-    {
+    roots.entries(false, |entry| {
+        let AdmittedEntry {
+            path_text,
+            kind,
+            object,
+            ..
+        } = entry;
         // Skips and refusals are reported in listing order, exactly where the per-file read used
         // to report them, so stderr is unchanged.
         //
         // An admitted entry that is not a blob (a submodule gitlink named like a test file) is an
         // operational error, as an unreadable file always was: skipping it would leave a silent
         // gap that makes the gate more lenient than it claims.
-        if kind != "blob" {
+        if kind != b"blob" {
             bail!(
                 "git failed while reading base file `{}`: not a blob ({})",
-                terminal_safe(&path_text),
-                terminal_safe(&kind)
+                terminal_safe(path_text),
+                terminal_safe(&String::from_utf8_lossy(kind))
             );
         }
+        let too_large = oversized(path_text)?;
         if stopped {
             unread += usize::from(!too_large);
-            continue;
+            return Ok(());
         }
         if too_large {
             eprintln!(
                 "vitest-dedup: skipping {} in the base revision: exceeds the byte limit",
-                terminal_safe(&path_text)
+                terminal_safe(path_text)
             );
-            continue;
+            return Ok(());
         }
         if reader.is_none() {
-            reader = Some(BlobReader::spawn(root)?);
+            reader = Some(BlobReader::spawn(&roots.root)?);
         }
-        let blob = match reader.as_mut().expect("spawned above").read(&object) {
+        let blob = match reader
+            .as_mut()
+            .expect("spawned above")
+            .read(&String::from_utf8_lossy(object))
+        {
             Ok(blob) => blob,
             Err(error) => {
                 // Reap the process and keep what git said before reporting the failure.
@@ -636,7 +698,7 @@ pub fn revision_sources(
                     };
                     format!(
                         "git failed while reading base file `{}`{git}",
-                        terminal_safe(&path_text)
+                        terminal_safe(path_text)
                     )
                 });
             }
@@ -646,13 +708,17 @@ pub fn revision_sources(
             Err(_) => {
                 eprintln!(
                     "vitest-dedup: skipping {} in the base revision: not valid UTF-8",
-                    terminal_safe(&path_text)
+                    terminal_safe(path_text)
                 );
-                continue;
+                return Ok(());
             }
         };
-        stopped = !visit(RevisionSource { relative, content })?;
-    }
+        stopped = !visit(RevisionSource {
+            relative: path_text.into(),
+            content,
+        })?;
+        Ok(())
+    })?;
     if let Some(reader) = reader {
         reader.finish()?;
     }
@@ -687,15 +753,30 @@ struct BlobReader {
     stderr: Option<std::thread::JoinHandle<String>>,
 }
 
-/// One listing entry that passed admission, kept until the read loop reaches it so every skip
-/// and refusal is reported in listing order.
-struct AdmittedEntry {
-    path_text: String,
-    relative: PathBuf,
+/// Selected metadata borrowed from the current bounded listing record.
+struct AdmittedEntry<'a> {
+    path_text: &'a str,
     /// The object type `ls-tree` reported; anything but `blob` is refused in the read loop.
-    kind: String,
-    object: String,
-    too_large: bool,
+    kind: &'a [u8],
+    object: &'a [u8],
+    size: Option<&'a [u8]>,
+}
+
+impl AdmittedEntry<'_> {
+    /// Resolve a blob size during preflight, while Git can still inspect its object.
+    fn oversized(&self) -> Result<bool> {
+        let size = self
+            .size
+            .and_then(|raw| std::str::from_utf8(raw).ok())
+            .and_then(|text| text.parse::<u64>().ok())
+            .with_context(|| {
+                format!(
+                    "git could not read the size of base file `{}` from local objects",
+                    terminal_safe(self.path_text)
+                )
+            })?;
+        Ok(size > MAX_REVISION_SOURCE_BYTES)
+    }
 }
 
 /// How much of a child's stderr [`drain_stderr`] keeps for an error message: 64 KiB.
@@ -704,8 +785,10 @@ const MAX_KEPT_STDERR_BYTES: u64 = 64 * 1024;
 /// Reads `pipe` to its end on a separate thread and returns the first [`MAX_KEPT_STDERR_BYTES`]
 /// as text. Draining is what keeps the child from blocking on a full stderr pipe -- mid-batch or
 /// at exit -- while this side waits on stdout or `wait()`; the excess is discarded.
-fn drain_stderr(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
-    std::thread::spawn(move || {
+fn drain_stderr(
+    pipe: impl std::io::Read + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<String>> {
+    std::thread::Builder::new().spawn(move || {
         use std::io::Read;
         let mut pipe = pipe;
         let mut kept = Vec::new();
@@ -730,13 +813,19 @@ impl BlobReader {
             .with_context(|| "git failed to start reading the base revision's files")?;
         let input = child.stdin.take().context("git cat-file has no stdin")?;
         let output = child.stdout.take().context("git cat-file has no stdout")?;
-        let stderr = drain_stderr(child.stderr.take().context("git cat-file has no stderr")?);
-        Ok(Self {
+        let mut reader = Self {
             child,
             input: Some(input),
             output: std::io::BufReader::new(output),
-            stderr: Some(stderr),
-        })
+            stderr: None,
+        };
+        let pipe = reader
+            .child
+            .stderr
+            .take()
+            .context("git cat-file has no stderr")?;
+        reader.stderr = Some(drain_stderr(pipe).context("starting git cat-file's stderr reader")?);
+        Ok(reader)
     }
 
     /// Returns the bytes of blob `object`. A missing object, a non-blob, or the process ending
@@ -860,18 +949,23 @@ pub struct InlineSuppression {
 /// over-suppression of one finding, not a false merge. `path` must already be relativized (the
 /// caller in `main` uses the same `relativize_test_path` the findings' locations go through).
 pub fn scan_inline_suppressions(source: &str, path: PathBuf) -> Vec<InlineSuppression> {
-    let mut suppressions = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(INLINE_SUPPRESSION_DIRECTIVE) {
-            suppressions.push(InlineSuppression {
-                path: path.clone(),
-                line: (index + 1) as u32,
-                reason: rest.trim().to_string(),
-            });
-        }
-    }
-    suppressions
+    inline_directives(source)
+        .map(|(line, reason)| InlineSuppression {
+            path: path.clone(),
+            line,
+            reason: reason.to_owned(),
+        })
+        .collect()
+}
+
+/// Recognize a directive once for both the public scanner and the retained run index.
+fn inline_directives(source: &str) -> impl Iterator<Item = (u32, &str)> {
+    source.lines().enumerate().filter_map(|(index, line)| {
+        let reason = line
+            .trim_start()
+            .strip_prefix(INLINE_SUPPRESSION_DIRECTIVE)?;
+        Some(((index + 1) as u32, reason.trim()))
+    })
 }
 
 /// Removes every finding with at least one participant suppressed by a directive, returning how
@@ -895,39 +989,82 @@ pub fn apply_inline_suppressions(
     if suppressions.is_empty() {
         return 0;
     }
-    let index = InlineSuppressionIndex::new(suppressions);
-    let suppressed = |location: &Location| index.contains(location);
-    let before = findings.len();
-    findings.retain(|finding| !finding.locations.iter().any(suppressed));
-    // A kept finding can still stand for a suppressed test it does not list, such as a
-    // declaration reduced behind another or a test inside a suite copy: that case is not charged.
-    for finding in findings.iter_mut() {
-        finding.cases.retain(|(location, ..)| !suppressed(location));
-        if let Some(covers) = &mut finding.covers {
-            covers.cases.retain(|(location, ..)| !suppressed(location));
-        }
-    }
-    before - findings.len()
+    InlineSuppressionIndex::new(suppressions).apply(findings)
 }
 
-/// Indexes suppressed source lines shared by suite coverage and final report modes.
-pub(crate) struct InlineSuppressionIndex<'a>(BTreeSet<(&'a Path, u32)>);
+/// Indexes suppressed declaration lines for suite coverage and final reporting.
+#[derive(Default)]
+pub struct InlineSuppressionIndex(crate::memory::RetainedMap<PathBuf, Box<[u32]>>);
 
-impl<'a> InlineSuppressionIndex<'a> {
+impl crate::memory::HeapBytes for InlineSuppressionIndex {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
+}
+
+impl InlineSuppressionIndex {
+    /// Filter findings using the index already retained for this analysis.
+    pub fn apply(&self, findings: &mut Vec<Finding>) -> usize {
+        if self.0.is_empty() {
+            return 0;
+        }
+        let suppressed = |location: &Location| self.contains(location);
+        let before = findings.len();
+        findings.retain(|finding| !finding.locations.iter().any(suppressed));
+        // A kept finding can still stand for a suppressed test it does not list, such as a
+        // declaration reduced behind another or a test inside a suite copy: that case is not charged.
+        for finding in findings.iter_mut() {
+            finding.cases.retain(|(location, ..)| !suppressed(location));
+            if let Some(covers) = &mut finding.covers {
+                covers.cases.retain(|(location, ..)| !suppressed(location));
+            }
+        }
+        before - findings.len()
+    }
+
     /// Records the declaration line immediately following each directive.
-    pub(crate) fn new(suppressions: &'a [InlineSuppression]) -> Self {
-        Self(
-            suppressions
+    pub(crate) fn new(suppressions: &[InlineSuppression]) -> Self {
+        let mut by_path = BTreeMap::<&Path, BTreeSet<u32>>::new();
+        for directive in suppressions {
+            if let Some(line) = directive.line.checked_add(1) {
+                by_path.entry(&directive.path).or_default().insert(line);
+            }
+        }
+        let mut index = Self::default();
+        for (path, lines) in by_path {
+            index.0.insert(path.to_owned(), lines.into_iter().collect());
+        }
+        index
+    }
+
+    /// Retain just the declaration line for each directive, sharing one path per source.
+    pub fn scan(&mut self, source: &str, path: &Path) {
+        let mut lines: Vec<_> = inline_directives(source)
+            .filter_map(|(line, _)| line.checked_add(1))
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let path = path.to_owned();
+        if let Some(previous) = self.0.get(&path) {
+            if lines
                 .iter()
-                .filter_map(|item| Some((item.path.as_path(), item.line.checked_add(1)?)))
-                .collect(),
-        )
+                .all(|line| previous.binary_search(line).is_ok())
+            {
+                return;
+            }
+            lines.extend_from_slice(previous);
+            lines.sort_unstable();
+            lines.dedup();
+        }
+        self.0.insert(path, lines.into_boxed_slice());
     }
 
     /// Whether a declaration location has an inline directive.
     pub(crate) fn contains(&self, location: &Location) -> bool {
         self.0
-            .contains(&(location.path.as_path(), location.span.start.line))
+            .get(&location.path)
+            .is_some_and(|lines| lines.binary_search(&location.span.start.line).is_ok())
     }
 }
 
@@ -1089,6 +1226,52 @@ fn git_worktree_at(root: &Path) -> Result<Command> {
 /// finding and reports a clean run over a repository nobody looked at. That is the exact false
 /// clean this module exists to prevent, so each is an operational error (exit 2).
 pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
+    let budget = crate::memory::DEFAULT_MEMORY_BUDGET_MIB * 1024 * 1024;
+    Ok(changed_files_since_with_budget(root, base, Some(budget))?.paths)
+}
+
+/// A complete changed-file scope and its estimated retained path and tree storage.
+#[derive(Debug, Default)]
+pub struct ChangedFiles {
+    /// Paths relative to the analysis root, including untracked files.
+    pub paths: BTreeSet<PathBuf>,
+    /// Path capacities and ordered-set entry allowances, charged once per distinct member.
+    pub retained_bytes: usize,
+}
+
+impl ChangedFiles {
+    /// Admit one Git path, charging its storage only when it first enters the scope.
+    fn admit(&mut self, bytes: &[u8], budget: Option<u64>) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let path = path_from_git_bytes(bytes)?;
+        if self.paths.contains(&path) {
+            return Ok(());
+        }
+        // Allow room for the key, spare ordered-set slots and node links even for short names.
+        let charge = path.capacity() + 2 * (size_of::<PathBuf>() + size_of::<usize>());
+        let retained = self.retained_bytes.saturating_add(charge);
+        if budget.is_some_and(|limit| retained as u64 > limit) {
+            bail!("--changed-since path listing exceeds the memory budget; raise --max-memory or use --no-memory-cap");
+        }
+        self.paths.insert(path);
+        self.retained_bytes = retained;
+        Ok(())
+    }
+}
+
+/// Stream tracked and untracked path records against a single byte budget.
+///
+/// # Errors
+///
+/// Returns the same repository and comparison errors as [`changed_files_since`]. Refuses
+/// the whole scope if any record is incomplete or the combined listing exceeds `budget`.
+pub fn changed_files_since_with_budget(
+    root: &Path,
+    base: &str,
+    budget: Option<u64>,
+) -> Result<ChangedFiles> {
     if base.trim().is_empty() || base.starts_with('-') {
         bail!("invalid --changed-since revision `{}`", terminal_safe(base));
     }
@@ -1096,9 +1279,12 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>>
     ensure_not_shallow(root, "--changed-since")?;
     let commit = resolve_commit(root, base, "--changed-since")?;
 
-    let mut changed = git_paths(
-        root,
-        &[
+    let mut changed = ChangedFiles::default();
+    let mut admit = |bytes: &[u8]| changed.admit(bytes, budget);
+    listing::visit(
+        git_worktree_at(root)?.args([
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -1109,14 +1295,23 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>>
             "--diff-filter=ACMR",
             &commit,
             "--",
-        ],
+        ]),
         "listing files changed since the --changed-since revision",
+        &mut admit,
     )?;
-    changed.extend(git_paths(
-        root,
-        &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+    listing::visit(
+        git_at(root).args([
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ]),
         "listing untracked files for --changed-since",
-    )?);
+        admit,
+    )?;
     Ok(changed)
 }
 
@@ -1191,34 +1386,6 @@ pub(crate) fn resolve_commit(root: &Path, base: &str, flag: &str) -> Result<Stri
         );
     }
     Ok(oid)
-}
-
-/// Runs a `-z`-terminated path-listing git command and decodes its output.
-fn git_paths(root: &Path, arguments: &[&str], what: &str) -> Result<BTreeSet<PathBuf>> {
-    let mut command = if arguments.first() == Some(&"diff") {
-        git_worktree_at(root)?
-    } else {
-        git_at(root)
-    };
-    let output = command
-        // NUL-delimited callers request raw names with `-z`; quotePath does not affect those
-        // names. Keep the explicit setting for any non-NUL output from this helper.
-        .args(["-c", "core.quotePath=false"])
-        .args(arguments)
-        .output()
-        .with_context(|| format!("failed to run git while {what}"))?;
-    if !output.status.success() {
-        bail!(
-            "git failed while {what}: {}",
-            terminal_safe(String::from_utf8_lossy(&output.stderr).trim())
-        );
-    }
-    output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(path_from_git_bytes)
-        .collect()
 }
 
 #[cfg(unix)]

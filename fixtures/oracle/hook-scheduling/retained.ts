@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from 'vitest';
 let ready = 0;
 /** Registers synchronous setup and its observable test. */
 export function install() {
-  beforeEach(() => { ready = 1; });
+  /* 🪝 */ beforeEach(() => { ready = 1; });
   beforeEach(() => { ready = 1; });
   test('retained', () => { expect(ready).toBe(1); });
 }

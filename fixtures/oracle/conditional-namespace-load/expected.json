@@ -1,0 +1,29 @@
+{
+  "files": {
+    "conditional.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "empty-export.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "eager-glob.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} }
+  },
+  "knownSites": [{
+    "path": "eager-glob.test.ts",
+    "kind": "missing-site",
+    "item": "test@null",
+    "reason": "The eager glob adds a dependency before test collection.",
+    "waitsOn": "proving dependencies added by the runtime transform"
+  }],
+  "knownTitles": [{
+    "path": "eager-glob.test.ts",
+    "kind": "missing-test",
+    "item": "selected helper case",
+    "reason": "The added dependency can interrupt module evaluation before the helper is loaded.",
+    "waitsOn": "proving dependencies added by the runtime transform"
+  }]
+}
