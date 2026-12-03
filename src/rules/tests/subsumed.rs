@@ -61,6 +61,60 @@ fn larger_first_keeps_smaller_participant_first() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].titles, ["t2", "t1"]);
     assert_eq!(findings[0].locations[0].span.start.line, 2);
+    let lines: Vec<_> = findings[0]
+        .cases
+        .iter()
+        .map(|case| case.0.span.start.line)
+        .collect();
+    assert_eq!(lines, [1, 2]);
+}
+
+/// An interrupted table comparison retains exactly the distinct rows already proved.
+#[test]
+fn repeated_claims_keep_matched_rows_at_each_trace_cutoff() {
+    let mut table = Vec::new();
+    for (line, trace) in [(1, &[1, 2][..]), (2, &[1][..])] {
+        for row in 0..2 {
+            table.push(TestCase {
+                row: Some(row),
+                ..sample(line, trace)
+            });
+        }
+    }
+    let files = [file("rows.test.ts", table)];
+    let config = config_with(&[(Rule::SubsumedTest, Severity::Error)]);
+    let expected = [(1, Some(0)), (1, Some(1)), (2, Some(0)), (2, Some(1))];
+    for (limit, selected) in [
+        (0, &[][..]),
+        (2, &[0, 2]),
+        (4, &[0, 2, 3]),
+        (8, &[0, 1, 2, 3]),
+    ] {
+        let mut findings = Vec::new();
+        let complete = crate::rules::subsumed::run(
+            &files,
+            &config,
+            &mut PairBudget::new(8),
+            &mut PairBudget::new(limit),
+            &mut findings,
+        );
+        assert_eq!(complete, limit == 8);
+        assert_eq!(findings.len(), usize::from(limit != 0));
+        if let Some(finding) = findings.first() {
+            let actual: Vec<_> = finding
+                .cases
+                .iter()
+                .map(|case| (case.0.span.start.line, case.1))
+                .collect();
+            assert_eq!(
+                actual,
+                selected
+                    .iter()
+                    .map(|&index| expected[index])
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
 
 /// Order, multiplicity, strictness and a changed event each constrain the relation.
