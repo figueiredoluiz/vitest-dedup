@@ -66,16 +66,26 @@ pub struct Parsed {
     pub parse_errors: usize,
     /// Whether the bounded syntax checks support the isolated module evaluation proof.
     pub(crate) module_syntax_proved: bool,
-    /// Start offset of the sole bare import in a module with proved syntax.
-    pub(crate) bare_import: Option<u32>,
+    /// Sorted start offsets of bare side-effect imports in a module with proved syntax.
+    pub(crate) bare_imports: Vec<u32>,
 }
 
 impl Parsed {
+    /// Whether `start` is the span start of a bare side-effect import (`import './dep'`).
+    pub(crate) fn is_bare_import(&self, start: u32) -> bool {
+        self.bare_imports.binary_search(&start).is_ok()
+    }
+
     /// Bound retained proof syntax/scopes, reserving all possible receiver-memo entries too.
     pub(crate) fn proof_bytes(&self) -> usize {
         self.tree
             .proof_bytes()
             .saturating_add(self.scopes.proof_bytes())
+            .saturating_add(
+                self.bare_imports
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
             .saturating_add(
                 self.tree
                     .nodes()
@@ -172,6 +182,18 @@ impl Lines {
             .count();
         (line, column as u32 + 1)
     }
+}
+
+// Unproved dependencies skip the relative-source uniqueness check at their link admission, and
+// candidate-less roots skip the transform-config lookup, so the corpus tests can bound how often
+// this metadata work runs. Thread-local like the other analysis counters, so parallel tests never
+// count each other's work.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNIQUE_RELATIVE_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(crate) static TRANSFORM_KNOWN_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@
 
 use super::reach::ReachIndex;
 use super::{
-    Escape, Export, InPlaceMock, Inventory, Label, Modules, ProjectImports, Provenance, Reach,
-    Setting, Site, SiteKind, ON_LOAD, UNREADABLE_FIXTURE,
+    ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, ModuleExports, Modules,
+    ProjectImports, Provenance, Reach, Setting, Site, SiteKind, ON_LOAD, UNREADABLE_FIXTURE,
 };
 use crate::framework::{Chain, Formatting, Mocking, Registers};
 use crate::lang::{
@@ -13,11 +13,6 @@ use crate::lang::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-
-/// A direct selected test under the single-helper module proof.
-const SELECTED_LOAD: &str = "\0selected-load";
-/// That selected test reached through the barrel's sole namespace re-export.
-const SELECTED_NAMESPACE_LOAD: &str = "\0selected-namespace-load";
 
 #[cfg(test)]
 thread_local! {
@@ -180,7 +175,13 @@ struct Module<'s> {
     dead_chains: std::cell::RefCell<HashSet<NodeId>>,
     /// An imported registration API was built with a fixture value this core cannot model.
     imported_unreadable_fixture: bool,
-    /// An isolated side-effect import that may reach a selected test through a namespace.
+    /// Static module links proved erased or resolved to a safe project dependency.
+    safe_links: HashSet<NodeId>,
+    /// Single-provider conditional load forwarded through runtime imports in a dependency.
+    conditional_dependency: ConditionalLoad,
+    /// Combined conditional load state observed across root imports.
+    root_conditional: ConditionalLoad,
+    /// The single root import that evaluates the proved conditional namespace helper.
     selected_namespace_import: Option<NodeId>,
 }
 
@@ -194,7 +195,7 @@ pub(super) fn analyse(
     modules: &mut Modules,
     depth: usize,
     imports: &mut ProjectImports,
-) -> (Inventory, HashMap<String, Export>) {
+) -> (Inventory, ModuleExports) {
     let mut module = Module {
         path,
         source,
@@ -218,6 +219,9 @@ pub(super) fn analyse(
         scanning: std::cell::Cell::new(false),
         dead_chains: std::cell::RefCell::default(),
         imported_unreadable_fixture: false,
+        safe_links: HashSet::new(),
+        conditional_dependency: ConditionalLoad::None,
+        root_conditional: ConditionalLoad::None,
         selected_namespace_import: None,
     };
     module.redeclared = module.redeclarations();
@@ -228,7 +232,11 @@ pub(super) fn analyse(
     module.alias_phase = AliasPhase::Settled;
     let inline_builder_load = module.collect_stored_sequence_task_calls(&mut stored_builders);
     let found = module.registrations();
-    let mut exports = module.exports(modules, depth, &found, imports, &stored_builders);
+    let ModuleExports {
+        names: mut exports,
+        mut conditional,
+        ..
+    } = module.exports(modules, depth, &found, imports, &stored_builders);
     if imported_eager_load
         || inline_builder_load
         || found.iter().any(|(call, _, kind, ..)| {
@@ -253,24 +261,65 @@ pub(super) fn analyse(
             exports.insert(ON_LOAD.to_owned(), Export::Wrapper(Reach::Tasks));
         }
     }
-    if depth > 0
+    let non_hoisted_mock = module.non_hoisted_mock();
+    let in_place_mocks = module.in_place_mocks();
+    let selected_tests = (!non_hoisted_mock
+        && in_place_mocks.is_empty()
+        && !module.has_untracked_loads()
+        && module.framework_mocking_uses_are_tracked())
+    .then(|| module.selected_module_tests())
+    .flatten();
+    // A load provider and a root with a namespace-load candidate must prove their transform
+    // config — the same signals the candidate-gated checks before this proof used. Every other
+    // module is re-checked when a link admission consumes it, so inert dependencies (?raw
+    // assets, plain barrels) never read a config their proof cannot need.
+    let provider = depth > 0
         && exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
-        && module.selected_module_tests(None) == Some(true)
-        && modules.sources.transform_config_known(path)
-    {
-        exports.insert(SELECTED_LOAD.to_owned(), Export::EagerLoad);
+        && selected_tests == Some(true);
+    let transform_needed = provider
+        || (module.root_conditional
+            == (ConditionalLoad::One {
+                through_namespace: true,
+            })
+            && module.selected_namespace_import.is_some());
+    let transform_known = !transform_needed || modules.sources.transform_config_known(path);
+    let safe_dependency = selected_tests.is_some() && transform_known;
+    if depth > 0 && safe_dependency {
+        conditional = conditional.merge(module.conditional_dependency);
+        if exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
+            && selected_tests == Some(true)
+        {
+            conditional = conditional.merge(ConditionalLoad::One {
+                through_namespace: false,
+            });
+        }
+    } else {
+        if depth == 0 {
+            // Providers reached only through admitted root-level star re-exports count toward
+            // the single-provider check even though no import statement records them.
+            module.root_conditional = module.root_conditional.merge(conditional);
+            if module.root_conditional == ConditionalLoad::Multiple {
+                module.selected_namespace_import = None;
+            }
+        }
+        conditional = ConditionalLoad::None;
     }
-    if let Some(import) = module.selected_namespace_import {
-        if module.selected_module_tests(Some(import)).is_some()
-            && crate::framework::vitest::config::default_module_collection(
+    if depth == 0
+        && safe_dependency
+        && module.root_conditional
+            == (ConditionalLoad::One {
+                through_namespace: true,
+            })
+    {
+        if let Some(import) = module.selected_namespace_import {
+            if crate::framework::vitest::config::default_module_collection(
                 path,
                 setting.root,
                 source,
                 &modules.sources,
-            )
-            && modules.sources.transform_config_known(path)
-        {
-            module.loads.push(module.tree.span(import).start);
+            ) {
+                module.loads.push(module.tree.span(import).start);
+            }
         }
     }
     let calls: HashMap<NodeId, SiteKind> = found
@@ -322,8 +371,8 @@ pub(super) fn analyse(
         imports_limited: modules.work.refusal.is_some(),
         import_limit: modules.work.refusal.clone(),
         direct_eval: module.evaluates,
-        non_hoisted_mock: module.non_hoisted_mock(),
-        in_place_mocks: module.in_place_mocks(),
+        non_hoisted_mock,
+        in_place_mocks,
         unreadable_mock_factory: module.unreadable_mock_factory(),
         unreadable_fixture,
         setup_access: super::setup_access(parsed, setting),
@@ -342,7 +391,14 @@ pub(super) fn analyse(
             }
         }
     }
-    (inventory, exports)
+    (
+        inventory,
+        ModuleExports {
+            names: exports,
+            conditional,
+            safe_dependency,
+        },
+    )
 }
 
 /// A registering call: node, span, kind, chain and provenance.
@@ -1517,31 +1573,62 @@ impl<'s> Module<'s> {
             };
             let api = self.setting.dialect.is_api_module(source);
             let specifiers = tree.list(statement, "specifiers");
+            let offset = tree.span(statement).start;
             if !api && !self.import_retained(&specifiers, modules) {
+                self.safe_links.insert(statement);
                 continue;
             }
-            let wrapper_exports = if api {
+            let proof = if api {
                 None
             } else {
                 modules.project_exports(self.path, source, self.setting, depth + 1, imports)
             };
+            let (wrapper_exports, conditional) = if let Some(proof) = proof {
+                let empty_named = specifiers.is_empty() && !self.parsed.is_bare_import(offset);
+                // A cached summary computed before this module was a candidate re-checks its
+                // transform config here, where the link finally depends on it. Only a fully
+                // admitted edge may carry the dependency's conditional into this module's own:
+                // an edge that cannot be proved says nothing about who registers behind it.
+                let admitted = imports.last_unique_relative
+                    && proof.safe_dependency
+                    && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                        modules.sources.transform_config_known(dependency)
+                    })
+                    && !empty_named;
+                if admitted {
+                    self.safe_links.insert(statement);
+                }
+                let conditional = proof.conditional;
+                (Some(proof.names), conditional)
+            } else {
+                (None, ConditionalLoad::None)
+            };
+            let load = wrapper_exports
+                .as_ref()
+                .and_then(|exports| exports.get(ON_LOAD).copied());
+            if depth == 0 {
+                if conditional != ConditionalLoad::None {
+                    self.root_conditional = self.root_conditional.merge(conditional);
+                    if load.is_none()
+                        && self.root_conditional
+                            == (ConditionalLoad::One {
+                                through_namespace: true,
+                            })
+                    {
+                        self.selected_namespace_import = Some(statement);
+                    } else if self.root_conditional == ConditionalLoad::Multiple {
+                        self.selected_namespace_import = None;
+                    }
+                }
+            } else {
+                self.conditional_dependency = self.conditional_dependency.merge(conditional);
+            }
             if !api && wrapper_exports.as_ref().is_none_or(HashMap::is_empty) {
                 continue;
             }
-            if let Some(load) = wrapper_exports
-                .as_ref()
-                .and_then(|exports| exports.get(ON_LOAD))
-            {
-                self.loads.push(tree.span(statement).start);
-                eager_dependency |= *load == Export::EagerLoad;
-            } else if depth == 0
-                && self.parsed.bare_import == Some(tree.span(statement).start)
-                && wrapper_exports.as_ref().is_some_and(|exports| {
-                    exports.get(SELECTED_NAMESPACE_LOAD) == Some(&Export::EagerLoad)
-                })
-                && modules.unique_relative_import(self.path, source, self.setting, imports)
-            {
-                self.selected_namespace_import = Some(statement);
+            if let Some(load) = load {
+                self.loads.push(offset);
+                eager_dependency |= load == Export::EagerLoad;
             }
             for specifier in specifiers.into_iter().flatten() {
                 if tree.text(specifier, "importKind") == Some("type") {
@@ -1734,37 +1821,68 @@ impl<'s> Module<'s> {
         let metadata_reads = tree.nodes().filter(|&read| {
             self.setting.dialect.in_source_member.is_some() && self.is_import_meta(read)
         });
-        self.registration_reads().chain(metadata_reads).all(|read| {
-            let (value, role) = self.registration_read_use(read);
-            let Some(use_site) = tree.parent(value) else {
-                return false;
-            };
-            match role {
-                ValueRole::Callee(CalleeLinkKind::Call | CalleeLinkKind::Tagged) => {
-                    tree.inner(value) == read || self.registration_member_path_is_known(value)
-                }
-                ValueRole::Initializer => tree
-                    .child(use_site, "id")
-                    .filter(|&id| tree.kind(id) == "Identifier")
-                    .and_then(|id| self.declares(id))
-                    .is_some_and(|symbol| self.origins.contains_key(&symbol)),
-                ValueRole::UnaryOperand => {
-                    matches!(
-                        tree.text(use_site, "operator"),
-                        Some("typeof" | "void" | "!")
-                    )
-                }
-                ValueRole::Other if tree.kind(use_site) == "IfStatement" => {
-                    self.is_import_meta(read)
-                        && tree.child(use_site, "test") == Some(value)
-                        && matches!(
-                            self.root_origin(tree.inner(value)),
-                            Some((Origin::Namespace, _))
-                        )
-                }
-                _ => false,
+        self.registration_reads()
+            .chain(metadata_reads)
+            .all(|read| self.registration_receiver_use_is_tracked(read))
+    }
+
+    /// Require tracked uses of the mocking receiver and framework namespaces that expose it.
+    fn framework_mocking_uses_are_tracked(&self) -> bool {
+        self.mocking_receivers_have_tracked_uses()
+            && self
+                .registration_reads()
+                .filter(|&read| matches!(self.root_origin(read), Some((Origin::Namespace, _))))
+                .all(|read| self.registration_receiver_use_is_tracked(read))
+    }
+
+    /// Whether evaluation may run hoisted calls or loads outside the static dependency proof.
+    fn has_untracked_loads(&self) -> bool {
+        self.tree
+            .nodes()
+            .any(|node| self.hoisted_by_spelling(node) || self.untracked_runtime_access(node))
+    }
+
+    /// Whether this read keeps the framework receiver within the understood uses.
+    fn registration_receiver_use_is_tracked(&self, read: NodeId) -> bool {
+        let tree = self.tree;
+        let (value, role) = self.registration_read_use(read);
+        let Some(use_site) = tree.parent(value) else {
+            return false;
+        };
+        match role {
+            ValueRole::Callee(CalleeLinkKind::Call | CalleeLinkKind::Tagged) => {
+                tree.inner(value) == read || self.registration_member_path_is_known(value)
             }
-        })
+            ValueRole::Initializer => {
+                let exports_namespace =
+                    matches!(self.root_origin(read), Some((Origin::Namespace, _)))
+                        && tree.parent(use_site).is_some_and(|decl| {
+                            tree.parent(decl)
+                                .is_some_and(|parent| tree.kind(parent) == "ExportNamedDeclaration")
+                        });
+                !exports_namespace
+                    && tree
+                        .child(use_site, "id")
+                        .filter(|&id| tree.kind(id) == "Identifier")
+                        .and_then(|id| self.declares(id))
+                        .is_some_and(|symbol| self.origins.contains_key(&symbol))
+            }
+            ValueRole::UnaryOperand => {
+                matches!(
+                    tree.text(use_site, "operator"),
+                    Some("typeof" | "void" | "!")
+                )
+            }
+            ValueRole::Other if tree.kind(use_site) == "IfStatement" => {
+                self.is_import_meta(read)
+                    && tree.child(use_site, "test") == Some(value)
+                    && matches!(
+                        self.root_origin(tree.inner(value)),
+                        Some((Origin::Namespace, _))
+                    )
+            }
+            _ => false,
+        }
     }
 
     /// A call must use a known registration path or select an assertion from the namespace.
@@ -1856,7 +1974,12 @@ impl<'s> Module<'s> {
             && tree
                 .child(parent, "init")
                 .is_some_and(|init| tree.inner(init) == read)
-            && tree.parent(parent).and_then(|decl| tree.text(decl, "kind")) == Some("const")
+            && tree.parent(parent).is_some_and(|decl| {
+                tree.text(decl, "kind") == Some("const")
+                    && !tree
+                        .parent(decl)
+                        .is_some_and(|enclosing| tree.kind(enclosing) == "ExportNamedDeclaration")
+            })
         {
             let Some(symbol) = tree
                 .child(parent, "id")
@@ -1914,6 +2037,14 @@ impl<'s> Module<'s> {
                     builder_provider.is_none() || tree.text(source, "value") != builder_provider
                 })
             }
+            _ => self.untracked_runtime_access(node),
+        }
+    }
+
+    /// Whether a load or global access can change the framework outside the static proof.
+    fn untracked_runtime_access(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        match tree.kind(node) {
             "ImportExpression" => {
                 !tree
                     .child(node, "source")
@@ -2065,8 +2196,8 @@ impl<'s> Module<'s> {
             )
     }
 
-    /// Prove evaluation of a simple test module with at most the one allowed project link.
-    fn selected_module_tests(&self, project_import: Option<NodeId>) -> Option<bool> {
+    /// Prove evaluation of a module with admitted framework and safe static project links.
+    fn selected_module_tests(&self) -> Option<bool> {
         if self.evaluates
             || self.setting.globals
             || !self.parsed.module_syntax_proved
@@ -2078,7 +2209,9 @@ impl<'s> Module<'s> {
             self.tree,
             &self.parsed.scopes,
             |statement| {
-                Some(statement) == project_import || self.named_framework_test_import(statement)
+                self.safe_links.contains(&statement)
+                    || (self.tree.kind(statement) == "ImportDeclaration"
+                        && self.named_framework_test_import(statement))
             },
             |expression| self.plain_test_call(expression),
         )
@@ -3206,13 +3339,13 @@ impl<'s> Module<'s> {
 
     /// Export names whose value registers when called, with what each may register.
     fn exports(
-        &self,
+        &mut self,
         modules: &mut Modules,
         depth: usize,
         found: &[Found],
         imports: &mut ProjectImports,
         stored_builders: &HashSet<SymbolId>,
-    ) -> HashMap<String, Export> {
+    ) -> ModuleExports {
         let tree = self.tree;
         let reaches = ReachIndex::new(found.iter().map(|(_, span, kind, ..)| (*span, *kind)));
         let spelled = self.spelled_exports();
@@ -3221,6 +3354,8 @@ impl<'s> Module<'s> {
         let mut stars = 0;
         let mut star_exports: HashMap<String, Export> = HashMap::new();
         let mut exports: HashMap<String, Export> = HashMap::new();
+        let mut conditional = ConditionalLoad::None;
+        let mut safe_export_links = Vec::new();
         let mut add = |name: String, export: Export| {
             if export == Export::StoredSequenceBuilder
                 && (name == "default" || name.starts_with('\0'))
@@ -3257,13 +3392,6 @@ impl<'s> Module<'s> {
             })
         };
         let body = tree.list(tree.root(), "body");
-        // An empty statement and an empty local export evaluate nothing.
-        let mut runtime = body.iter().flatten().copied().filter(|&statement| {
-            !tree.erased_declaration(statement)
-                && !matches!(tree.kind(statement), "EmptyStatement")
-                && !tree.empty_export(statement)
-        });
-        let sole_runtime_statement = runtime.next().filter(|_| runtime.next().is_none());
         for statement in body.into_iter().flatten() {
             if type_only(tree, statement) {
                 continue;
@@ -3278,6 +3406,7 @@ impl<'s> Module<'s> {
                         // Inline types are erased by the transform. An explicit empty list
                         // retains the dependency load.
                         if named.is_empty() && !tree.list(statement, "specifiers").is_empty() {
+                            safe_export_links.push(statement);
                             continue;
                         }
                         if let Some(module) =
@@ -3308,14 +3437,26 @@ impl<'s> Module<'s> {
                         ) else {
                             continue;
                         };
-                        if let Some(&load) = theirs.get(ON_LOAD) {
+                        let admitted_edge = imports.last_unique_relative
+                            && theirs.safe_dependency
+                            && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                                modules.sources.transform_config_known(dependency)
+                            });
+                        if admitted_edge {
+                            safe_export_links.push(statement);
+                        }
+                        if let Some(&load) = theirs.names.get(ON_LOAD) {
                             add(ON_LOAD.to_owned(), load);
+                        }
+                        // Providers behind an edge this proof cannot admit stay uncounted.
+                        if admitted_edge {
+                            conditional = conditional.merge(theirs.conditional);
                         }
                         for (local, exported) in named {
                             let local = export_name(tree, local);
                             let exported = export_name(tree, exported);
                             if let Some(&export) =
-                                theirs.get(&local).filter(|&&export| match export {
+                                theirs.names.get(&local).filter(|&&export| match export {
                                     Export::StoredSequenceBuilder => {
                                         self.isolated_builder_dependency() == Some(source)
                                     }
@@ -3325,7 +3466,10 @@ impl<'s> Module<'s> {
                             {
                                 add(exported.clone(), export);
                             }
-                            if theirs.contains_key(&unreadable_fixture_export(&local)) {
+                            if theirs
+                                .names
+                                .contains_key(&unreadable_fixture_export(&local))
+                            {
                                 add(
                                     unreadable_fixture_export(&exported),
                                     Export::Wrapper(Reach::Tasks),
@@ -3406,28 +3550,27 @@ impl<'s> Module<'s> {
                         if dialect.is_api_module(source) {
                             add(export_name(tree, name), Export::Namespace);
                         } else if depth > 0 {
-                            if let Some(exports) = modules.project_exports(
+                            if let Some(theirs) = modules.project_exports(
                                 self.path,
                                 source,
                                 self.setting,
                                 depth + 1,
                                 imports,
                             ) {
+                                let admitted_edge = imports.last_unique_relative
+                                    && theirs.safe_dependency
+                                    && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                                        modules.sources.transform_config_known(dependency)
+                                    });
+                                if admitted_edge {
+                                    safe_export_links.push(statement);
+                                }
                                 // Namespace members still need their own callability proof.
-                                if exports.get(ON_LOAD) == Some(&Export::EagerLoad) {
+                                if theirs.names.get(ON_LOAD) == Some(&Export::EagerLoad) {
                                     add(ON_LOAD.to_owned(), Export::EagerLoad);
-                                } else if exports.get(SELECTED_LOAD) == Some(&Export::EagerLoad)
-                                    && self.parsed.module_syntax_proved
-                                    && sole_runtime_statement == Some(statement)
-                                    && modules.sources.transform_config_known(self.path)
-                                    && modules.unique_relative_import(
-                                        self.path,
-                                        source,
-                                        self.setting,
-                                        imports,
-                                    )
-                                {
-                                    add(SELECTED_NAMESPACE_LOAD.to_owned(), Export::EagerLoad);
+                                } else if admitted_edge {
+                                    conditional =
+                                        conditional.merge(theirs.conditional.through_namespace());
                                 }
                             }
                         }
@@ -3453,14 +3596,24 @@ impl<'s> Module<'s> {
                     } else {
                         modules
                             .project_exports(self.path, source, self.setting, depth + 1, imports)
+                            .map(|proof| {
+                                let admitted_edge = imports.last_unique_relative
+                                    && proof.safe_dependency
+                                    && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                                        modules.sources.transform_config_known(dependency)
+                                    });
+                                if admitted_edge {
+                                    safe_export_links.push(statement);
+                                }
+                                // Providers behind an unproved star edge stay uncounted.
+                                if admitted_edge {
+                                    conditional = conditional.merge(proof.conditional);
+                                }
+                                proof.names
+                            })
                             .unwrap_or_default()
                     };
                     for (name, export) in theirs {
-                        if export == Export::EagerLoad
-                            && matches!(name.as_str(), SELECTED_LOAD | SELECTED_NAMESPACE_LOAD)
-                        {
-                            continue;
-                        }
                         if export != Export::StoredSequenceBuilder
                             && name != "default"
                             && name != unreadable_fixture_export("default")
@@ -3485,7 +3638,12 @@ impl<'s> Module<'s> {
             exports.insert(ON_LOAD.to_owned(), Export::EagerLoad);
         }
         star_exports.extend(exports);
-        star_exports
+        self.safe_links.extend(safe_export_links);
+        ModuleExports {
+            names: star_exports,
+            conditional,
+            safe_dependency: false,
+        }
     }
 
     /// The lexical facts around a site, innermost first.

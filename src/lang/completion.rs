@@ -36,15 +36,16 @@ pub fn completes_inertly(tree: &Tree, scopes: &Scopes, statement: NodeId) -> boo
     Evaluator { tree, scopes }.completes_inertly(statement)
 }
 
-/// Prove a module completes with only inert statements and admitted imports and expressions.
-/// Report whether it evaluates an admitted expression inside a statically selected if arm.
+/// Prove a module completes with only inert statements, safe top-level declarations, and admitted
+/// module links and expressions. Report whether it evaluates an admitted expression inside a
+/// statically selected if arm.
 pub(crate) fn selected_module_expression(
     tree: &Tree,
     scopes: &Scopes,
-    permits_import: impl Fn(NodeId) -> bool,
+    permits_link: impl Fn(NodeId) -> bool,
     permits_expression: impl Fn(NodeId) -> bool,
 ) -> Option<bool> {
-    // An unselected arm can still add a binding to the module's scope.
+    // Reject hoisted bindings in branches and reserved double-underscore module bindings.
     if scopes.symbols().any(|id| {
         let symbol = scopes.symbol(id);
         symbol.top_level
@@ -53,6 +54,7 @@ pub(crate) fn selected_module_expression(
                 !std::iter::once(declaration)
                     .chain(tree.ancestors(declaration))
                     .any(|node| tree.erased_declaration(node))
+                    && !safe_top_level_symbol(tree, declaration, &symbol.name)
             })
     }) {
         return None;
@@ -60,10 +62,94 @@ pub(crate) fn selected_module_expression(
     Evaluator { tree, scopes }.selected_expression(
         tree.root(),
         false,
-        &permits_import,
+        &permits_link,
         &permits_expression,
         0,
     )
+}
+
+/// Whether `name` can collide with a transform-generated module-wrapper binding, or with the
+/// `then` a module runner invokes on a namespace object when it resolves an import (Vitest
+/// 5.1.2 aborts or hangs collection before the helper registers, even for a side-effect import).
+fn reserved_binding(name: &str) -> bool {
+    name.starts_with("__") || name == "then"
+}
+
+/// The exported names an export clause spells.
+fn exported_names<'a>(tree: &'a Tree, statement: NodeId) -> impl Iterator<Item = String> + 'a {
+    tree.list(statement, "specifiers")
+        .into_iter()
+        .flatten()
+        .map(move |specifier| {
+            tree.child(specifier, "exported")
+                .map(|exported| crate::lang::syntax::export_name(tree, exported))
+                .unwrap_or_default()
+        })
+}
+
+/// Whether a top-level symbol comes from a direct, inert Program declaration.
+fn safe_top_level_symbol(tree: &Tree, declaration: NodeId, name: &str) -> bool {
+    if reserved_binding(name) {
+        return false;
+    }
+    let root = tree.root();
+    let direct = |node: NodeId| {
+        tree.parent(node) == Some(root)
+            || tree.parent(node).is_some_and(|parent| {
+                matches!(
+                    tree.kind(parent),
+                    "ExportNamedDeclaration" | "ExportDefaultDeclaration"
+                ) && tree.parent(parent) == Some(root)
+            })
+    };
+    match tree.kind(declaration) {
+        "FunctionDeclaration" => direct(declaration),
+        "VariableDeclarator" => tree
+            .parent(declaration)
+            .is_some_and(|decl| direct(decl) && safe_primitive_const(tree, decl)),
+        _ => false,
+    }
+}
+
+/// Whether `decl` is a `const` declaration binding non-reserved identifiers to primitive literals.
+fn safe_primitive_const(tree: &Tree, decl: NodeId) -> bool {
+    tree.kind(decl) == "VariableDeclaration"
+        && tree.text(decl, "kind") == Some("const")
+        && tree.list(decl, "declarations").into_iter().all(|item| {
+            item.is_some_and(|declarator| {
+                tree.child(declarator, "id").is_some_and(|id| {
+                    tree.kind(id) == "Identifier"
+                        && tree
+                            .text(id, "name")
+                            .is_some_and(|name| !reserved_binding(name))
+                }) && tree
+                    .child(declarator, "init")
+                    .is_some_and(|init| primitive(tree, tree.inner(init)))
+            })
+        })
+}
+
+/// Whether `statement` is a direct Program-level inert declaration or local export.
+fn safe_top_level_declaration(tree: &Tree, statement: NodeId) -> bool {
+    let safe_decl = |decl: NodeId| match tree.kind(decl) {
+        "VariableDeclaration" => safe_primitive_const(tree, decl),
+        "FunctionDeclaration" => tree
+            .child(decl, "id")
+            .and_then(|id| tree.text(id, "name"))
+            .is_none_or(|name| !reserved_binding(name)),
+        _ => false,
+    };
+    match tree.kind(statement) {
+        "VariableDeclaration" | "FunctionDeclaration" => safe_decl(statement),
+        "ExportNamedDeclaration" if tree.child(statement, "source").is_none() => {
+            tree.child(statement, "declaration").is_none_or(safe_decl)
+                && exported_names(tree, statement).all(|name| !reserved_binding(&name))
+        }
+        "ExportDefaultDeclaration" => tree
+            .child(statement, "declaration")
+            .is_some_and(|decl| safe_decl(decl) || primitive(tree, tree.inner(decl))),
+        _ => false,
+    }
 }
 
 /// Reads completions over one module's tree and bindings.
@@ -78,7 +164,7 @@ impl Evaluator<'_> {
         &self,
         statement: NodeId,
         in_arm: bool,
-        permits_import: &impl Fn(NodeId) -> bool,
+        permits_link: &impl Fn(NodeId) -> bool,
         permits_expression: &impl Fn(NodeId) -> bool,
         depth: u32,
     ) -> Option<bool> {
@@ -87,7 +173,7 @@ impl Evaluator<'_> {
         }
         let tree = self.tree;
         let visit = |child, in_arm| {
-            self.selected_expression(child, in_arm, permits_import, permits_expression, depth + 1)
+            self.selected_expression(child, in_arm, permits_link, permits_expression, depth + 1)
         };
         match tree.kind(statement) {
             "Program" | "BlockStatement" => {
@@ -107,14 +193,26 @@ impl Evaluator<'_> {
                 tree.child(statement, arm)
                     .map_or(Some(false), |child| visit(child, true))
             }
-            "ImportDeclaration" if permits_import(statement) => Some(false),
+            "ImportDeclaration" | "ExportAllDeclaration" if permits_link(statement) => Some(false),
+            "ExportNamedDeclaration"
+                if tree.child(statement, "source").is_some() && permits_link(statement) =>
+            {
+                // A re-export clause spells this module's own surface, so a reserved exported
+                // name (a callable `then`, a transform wrapper) cannot be proved inert.
+                exported_names(tree, statement)
+                    .all(|name| !reserved_binding(&name))
+                    .then_some(false)
+            }
             "ExpressionStatement"
                 if permits_expression(tree.inner(tree.child(statement, "expression")?)) =>
             {
                 Some(in_arm)
             }
-            _ => (tree.erased_declaration(statement) || self.completes_inertly(statement))
-                .then_some(false),
+            _ => (tree.erased_declaration(statement)
+                || tree.empty_export(statement)
+                || (depth == 1 && safe_top_level_declaration(tree, statement))
+                || self.completes_inertly(statement))
+            .then_some(false),
         }
     }
 
