@@ -282,7 +282,26 @@ impl Tree {
 
     /// The expression `id` evaluates to with parentheses and TypeScript-only wrappers removed.
     pub fn inner(&self, mut id: NodeId) -> NodeId {
-        while matches!(
+        while let Some(inner) = self.wrapped_expression(id) {
+            id = inner;
+        }
+        id
+    }
+
+    /// Strip the same wrappers while charging before inspecting each expression.
+    pub(crate) fn inner_budgeted(&self, mut id: NodeId, left: &mut usize) -> Option<NodeId> {
+        loop {
+            *left = left.checked_sub(1)?;
+            match self.wrapped_expression(id) {
+                Some(inner) => id = inner,
+                None => return Some(id),
+            }
+        }
+    }
+
+    /// The inner expression of one parenthesis or erased TypeScript wrapper.
+    fn wrapped_expression(&self, id: NodeId) -> Option<NodeId> {
+        matches!(
             self.kind(id),
             "ParenthesizedExpression"
                 | "TSAsExpression"
@@ -290,13 +309,9 @@ impl Tree {
                 | "TSNonNullExpression"
                 | "TSTypeAssertion"
                 | "TSInstantiationExpression"
-        ) {
-            match self.child(id, "expression") {
-                Some(inner) => id = inner,
-                None => break,
-            }
-        }
-        id
+        )
+        .then(|| self.child(id, "expression"))
+        .flatten()
     }
 
     /// The node `id` sits in, past parentheses and TypeScript-only wrappers.
