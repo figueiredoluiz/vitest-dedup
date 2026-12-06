@@ -1,5 +1,6 @@
 //! Structural returned-object proofs, before any returned callback is admitted.
 use super::*;
+use crate::lang::operands::OperandProof;
 
 /// A checked first-party callable that constructs one inert object.
 ///
@@ -82,8 +83,8 @@ where
 }
 
 /// Keep exhausted work distinct from unsupported construction.
-fn refusal(proof: &InertProof<'_>) -> Refusal {
-    if proof.limited {
+fn refusal(proof: &OperandProof<'_>) -> Refusal {
+    if proof.limited() {
         Refusal::Limit
     } else {
         Refusal::Body
@@ -93,12 +94,12 @@ fn refusal(proof: &InertProof<'_>) -> Refusal {
 /// Borrow parameter identities without constructing another flattened binding table.
 pub(super) trait ParameterBindings {
     /// Charge each membership step before using an immutable parameter binding.
-    fn contains(&self, proof: &mut InertProof<'_>, symbol: SymbolId) -> bool;
+    fn contains(&self, proof: &mut OperandProof<'_>, symbol: SymbolId) -> bool;
 }
 
 impl ParameterBindings for [SymbolId] {
     /// Plain reader bindings retain one charged membership step per symbol.
-    fn contains(&self, proof: &mut InertProof<'_>, symbol: SymbolId) -> bool {
+    fn contains(&self, proof: &mut OperandProof<'_>, symbol: SymbolId) -> bool {
         for &parameter in self {
             if !proof.spend(1) {
                 return false;
@@ -113,7 +114,7 @@ impl ParameterBindings for [SymbolId] {
 
 impl ParameterBindings for [Parameter] {
     /// Factory patterns retain their charged parameter-group and selected-binding steps.
-    fn contains(&self, proof: &mut InertProof<'_>, symbol: SymbolId) -> bool {
+    fn contains(&self, proof: &mut OperandProof<'_>, symbol: SymbolId) -> bool {
         for parameter in self {
             if !proof.spend(1) {
                 return false;
@@ -153,7 +154,7 @@ pub(super) fn returned_object<P: ParameterBindings + ?Sized>(
         return Err(Refusal::Limit);
     }
     let (&returned, setup) = statements.split_last().ok_or(Refusal::Body)?;
-    let mut proof = InertProof::new(parsed, budget);
+    let mut proof = OperandProof::new(parsed, budget);
     if !setup.iter().all(|&statement| {
         tree.kind(statement) == "FunctionDeclaration"
             || factory_declaration(&mut proof, statement, parameters)
@@ -189,24 +190,24 @@ pub(super) fn returned_object<P: ParameterBindings + ?Sized>(
         }
         _ => return Err(Refusal::Body),
     };
-    if tree.kind(object) != "ObjectExpression" || !proof.value(object, &mut 4096) {
+    if tree.kind(object) != "ObjectExpression" || !proof.construction(object, &mut 4096) {
         return Err(refusal(&proof));
     }
     let mut properties = 4096;
     returned_properties(parsed, object, &mut properties)?;
-    if !proof.spend(4096 - properties) || proof.limited {
+    if !proof.spend(4096 - properties) || proof.limited() {
         return Err(refusal(&proof));
     }
-    Ok((object, setup.to_vec(), budget - proof.left))
+    Ok((object, setup.to_vec(), budget - proof.remaining()))
 }
 
 /// Const setup copies inert data or a stable parameter/import without invoking user code.
 fn factory_declaration<P: ParameterBindings + ?Sized>(
-    proof: &mut InertProof<'_>,
+    proof: &mut OperandProof<'_>,
     statement: NodeId,
     parameters: &P,
 ) -> bool {
-    let parsed = proof.parsed;
+    let parsed = proof.parsed();
     let tree = &parsed.tree;
     tree.kind(statement) == "VariableDeclaration"
         && tree.text(statement, "kind") == Some("const")
@@ -225,19 +226,19 @@ fn factory_declaration<P: ParameterBindings + ?Sized>(
 
 /// Parameter identity uses recorded symbols; same-spelled bindings do not establish a proof.
 fn factory_value<P: ParameterBindings + ?Sized>(
-    proof: &mut InertProof<'_>,
+    proof: &mut OperandProof<'_>,
     node: NodeId,
     left: &mut usize,
     parameters: &P,
 ) -> bool {
-    if proof.value(node, left) {
+    if proof.construction(node, left) {
         return true;
     }
-    if *left == 0 || proof.limited || !proof.spend(1) {
+    if *left == 0 || proof.limited() || !proof.spend(1) {
         return false;
     }
     *left -= 1;
-    let parsed = proof.parsed;
+    let parsed = proof.parsed();
     let tree = &parsed.tree;
     let node = tree.inner(node);
     if tree.kind(node) != "Identifier" {

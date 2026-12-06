@@ -268,6 +268,8 @@ const RUST_MODULES = {
   // The completion evaluator: 96.41% on Rust 1.100 and Oxc 0.159 (previous floor 96.7%).
   'src/lang/completion.rs': 96.4,
   'src/lang/proof.rs': 100,
+  // Shared operand construction/completion: first measured 191/199 lines (95.98%).
+  'src/lang/operands.rs': 95,
   'src/corpus.rs': 99,
   // Bounded suite invocations: first measured 160/173 lines (92.49%).
   'src/corpus/table_frames.rs': 92.4,

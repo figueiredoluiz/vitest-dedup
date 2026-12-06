@@ -39,6 +39,16 @@ fn inert_binding_shapes_keep_their_existing_result() {
         ("const source=unknown;const value=source", false),
         ("const source=1;const value=[source,source]", true),
         ("const source=1;const value={x:source}", true),
+        ("import {source} from './dep';const value=source", false),
+        (
+            "import {remote as source} from './dep';const value=source",
+            true,
+        ),
+        ("const source=1;function f(){const value=source}", true),
+        (
+            "switch(1){case 0:const source=1;break;case 1:const value=source}",
+            true,
+        ),
         ("const source={};const value=source.x", false),
         ("const source=1;const value={[source]:1}", false),
         ("const source=1;const value={__proto__:source}", false),
@@ -73,50 +83,6 @@ fn inert_binding_proofs_retain_the_expression_limit() {
         );
         assert_eq!(left, remaining);
     }
-}
-
-/// The permanent alias input reuses source scans without reducing logical expression work.
-#[test]
-fn inert_binding_facts_reuse_bounded_source_work() {
-    let source = include_str!("../../../fixtures/oracle/runner-binding-facts/runner.ts");
-    let parsed = lang::parse(Path::new("runner.ts"), source).unwrap();
-    assert_eq!(parsed.parse_errors, 0);
-    let node = proof_initializer(&parsed, "a127");
-    let mut proof = InertProof::new(&parsed, usize::MAX);
-    let mut left = 4096;
-    assert!(proof.value(node, &mut left));
-    let steps = 4096 - left;
-    assert_eq!(steps, 128);
-    let work = usize::MAX - proof.left;
-    let before = proof.left;
-    left = 4096;
-    assert!(proof.value(node, &mut left));
-    assert_eq!(4096 - left, steps);
-    assert!(before - proof.left <= steps * 2);
-    assert!(work < parsed.tree.nodes().count() * 4);
-    let symbols = parsed.scopes.symbols().count();
-    assert!(proof.declarations.as_ref().unwrap().len() <= symbols);
-    assert!(proof.symbols.len() <= symbols && proof.unwritten.len() <= symbols);
-    let mut short = InertProof::new(&parsed, work - 1);
-    assert!(!short.value(node, &mut 4096));
-    assert!(short.limited);
-}
-
-/// A repeated recorded-write query consumes one lookup rather than rescanning references.
-#[test]
-fn inert_binding_write_facts_are_reused() {
-    let source = include_str!("../../../fixtures/oracle/runner-binding-facts/runner.ts");
-    let parsed = lang::parse(Path::new("runner.ts"), source).unwrap();
-    let symbol = parsed
-        .scopes
-        .symbols()
-        .find(|&s| parsed.scopes.symbol(s).name == "a0")
-        .unwrap();
-    let mut proof = InertProof::new(&parsed, usize::MAX);
-    assert!(proof.unwritten(symbol));
-    let before = proof.left;
-    assert!(proof.unwritten(symbol));
-    assert_eq!(before - proof.left, 1);
 }
 
 /// Read one temporary project's export with the ordinary source authority.

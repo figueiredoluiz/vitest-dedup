@@ -3,6 +3,40 @@ use super::*;
 use crate::model::Rule;
 use std::path::PathBuf;
 
+/// The shared operand proof preserves both comparable tests and their duplicate control.
+#[test]
+fn operand_completion_retains_owned_findings() {
+    let mut results = corpora(
+        &[
+            (
+                "value.ts",
+                include_str!("../../../fixtures/oracle/operand-completion/value.ts"),
+            ),
+            (
+                "proof.ts",
+                include_str!("../../../fixtures/oracle/operand-completion/proof.ts"),
+            ),
+            (
+                "case.test.ts",
+                include_str!("../../../fixtures/oracle/operand-completion/case.test.ts"),
+            ),
+        ],
+        &["case.test.ts"],
+    );
+    assert_eq!(results.len(), 1);
+    let corpus = results.pop().unwrap();
+    assert_eq!(corpus.tests.len(), 2);
+    assert!(corpus.tests.iter().all(|case| case.exclusion.is_none()));
+    assert_eq!(
+        owned_findings("case.test.ts", corpus)
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == Rule::DuplicateTest)
+            .count(),
+        1,
+    );
+}
+
 /// Repeated proofs fit, while distinct exports exhaust the aggregate parse allowance.
 #[test]
 fn imported_runner_proofs_bound_repeated_source_reads() {
