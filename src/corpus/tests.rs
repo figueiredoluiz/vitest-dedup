@@ -1174,6 +1174,54 @@ fn two_providers_through_root_star_withhold_the_load() {
     assert_conditional_namespace_corpus("conditional.test.ts", corpus, 1);
 }
 
+/// Pin current slice-3-pre behavior: the same helper behind two barrels is counted as a
+/// second provider (withheld), and a relay with its own eager test plus a conditional
+/// provider is refused outright.
+#[test]
+fn slice3_pin_same_helper_and_relay_current_behavior() {
+    let root = "import { expect, test } from 'vitest';\n\
+         import './barrel'\n\
+         import './other-barrel'\n\
+         test('conditional namespace left', () => expect(11).toBe(11));\n\
+         test('conditional namespace right', () => expect(11).toBe(11));";
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let helper2 = helper.replace("selected helper case", "selected helper2 case");
+
+    // Same helper behind two barrels: vitest collects 3 tasks (helper evaluates once).
+    let same = [
+        ("conditional.test.ts", root),
+        ("barrel.ts", "export * as helper from './helper'"),
+        ("other-barrel.ts", "export * as helper from './helper'"),
+        ("helper.ts", helper),
+        ("helper2.ts", helper2.as_str()),
+    ];
+    let [corpus] = corpora(&same, &["conditional.test.ts"]).try_into().unwrap();
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 0);
+
+    // Relay with its own eager test plus a conditional provider behind a namespace star:
+    // vitest collects 4 tasks (relay direct case, helper case, two direct).
+    let relay_root = "import { expect, test } from 'vitest';\n\
+         import './top'\n\
+         test('conditional namespace left', () => expect(11).toBe(11));\n\
+         test('conditional namespace right', () => expect(11).toBe(11));";
+    let relay = [
+        ("conditional.test.ts", relay_root),
+        (
+            "relay.ts",
+            "import { test } from 'vitest';\n\
+             import './helper'\n\
+             if (true) test('relay direct case', () => {});\n\
+             export * as helper from './helper'",
+        ),
+        ("top.ts", "export * as relay from './relay'"),
+        ("helper.ts", helper),
+    ];
+    let [corpus] = corpora(&relay, &["conditional.test.ts"])
+        .try_into()
+        .unwrap();
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 0);
+}
+
 /// An inert ?raw dependency never reads its transform config, even with a broken ancestor.
 #[test]
 fn raw_dependency_skips_the_transform_config_lookup() {
