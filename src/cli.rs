@@ -91,7 +91,7 @@ pub enum ExitCode {
 pub enum FailOnIncomplete {
     /// Every cause, including deliberate run-mode policies like changed-file withholding.
     Any,
-    /// Only causes meaning the analyzed project could not be fully read.
+    /// Read or context failures, including unverified rows skipped by a table allowance.
     Reads,
     /// Only causes meaning this tool's own bounded work was capped.
     Limits,
@@ -197,9 +197,11 @@ struct RawOptions {
     /// Exit with an operational error when the analysis could not fully cover the discovered
     /// corpus. With no value (or `=any`) every cause counts; `=reads` counts only causes that
     /// mean the analyzed project could not be fully read (unreadable/oversized/partial files,
-    /// undetermined config, tests whose context could not be resolved); `=limits` counts only
+    /// undetermined config, unresolved test contexts and unverified skipped table rows);
+    /// `=limits` counts only
     /// this tool's own bounded work being capped (rule comparison and coverage budgets, hook-scan
-    /// budget, memory budget, truncated findings). The two classes ask for different CI responses.
+    /// budget, table expansion allowance, memory budget, truncated findings). A table cutoff
+    /// selects both classes because its skipped input proofs remain unverified.
     ///
     /// The value requires `=`: an optional value with a space would greedily consume the next
     /// token, so the documented bare form before a path (`--fail-on-incomplete .`) parsed the

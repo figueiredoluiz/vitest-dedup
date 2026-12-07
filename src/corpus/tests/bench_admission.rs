@@ -15,6 +15,7 @@ fn read(source: &str, benchmarks: bool) -> (HashMap<String, TestCase>, FileCorpu
         root: dir.path(),
         benchmarks,
         formatting: crate::framework::Formatting::Vitest5,
+        compare_suite_rows: true,
     };
     let corpus = file(&path, &source, setting, &mut Run::default()).unwrap();
     let cases = corpus

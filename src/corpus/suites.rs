@@ -208,18 +208,20 @@ pub(super) fn table_rows(
     found: &Inventory,
     structure: &Structure,
     tests: &[TestCase],
-    setting: normal::Setting,
-    source: &str,
-) -> Vec<TestCase> {
+    setting: (normal::Setting, &str),
+    work: &mut super::table_frames::TableWork,
+) -> (Vec<TestCase>, bool) {
+    let (setting, source) = setting;
     let tree = &parsed.tree;
     let lines = Lines::new(source);
     let mut cases = Vec::new();
+    let mut refused = false;
     if found.direct_eval
         || found.non_hoisted_mock
         || found.unreadable_mock_factory
         || found.unreadable_fixture
     {
-        return cases;
+        return (cases, refused);
     }
     for site in found
         .sites
@@ -237,27 +239,35 @@ pub(super) fn table_rows(
         let Some(callee) = tree.child(site.node, "callee") else {
             continue;
         };
-        let mut normalizer = Normalizer::new(path, parsed, setting, structure);
-        let modifiers = normalizer.modifiers(callee, site.member);
+        let mut table_normalizer = Normalizer::new(path, parsed, setting, structure);
+        let (modifiers, row_count) =
+            table_normalizer.modifiers_with_row_limit(callee, site.member, 0);
+        #[cfg(test)]
+        {
+            work.comparison_rows_materialized +=
+                table_normalizer.materialized_table_rows.replace(0);
+        }
         let arguments: Vec<NodeId> = tree
             .list(site.node, "arguments")
             .into_iter()
             .flatten()
             .collect();
-        let activation =
-            normalizer
-                .activation(&modifiers, &arguments)
-                .within(normalizer.enclosing_activation(site.node, |call| {
-                    found
-                        .sites
-                        .iter()
-                        .find(|site| site.node == call)
-                        .and_then(|site| site.member)
-                }));
-        let Some(rows) = modifiers.rows else {
+        let activation = table_normalizer.activation(&modifiers, &arguments).within(
+            table_normalizer.enclosing_activation(site.node, |call| {
+                found
+                    .sites
+                    .iter()
+                    .find(|site| site.node == call)
+                    .and_then(|site| site.member)
+            }),
+        );
+        if row_count
+            .or_else(|| modifiers.rows.as_ref().map(Vec::len))
+            .is_none_or(|count| count < 2)
+        {
             continue;
-        };
-        let Some(body) = normalizer
+        }
+        let Some(body) = table_normalizer
             .callback(site.node)
             .filter(|c| c.inline)
             .and_then(|c| c.function)
@@ -274,12 +284,55 @@ pub(super) fn table_rows(
         let Some(pattern) = normal::titles::title(parsed, site.node) else {
             continue;
         };
-        for (parent_ordinal, frame) in
-            super::table_frames::around(path, parsed, structure, setting, site.node, found)
-                .into_iter()
-                .enumerate()
+        let Some(scopes) = table_normalizer.suites_around(site.node) else {
+            continue;
+        };
+        // Frame construction uses these same patterns; row values cannot supply a missing one.
+        if scopes.iter().any(|scope| {
+            structure
+                .suites
+                .get(scope)
+                .is_none_or(|&call| normal::titles::title(parsed, call).is_none())
+        }) {
+            continue;
+        }
+        table_normalizer.potential_suite_rows(&scopes);
+        #[cfg(test)]
+        {
+            work.comparison_preflights += 1;
+        }
+        if !pure_registration(tree, &mut table_normalizer, site.node, false)
+            || !closed_collection(parsed, found, &mut table_normalizer, body, 16, false)
+            || !comparison_rows_possible(
+                &mut table_normalizer,
+                parsed,
+                &modifiers,
+                body,
+                &pattern,
+                work,
+            )
+        {
+            continue;
+        }
+        let mut comparison_rows = None;
+        for (parent_ordinal, frame) in super::table_frames::around(
+            path,
+            parsed,
+            structure,
+            setting,
+            super::table_frames::Request {
+                node: site.node,
+                comparison_rows: row_count
+                    .unwrap_or_else(|| modifiers.rows.as_ref().map_or(0, Vec::len)),
+            },
+            found,
+            work,
+        )
+        .into_iter()
+        .enumerate()
         {
             if !frame.proven {
+                refused |= frame.over_limit;
                 continue;
             }
             let mut normalizer = Normalizer::new(path, parsed, setting, structure)
@@ -291,8 +344,8 @@ pub(super) fn table_rows(
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>(),
-            ) || !pure_registration(tree, &mut normalizer, site.node)
-                || !closed_collection(parsed, found, &mut normalizer, body, 16)
+            ) || !pure_registration(tree, &mut normalizer, site.node, true)
+                || !closed_collection(parsed, found, &mut normalizer, body, 16, true)
             {
                 continue;
             }
@@ -313,29 +366,50 @@ pub(super) fn table_rows(
             let Some(prefix) = prefix else {
                 continue;
             };
-            for row in &rows {
-                let Some(row_class) =
-                    normal::row_identity::identity(&mut normalizer, &row.value, body)
-                else {
-                    continue;
-                };
-                let Some((bound, every)) = normalizer.bind_row(
-                    &tree
-                        .list(body, "params")
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>(),
-                    &row.value,
-                ) else {
-                    continue;
-                };
-                let Some(title) = normalizer.render_table_title(
+            if comparison_rows.is_none() {
+                let (row_modifiers, over_limit) = table_normalizer.modifiers_with_row_limit(
+                    callee,
+                    site.member,
+                    work.suite_remaining(),
+                );
+                #[cfg(test)]
+                {
+                    work.comparison_rows_materialized +=
+                        table_normalizer.materialized_table_rows.replace(0);
+                }
+                if over_limit.is_some() {
+                    refused = true;
+                    break;
+                }
+                comparison_rows = row_modifiers.rows;
+            }
+            let Some(rows) = comparison_rows
+                .as_ref()
+                .filter(|rows| rows.len() <= work.suite_remaining())
+            else {
+                refused = true;
+                break;
+            };
+            work.suite_rows_used += rows.len();
+            let stride = rows
+                .last()
+                .and_then(|row| row.index.checked_add(1))
+                .unwrap_or(1);
+            for row in rows {
+                let Some(ComparisonRow {
+                    class: row_class,
+                    bound,
+                    every,
+                    title,
+                }) = comparison_row(
+                    &mut normalizer,
                     parsed,
-                    &pattern,
                     row,
+                    body,
+                    &pattern,
                     modifiers.whole_rows,
-                    crate::framework::TitleMode::Row,
-                ) else {
+                )
+                else {
                     continue;
                 };
                 let mut name = prefix.clone();
@@ -349,12 +423,6 @@ pub(super) fn table_rows(
                 case.full_title = Some(name.join(" > "));
                 case.name = Some(name);
                 case.row = Some(row.index);
-                let stride = rows
-                    .iter()
-                    .map(|r| r.index)
-                    .max()
-                    .and_then(|n| n.checked_add(1))
-                    .unwrap_or(1);
                 case.runtime_row = parent_ordinal
                     .checked_mul(stride)
                     .and_then(|base| base.checked_add(row.index));
@@ -370,16 +438,122 @@ pub(super) fn table_rows(
             }
         }
     }
-    cases
+    (cases, refused)
+}
+
+/// The existing identity, binding and title proofs required for a concrete comparison.
+struct ComparisonRow {
+    /// Shape-preserving identity of the row values.
+    class: String,
+    /// Proven callback parameter substitutions.
+    bound: HashMap<crate::lang::SymbolId, String>,
+    /// Whether every parameter was bound.
+    every: bool,
+    /// Rendered comparison title.
+    title: String,
+}
+
+/// Share the concrete row proof between bounded lookahead and final case construction.
+fn comparison_row(
+    normalizer: &mut Normalizer<'_>,
+    parsed: &Parsed,
+    row: &normal::TableRow,
+    body: NodeId,
+    pattern: &str,
+    whole: bool,
+) -> Option<ComparisonRow> {
+    let class = normal::row_identity::identity(normalizer, &row.value, body)?;
+    let params = parsed
+        .tree
+        .list(body, "params")
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let (bound, every) = normalizer.bind_row(&params, &row.value)?;
+    let title = normalizer.render_table_title(
+        parsed,
+        pattern,
+        row,
+        whole,
+        crate::framework::TitleMode::Row,
+    )?;
+    Some(ComparisonRow {
+        class,
+        bound,
+        every,
+        title,
+    })
+}
+
+/// Reserve comparisons only if bounded existing proofs leave room for an eligible pair.
+fn comparison_rows_possible(
+    normalizer: &mut Normalizer<'_>,
+    parsed: &Parsed,
+    modifiers: &normal::Modifiers,
+    body: NodeId,
+    pattern: &str,
+    work: &mut super::table_frames::TableWork,
+) -> bool {
+    let Some((table, spread)) = modifiers.array_rows else {
+        return true;
+    };
+    let tree = &parsed.tree;
+    let mut left = work.operand_work_left;
+    let result = (|| {
+        // Account for declaration-index and parameter scans before querying row values.
+        let params = tree.list(body, "params").into_iter().flatten().count();
+        left = left.checked_sub(
+            tree.nodes()
+                .count()
+                .saturating_mul(params.saturating_add(1)),
+        )?;
+        let mut eligible = 0;
+        for (index, row) in tree.list_entries(table, "elements").enumerate() {
+            let Some(row) = row else {
+                continue;
+            };
+            let span = tree.span(row);
+            let nodes = std::iter::once(row).chain(tree.descendants(row)).count();
+            let cost = nodes
+                .saturating_mul(256)
+                .saturating_add((span.end - span.start) as usize);
+            left = left.checked_sub(cost)?;
+            let value = normalizer.literal_table_row(row, spread)?;
+            #[cfg(test)]
+            {
+                work.comparison_rows_probed += 1;
+            }
+            if comparison_row(
+                normalizer,
+                parsed,
+                &normal::TableRow { index, value },
+                body,
+                pattern,
+                modifiers.whole_rows,
+            )
+            .is_some()
+            {
+                eligible += 1;
+                if eligible == 2 {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    })();
+    work.operand_work_left = if result.is_some() { left } else { 0 };
+    result.unwrap_or(true)
 }
 
 /// Collection-time statements must be inert declarations or closed test/suite registrations.
+// Structural closure is checked before frames; input purity needs each frame's values.
 fn closed_collection(
     parsed: &Parsed,
     found: &Inventory,
     normalizer: &mut Normalizer<'_>,
     body: NodeId,
     depth: usize,
+    prove_inputs: bool,
 ) -> bool {
     if depth == 0 {
         return false;
@@ -408,7 +582,7 @@ fn closed_collection(
             let Some(site) = found.sites.iter().find(|s| s.node == call) else {
                 return false;
             };
-            if !pure_registration(tree, normalizer, call) {
+            if !pure_registration(tree, normalizer, call, prove_inputs) {
                 return false;
             }
             match site.kind {
@@ -417,7 +591,9 @@ fn closed_collection(
                     .callback(call)
                     .filter(|c| c.inline)
                     .and_then(|c| c.function)
-                    .is_some_and(|f| closed_collection(parsed, found, normalizer, f, depth - 1)),
+                    .is_some_and(|f| {
+                        closed_collection(parsed, found, normalizer, f, depth - 1, prove_inputs)
+                    }),
                 _ => false,
             }
         })
@@ -428,6 +604,7 @@ fn pure_registration(
     tree: &crate::lang::Tree,
     normalizer: &mut Normalizer<'_>,
     call: NodeId,
+    prove_inputs: bool,
 ) -> bool {
     let Some(callee) = tree.child(call, "callee") else {
         return false;
@@ -440,7 +617,7 @@ fn pure_registration(
             matches!(
                 tree.kind(arg),
                 "ArrowFunctionExpression" | "FunctionExpression"
-            ) || pure_input(tree, normalizer, arg, 32)
+            ) || pure_input(tree, normalizer, arg, 32, prove_inputs)
         })
         && std::iter::once(callee)
             .chain(tree.descendants(callee))
@@ -457,7 +634,7 @@ fn pure_registration(
                 inputs
                     .into_iter()
                     .flatten()
-                    .all(|arg| pure_input(tree, normalizer, arg, 32))
+                    .all(|arg| pure_input(tree, normalizer, arg, 32, prove_inputs))
             })
 }
 
@@ -467,11 +644,12 @@ fn pure_input(
     normalizer: &mut Normalizer<'_>,
     node: NodeId,
     depth: usize,
+    prove_inputs: bool,
 ) -> bool {
     if depth == 0 {
         return false;
     }
-    if normalizer.row_scalar(node).is_some() {
+    if prove_inputs && normalizer.row_scalar(node).is_some() {
         return true;
     }
     let node = tree.inner(node);
@@ -479,7 +657,7 @@ fn pure_input(
         "ArrayExpression" => tree
             .list(node, "elements")
             .into_iter()
-            .all(|n| n.is_some_and(|n| pure_input(tree, normalizer, n, depth - 1))),
+            .all(|n| n.is_some_and(|n| pure_input(tree, normalizer, n, depth - 1, prove_inputs))),
         "ObjectExpression" => tree.list(node, "properties").into_iter().all(|p| {
             p.is_some_and(|p| {
                 tree.kind(p) == "Property"
@@ -488,9 +666,9 @@ fn pure_input(
                     && tree.text(p, "kind") == Some("init")
                     && tree
                         .child(p, "value")
-                        .is_some_and(|v| pure_input(tree, normalizer, v, depth - 1))
+                        .is_some_and(|v| pure_input(tree, normalizer, v, depth - 1, prove_inputs))
             })
         }),
-        _ => false,
+        _ => !prove_inputs && normalizer.row_scalar_potential(node),
     }
 }

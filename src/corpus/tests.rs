@@ -18,6 +18,353 @@ mod nc65;
 mod normal_properties;
 mod runners;
 mod sequence_values;
+mod table_allowance;
+
+/// Read one fixture with the test's remaining table allowances.
+fn read_table_fixture(path: &Path, source: &str, run: &mut Run) -> FileCorpus {
+    let root = path.parent().unwrap();
+    let parsed = crate::lang::parse_project(path, source, &run.sources, root).unwrap();
+    super::read_parsed(path, source, Setting::vitest5(root), run, &parsed, None).unwrap()
+}
+
+/// Record an already-read fixture so assertions observe the same counts as the CLI.
+fn record_table_fixture(path: &Path, corpus: FileCorpus) -> (Engine, bool) {
+    let mut engine = Engine::default();
+    let (_, partial) = engine.record(path, Ok(Ok(corpus)), false, Vec::new(), false, None);
+    (engine, partial)
+}
+
+/// Read the recorded completeness classes without changing the engine's result.
+fn table_causes(engine: &Engine) -> crate::model::IncompleteCauses {
+    let mut causes = crate::model::IncompleteCauses::default();
+    engine.record_read_causes(&mut causes);
+    causes
+}
+
+/// The table allowance must preserve the separate duplicate-name finding in these fixtures.
+fn assert_independent_names(path: &str, corpus: FileCorpus) {
+    let findings = owned_findings(path, corpus).findings;
+    assert!(findings
+        .iter()
+        .any(|f| f.rule == crate::model::Rule::DuplicateTestName
+            && f.titles == ["independent", "independent"]));
+}
+
+/// Sibling declarations share the frame budget; refusing a suite-only proof is also visible.
+#[test]
+fn suite_frames_share_a_file_allowance() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("suites.test.ts");
+    let source = include_str!("../../fixtures/oracle/table-row-allowance/suites.test.ts");
+    fs::write(&path, source).unwrap();
+    let mut run = Run::default();
+    let parsed = crate::lang::parse_project(&path, source, &run.sources, root.path()).unwrap();
+    let setting = Setting::vitest5(root.path());
+    for (remaining, count, excluded, suite_refused) in
+        [(2, 5, 1, false), (4, 6, 0, true), (6, 6, 0, false)]
+    {
+        run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - remaining;
+        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        assert_eq!(corpus.tests.len(), count, "{remaining}");
+        assert_eq!(
+            corpus
+                .exclusions()
+                .get(&Exclusion::TableCaseLimit)
+                .copied()
+                .unwrap_or(0),
+            excluded,
+            "{remaining}"
+        );
+        assert_eq!(
+            corpus.context_refusals.contains(&Exclusion::TableCaseLimit),
+            suite_refused,
+            "{remaining}"
+        );
+        assert_independent_names("suites.test.ts", corpus);
+    }
+}
+
+/// Both test-row and suite-only cutoffs retain read uncertainty alongside their strict limit.
+#[test]
+fn table_cutoffs_select_limits_independently_of_read_errors() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, source, suite_only) in [
+        (
+            "rows.test.ts",
+            include_str!("../../fixtures/oracle/table-row-allowance/rows.test.ts"),
+            false,
+        ),
+        (
+            "suites.test.ts",
+            include_str!("../../fixtures/oracle/table-row-allowance/suites.test.ts"),
+            true,
+        ),
+    ] {
+        let path = root.path().join(name);
+        fs::write(&path, source).unwrap();
+        let mut run = Run::default();
+        if suite_only {
+            run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - 4;
+        } else {
+            run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - 2;
+        }
+        let corpus = read_table_fixture(&path, source, &mut run);
+        assert_eq!(corpus.tests.len(), if suite_only { 6 } else { 5 });
+        let (engine, partial) = record_table_fixture(name.as_ref(), corpus);
+        assert!(!partial);
+        assert_eq!(engine.unresolved, usize::from(!suite_only));
+        assert_eq!(engine.eligible, if suite_only { 6 } else { 5 }, "{name}");
+        let mut causes = table_causes(&engine);
+        assert!(causes.any() && causes.hit_limits() && causes.failed_reads());
+        causes.files_unreadable += 1;
+        engine.record_read_causes(&mut causes);
+        assert_eq!(causes.files_unreadable, 1);
+        assert!(causes.hit_limits() && causes.failed_reads());
+    }
+}
+
+/// Refusing a table keeps its known runtime population in the denominator without expanding it.
+#[test]
+fn omitted_table_cases_keep_their_known_gate_population() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("weights.test.ts");
+    for (registration, eligible) in [
+        ("test.each([1,,3])('row', n => expect(n).toBe(1))", 2),
+        ("for (const x of [1,2,3]) { test.each([1,2])('row', n => expect(n).toBe(x)) }", 6),
+        ("test.each([1,2])('placeholder')", 0),
+        ("describe.each([1,2])('outer', () => { describe.each([1,2,3])('inner', () => { test.each([1,2])('row', n => expect(n).toBe(1)) }) })", 12),
+    ] {
+        let source = format!("import {{describe,test,expect}} from 'vitest'; {registration}; test('control', () => expect(1).toBe(1));");
+        fs::write(&path, &source).unwrap();
+        for frames_left in [0, 1, 4, 16] {
+            let mut run = Run::default();
+            run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE;
+            run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - frames_left;
+            let corpus = read_table_fixture(&path, &source, &mut run);
+            assert_eq!(corpus.tests.len(), 2, "{registration}");
+            let (engine, _) = record_table_fixture(&path, corpus);
+            assert_eq!(engine.unresolved, 1);
+            assert_eq!(engine.eligible, eligible + 1, "{registration}, {frames_left}");
+        }
+    }
+}
+
+/// Row limits preserve independent failures found while reading the same registration.
+#[test]
+fn capped_tables_keep_their_registration_read_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mixed.test.ts");
+    let source = include_str!("../../tests/fixtures/table-allowance/mixed.test.ts");
+    fs::write(&path, source).unwrap();
+    for remaining in [6, 0] {
+        let mut run = Run::default();
+        run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - remaining;
+        let corpus = read_table_fixture(&path, source, &mut run);
+        let excluded = if remaining == 0 { 3 } else { 6 };
+        assert_eq!(corpus.tests.len(), excluded + 2);
+        assert_independent_names("mixed.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        let causes = table_causes(&engine);
+        assert_eq!(engine.unresolved, excluded);
+        assert_eq!(causes.unresolved_contexts, excluded);
+        assert!(causes.failed_reads());
+        assert_eq!(causes.hit_limits(), remaining == 0);
+    }
+}
+
+/// Capped title inputs remain unverified without trying to classify skipped values.
+#[test]
+fn omitted_title_operands_preserve_independent_read_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("title-operands.test.ts");
+    let source = include_str!("../../tests/fixtures/table-allowance/title-operands.test.ts");
+    fs::write(&path, source).unwrap();
+    for remaining in [32, 0] {
+        let mut run = Run::default();
+        run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - remaining;
+        let corpus = read_table_fixture(&path, source, &mut run);
+        let invocations = if remaining == 0 { 1 } else { 2 };
+        assert_eq!(corpus.tests.len(), 7 * invocations + 2);
+        let unknown: Vec<_> = corpus
+            .tests
+            .iter()
+            .filter(|case| case.exclusion == Some(Exclusion::UnresolvedTitle))
+            .map(|case| case.span.start.line)
+            .collect();
+        let expected: Vec<_> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                remaining != 0
+                    && line.trim_start().starts_with("test(")
+                    && (line.contains("makeTitle()") || line.contains("typeof label"))
+            })
+            .flat_map(|(index, _)| std::iter::repeat_n(index as u32 + 1, invocations))
+            .collect();
+        assert_eq!(
+            expected.len(),
+            if remaining == 0 { 0 } else { 6 * invocations }
+        );
+        assert_eq!(unknown, expected, "frames remaining {remaining}");
+        assert_independent_names("title-operands.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        let causes = table_causes(&engine);
+        assert!(causes.failed_reads());
+        assert_eq!(causes.hit_limits(), remaining == 0);
+    }
+}
+
+/// Proved callback refusals keep their read cause alongside a tagged table's case cutoff.
+#[test]
+fn tagged_callback_refusals_survive_the_case_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tagged-callback.test.ts");
+    let source = include_str!("../../tests/fixtures/table-allowance/tagged-callback.test.ts");
+    fs::write(&path, source).unwrap();
+    for remaining in [5, 0] {
+        let mut run = Run::default();
+        run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - remaining;
+        let corpus = read_table_fixture(&path, source, &mut run);
+        assert_eq!(corpus.tests.len(), 7);
+        let unread: Vec<_> = corpus
+            .tests
+            .iter()
+            .filter(|case| case.exclusion == Some(Exclusion::UnprovedTableRow))
+            .map(|case| case.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(unread, ["tagged receiver", "whole object"]);
+        assert_independent_names("tagged-callback.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        let causes = table_causes(&engine);
+        assert_eq!(
+            causes.unresolved_contexts,
+            if remaining == 0 { 5 } else { 2 }
+        );
+        assert_eq!(causes.hit_limits(), remaining == 0);
+    }
+}
+
+/// An unreadable suite keeps its read refusal even beside an independently capped ancestor.
+#[test]
+fn unread_suite_placeholders_do_not_spend_expansion_work() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("unread-suites.test.ts");
+    let source = include_str!("../../tests/fixtures/table-allowance/unread-suites.test.ts");
+    fs::write(&path, source).unwrap();
+    for (frames, cases) in [(16, 16), (16, 0), (0, 16), (0, 0)] {
+        let mut run = Run::default();
+        run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - frames;
+        run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - cases;
+        let corpus = read_table_fixture(&path, source, &mut run);
+        assert_eq!(corpus.tests.len(), if frames == 0 { 4 } else { 5 });
+        let mut unread = 0;
+        for case in &corpus.tests {
+            let title = case.title.as_deref();
+            if matches!(title, Some("plain child" | "nested child")) {
+                unread += 1;
+                assert_eq!(case.exclusion, Some(Exclusion::UnprovedSuiteRow));
+                assert_eq!(
+                    case.table_instances.is_some(),
+                    frames == 0 && title == Some("nested child")
+                );
+            }
+        }
+        assert_eq!(unread, corpus.tests.len() - 2);
+        assert_eq!(
+            run.tables.cases_used,
+            super::MAX_TABLE_CASES_PER_FILE - cases
+        );
+        assert_independent_names("unread-suites.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert!(table_causes(&engine).failed_reads());
+        assert_eq!(table_causes(&engine).hit_limits(), frames == 0);
+    }
+}
+
+/// Independent suite and title refusals survive a smaller file allowance.
+#[test]
+fn suite_cutoffs_preserve_independent_read_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("suite-cutoff.test.ts");
+    let source = include_str!("../../tests/fixtures/table-allowance/suite-cutoff.test.ts");
+    fs::write(&path, source).unwrap();
+    for (declaration, remaining, count, unread, limited) in [
+        (4, 20, 11, 3, false),
+        (4, 0, 5, 3, true),
+        (2, 20, 5, 3, false),
+        (2, 2, 5, 3, true),
+        (2, 0, 5, 3, true),
+    ] {
+        let mut run = Run::default();
+        run.tables.frames_per_declaration = declaration;
+        run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - remaining;
+        let corpus = read_table_fixture(&path, source, &mut run);
+        assert_eq!(corpus.tests.len(), count, "{declaration}/{remaining}");
+        assert_eq!(
+            corpus
+                .tests
+                .iter()
+                .filter(|case| case.table_instances.is_some())
+                .count(),
+            if limited { 3 } else { 0 },
+            "{declaration}/{remaining}"
+        );
+        assert_independent_names("suite-cutoff.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        let causes = table_causes(&engine);
+        assert_eq!(
+            causes.unresolved_contexts, unread,
+            "{declaration}/{remaining}"
+        );
+        assert_eq!(causes.hit_limits(), limited, "{declaration}/{remaining}");
+    }
+}
+
+/// A file-wide allowance admits whole table invocations and preserves ordinary name findings.
+#[test]
+fn table_case_allowance_preserves_standalone_duplicates() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rows.test.ts");
+    let source = include_str!("../../fixtures/oracle/table-row-allowance/rows.test.ts");
+    fs::write(&path, source).unwrap();
+    let setting = Setting::vitest5(root.path());
+    let mut run = Run::default();
+    let parsed = crate::lang::parse_project(&path, source, &run.sources, root.path()).unwrap();
+    for (remaining, total, refused) in [(0, 4, 2), (1, 4, 2), (2, 5, 1), (3, 5, 1), (4, 6, 0)] {
+        run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - remaining;
+        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        assert_eq!(corpus.tests.len(), total);
+        let markers: Vec<_> = corpus
+            .tests
+            .iter()
+            .filter(|case| case.exclusion == Some(Exclusion::TableCaseLimit))
+            .collect();
+        assert_eq!(markers.len(), refused);
+        assert!(markers
+            .iter()
+            .all(|case| case.name.is_none() && case.row.is_none()));
+        assert_eq!(
+            corpus
+                .tests
+                .iter()
+                .filter(|case| case.exclusion.is_none())
+                .count(),
+            total - refused
+        );
+        let outcome = owned_findings("rows.test.ts", corpus);
+        let names: Vec<_> = outcome
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == crate::model::Rule::DuplicateTestName)
+            .collect();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].titles, ["stable", "stable"]);
+    }
+    run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE;
+    let fresh = file(&path, source, setting, &mut run).unwrap();
+    assert_eq!(fresh.tests.len(), 6);
+    assert!(fresh.tests.iter().all(|case| case.exclusion.is_none()));
+}
 
 /// A file's table rows share binding work and retain flat comparison when the trace runs out.
 #[test]
@@ -5096,6 +5443,7 @@ fn record_setting(root: &Path) -> Setting<'_> {
         root,
         benchmarks: false,
         formatting: crate::framework::Formatting::Vitest5,
+        compare_suite_rows: true,
     }
 }
 

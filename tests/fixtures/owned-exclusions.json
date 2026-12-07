@@ -1,5 +1,70 @@
 {
   "files": {
+    "oracle/table-cutoff-registration/nested-jump-completion.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/table-cutoff-registration/loop-exits.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 3
+    },
+    "oracle/table-cutoff-registration/body-weight.test.ts": {
+      "reason": "order-dependent-state",
+      "otherReasons": [],
+      "testsExcluded": 3
+    },
+    "oracle/table-cutoff-registration/tagged-weight.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 3
+    },
+    "oracle/table-cutoff-registration/operands.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 4
+    },
+  "oracle/table-cutoff-registration/unknown-parent-population.test.ts": {
+    "reason": "unresolved-context",
+    "otherReasons": [],
+    "testsExcluded": 2
+  },
+    "oracle/table-cutoff-registration/unread-child.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/table-cutoff-registration/empty-comparisons.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/table-cutoff-registration/unread-parent.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 6
+    },
+    "oracle/table-cutoff-registration/conditional.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 6
+    },
+    "oracle/table-cutoff-reads/later-frame.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/table-cutoff-reads/suite-cell.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/table-cutoff-reads/tagged-cell.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
     "oracle/conditional-namespace-load/conditional.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],

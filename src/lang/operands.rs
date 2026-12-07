@@ -42,6 +42,7 @@ pub(crate) struct OperandProof<'a> {
     unwritten: HashMap<SymbolId, bool>,
     reads: HashMap<NodeId, bool>,
     declarations: Option<proof::Declarations>,
+    statements: HashMap<NodeId, bool>,
 }
 
 impl<'a> OperandProof<'a> {
@@ -55,12 +56,23 @@ impl<'a> OperandProof<'a> {
             unwritten: HashMap::new(),
             reads: HashMap::new(),
             declarations: None,
+            statements: HashMap::new(),
         }
     }
 
     /// The immutable source whose node and binding identities this proof uses.
     pub(crate) fn parsed(&self) -> &'a Parsed {
         self.parsed
+    }
+
+    /// Strip only the owned tree's transparent wrappers, charging the shared source allowance.
+    pub(crate) fn inner(&mut self, node: NodeId) -> Option<NodeId> {
+        if self.limited {
+            return None;
+        }
+        let inner = self.parsed.tree.inner_budgeted(node, &mut self.left);
+        self.limited |= inner.is_none();
+        inner
     }
 
     /// Remaining work, for a caller that shares its allowance with adjacent proofs.
@@ -170,13 +182,6 @@ impl<'a> OperandProof<'a> {
     }
 
     /// Keep the logical expression allowance at every visit, including cached binding reads.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Completion consumers land separately from the construction refactor"
-        )
-    )]
     pub(crate) fn value(&mut self, node: NodeId, left: &mut usize) -> OperandCompletion {
         self.check(node, left, true)
     }
@@ -184,6 +189,145 @@ impl<'a> OperandProof<'a> {
     /// Preserve the existing construction policy and its work charges without proving reads.
     pub(crate) fn construction(&mut self, node: NodeId, left: &mut usize) -> bool {
         self.check(node, left, false).inert()
+    }
+
+    /// Prove local predecessors after entry to `root`, without predicting any call's effects.
+    /// Static module links execute before that entry; their admission belongs to the caller.
+    pub(crate) fn predecessors_complete(&mut self, site: NodeId, root: NodeId) -> bool {
+        self.relative_statements_complete(site, root, true)
+    }
+
+    /// Prove continuation from a reached registration to the end of one repeated body.
+    pub(crate) fn successors_complete(&mut self, site: NodeId, root: NodeId) -> bool {
+        self.relative_statements_complete(site, root, false)
+    }
+
+    /// Both local directions compose the same statement facts and charge the same source work.
+    fn relative_statements_complete(&mut self, site: NodeId, root: NodeId, before: bool) -> bool {
+        if site == root {
+            return true;
+        }
+        let tree = &self.parsed.tree;
+        let mut child = site;
+        for parent in tree.ancestors(site) {
+            if !self.spend(1) {
+                return false;
+            }
+            if matches!(tree.kind(parent), "Program" | "BlockStatement") {
+                let mut found = false;
+                for statement in tree.list_entries(parent, "body") {
+                    if !self.spend(1) {
+                        return false;
+                    }
+                    let Some(statement) = statement else {
+                        return false;
+                    };
+                    if statement == child {
+                        found = true;
+                        if before {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (before || found) && !self.statement_completes(statement) {
+                        return false;
+                    }
+                }
+                if !found {
+                    return false;
+                }
+            } else {
+                let transparent = match tree.kind(parent) {
+                    "ExpressionStatement" | "ParenthesizedExpression" => true,
+                    kind if kind.starts_with("TS") && tree.wrapped_expression(parent).is_some() => {
+                        true
+                    }
+                    "CallExpression" => tree.is_function(tree.inner(child)),
+                    "ForStatement" | "ForInStatement" | "ForOfStatement" | "WhileStatement"
+                    | "DoWhileStatement" | "LabeledStatement" => {
+                        tree.child(parent, "body") == Some(child)
+                    }
+                    _ if tree.is_function(parent) => tree.child(parent, "body") == Some(child),
+                    _ => false,
+                };
+                if !transparent {
+                    // Entry to an embedded registration proves neither the containing
+                    // expression's other operands nor a control statement's remainder.
+                    return false;
+                }
+            }
+            if parent == root {
+                return true;
+            }
+            child = parent;
+        }
+        false
+    }
+
+    /// Compose strict operand facts for straight-line declarations and expression statements.
+    /// Other statements reuse the existing bounded inert-completion proof.
+    fn statement_completes(&mut self, statement: NodeId) -> bool {
+        if !self.spend(1) {
+            return false;
+        }
+        if let Some(&known) = self.statements.get(&statement) {
+            return known;
+        }
+        let tree = &self.parsed.tree;
+        let known = if tree.erased_declaration(statement) {
+            true
+        } else {
+            match tree.kind(statement) {
+                "ImportDeclaration"
+                | "ExportAllDeclaration"
+                | "FunctionDeclaration"
+                | "EmptyStatement" => true,
+                "ExportNamedDeclaration" => tree
+                    .child(statement, "declaration")
+                    .is_none_or(|declaration| self.statement_completes(declaration)),
+                "VariableDeclaration"
+                    if matches!(tree.text(statement, "kind"), Some("var" | "let" | "const")) =>
+                {
+                    tree.list_entries(statement, "declarations")
+                        .all(|declaration| {
+                            self.spend(1)
+                                && declaration.is_some_and(|declaration| {
+                                    tree.child(declaration, "id")
+                                        .is_some_and(|id| tree.kind(id) == "Identifier")
+                                        && tree.child(declaration, "init").is_none_or(|init| {
+                                            self.value(init, &mut 4096) == OperandCompletion::Proved
+                                        })
+                                })
+                        })
+                }
+                "ExpressionStatement" => {
+                    tree.child(statement, "expression")
+                        .is_some_and(|expression| {
+                            self.value(expression, &mut 4096) == OperandCompletion::Proved
+                        })
+                }
+                _ => {
+                    let mut nodes = 1usize;
+                    for _ in tree.descendants(statement) {
+                        if !self.spend(1) {
+                            return false;
+                        }
+                        nodes += 1;
+                    }
+                    // The shared completion proof bounds nesting at 64; charge its subtree
+                    // visits, completion sets and source-wide initialization walks up front.
+                    let work = nodes.saturating_mul(
+                        nodes
+                            .saturating_mul(65)
+                            .saturating_add(tree.nodes().count().saturating_mul(4)),
+                    );
+                    self.spend(work)
+                        && super::completes_inertly(tree, &self.parsed.scopes, statement)
+                }
+            }
+        };
+        self.statements.insert(statement, known);
+        known
     }
 
     /// Limits and unproved source syntax cannot establish completed evaluation.
@@ -203,16 +347,20 @@ impl<'a> OperandProof<'a> {
     /// Compose construction and read facts in the same owned-AST traversal.
     fn evaluate(&mut self, node: NodeId, left: &mut usize, completion: bool) -> OperandCompletion {
         use OperandCompletion::{Inert, Limit, Proved, Unknown};
-        if !self.spend(1) || *left == 0 {
-            self.limited = true;
+        if !self.spend(1) {
+            return Limit;
+        }
+        if *left == 0 {
+            // Strict completion refuses only this expression. Keep the legacy construction
+            // policy, whose callers historically stop their source scan on a logical limit.
+            self.limited |= !completion;
             return Limit;
         }
         *left -= 1;
         let parsed = self.parsed;
         let tree = &parsed.tree;
         let node = if completion {
-            let Some(inner) = tree.inner_budgeted(node, &mut self.left) else {
-                self.limited = true;
+            let Some(inner) = self.inner(node) else {
                 return Limit;
             };
             inner

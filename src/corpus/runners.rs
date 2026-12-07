@@ -2150,6 +2150,9 @@ impl<'a> Planner<'a> {
                 let mut diagnostic_frame = frame.clone();
                 diagnostic_frame.diagnostic_only = true;
                 diagnostic_frame.sites.extend(hook_sites.iter().copied());
+                // This second read supplies hook diagnostics. Its table expansions have their
+                // own file-wide allowance so enabling diagnostics preserves the semantic result.
+                std::mem::swap(&mut run.tables, &mut run.diagnostic_tables);
                 let diagnostics = super::read_parsed(
                     module.path,
                     module.source,
@@ -2157,9 +2160,9 @@ impl<'a> Planner<'a> {
                     run,
                     parsed,
                     Some(diagnostic_frame),
-                )
-                .ok()?;
-                diagnostic_hooks.extend(diagnostics.diagnostic_hooks);
+                );
+                std::mem::swap(&mut run.tables, &mut run.diagnostic_tables);
+                diagnostic_hooks.extend(diagnostics.ok()?.diagnostic_hooks);
             }
             let mut tests = Vec::new();
             let mut hooks = Vec::new();

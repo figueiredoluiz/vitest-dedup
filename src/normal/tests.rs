@@ -7,6 +7,83 @@ use std::fs;
 
 mod registration;
 
+/// Registration reachability visits each erased wrapper once, including uncached queries.
+#[test]
+fn unconditional_registration_wrappers_have_linear_work() {
+    let owned =
+        include_str!("../../fixtures/oracle/table-cutoff-registration/wrapper-work.test.ts");
+    for suffix in ["!", " as unknown", " satisfies unknown"] {
+        for depth in [1, 8, 32, 64, 128] {
+            let source = owned.replace("))!", &format!(")){}", suffix.repeat(depth)));
+            with_normalizer(&source, &[], false, |normalizer, tree, found| {
+                let site = found
+                    .sites
+                    .iter()
+                    .find(|site| site.title.as_deref() == Some("wrapped %i"))
+                    .unwrap();
+                for _ in 0..2 {
+                    let start = tree.wrapper_steps.get();
+                    assert!(normalizer.registration_is_unconditional(site.node));
+                    let visits = tree.wrapper_steps.get() - start;
+                    assert!(visits <= depth * 2 + 4, "{suffix}/{depth}: {visits}");
+                }
+            });
+        }
+    }
+}
+
+/// Scheduling reads the scalar proof's actual missing-binding result without widening values.
+#[test]
+fn row_scalar_potential_preserves_the_existing_value_proof() {
+    for (input, potential, supplied) in [
+        ("parent", true, true),
+        ("'child' + parent", true, true),
+        ("100 / 2", true, true),
+        ("100 * 2", false, false),
+        ("parent * 2", false, false),
+        ("unknown(parent)", false, false),
+        ("unknownGlobal", false, false),
+        ("-(~parent)", false, false),
+        ("!parent", false, false),
+        ("typeof parent", false, false),
+        ("-parent", true, true),
+        ("+parent", true, true),
+        ("void parent", true, true),
+        ("parent + (100 * 2)", false, false),
+        ("(100 * 2) + parent", false, false),
+        ("parent / (100 * 2)", false, false),
+        ("parent / 'text'", false, false),
+        ("'text' / parent", false, false),
+        ("parent / 2", true, true),
+        ("1 / parent", true, true),
+    ] {
+        let source = format!("function collection(parent) {{ const value = {input}; }}");
+        with_normalizer(&source, &[], false, |normalizer, tree, _| {
+            let value = tree
+                .nodes()
+                .find(|&node| tree.kind(node) == "VariableDeclarator")
+                .and_then(|node| tree.child(node, "init"))
+                .unwrap();
+            let parameter = tree
+                .nodes()
+                .find(|&node| {
+                    tree.kind(node) == "Identifier" && tree.text(node, "name") == Some("parent")
+                })
+                .unwrap();
+            let symbol = normalizer
+                .scopes
+                .symbol_at(tree.span(parameter).start)
+                .unwrap();
+            normalizer.potential_row_bindings.insert(symbol);
+            assert_eq!(normalizer.row_scalar_potential(value), potential, "{input}");
+            normalizer
+                .row_values
+                .insert(symbol, crate::lang::Scalar::Number(1.0));
+            assert_eq!(normalizer.row_scalar(value).is_some(), supplied, "{input}");
+        });
+    }
+}
+
 /// Ordinary tests retain completed helper and callback results across queries.
 #[test]
 fn parameterization_reuses_completed_reachability() {
@@ -631,6 +708,81 @@ fn scheduling_members_and_options_are_dropped() {
         .iter()
         .all(|(_, _, options, _)| options.is_empty()));
     assert_eq!(found[7].2.len(), 1, "other options change what is checked");
+}
+
+/// Refusing to allocate a proved table preserves its chain; unsupported input remains unknown.
+#[test]
+fn bounded_modifiers_preserve_table_shape() {
+    let inputs = [
+        ("test.each([[1],,[2]])", Some(2)),
+        ("test.for([[1],,[2]])", Some(2)),
+        ("test.each([,])", Some(0)),
+        ("test.each`n\n${1}\n${2}\n`", Some(2)),
+        ("test.each`literal`", Some(1)),
+        ("test.each([[1], ...xs])", None),
+        ("test.each([[1], [...xs]])", None),
+        ("test.each`n\n${1}x${2}\n`", None),
+    ];
+    for (table, count) in inputs {
+        let source = format!("import {{test}} from 'vitest'; {table}('row', x => x);");
+        with_normalizer(&source, &[], false, |n, tree, found| {
+            let sites: Vec<_> = found
+                .sites
+                .iter()
+                .filter(|s| s.kind == SiteKind::Registers(crate::framework::Registers::Test))
+                .collect();
+            assert_eq!(sites.len(), 1, "{table}");
+            let callee = tree.child(sites[0].node, "callee").unwrap();
+            let ordinary = n.modifiers(callee, sites[0].member);
+            assert_eq!(ordinary.rows.as_ref().map(Vec::len), count, "{table}");
+            for allowance in 0..=2 {
+                let (bounded, refused) =
+                    n.modifiers_with_row_limit(callee, sites[0].member, allowance);
+                assert_eq!(refused, count.filter(|&n| n > allowance), "{table}");
+                assert_eq!(
+                    bounded.rows.as_ref().map(Vec::len),
+                    count.filter(|n| *n <= allowance),
+                    "{table}"
+                );
+                assert_eq!(bounded.chain, ordinary.chain, "{table}");
+                assert_eq!(bounded.untabled, ordinary.untabled, "{table}");
+            }
+        });
+    }
+}
+
+/// Late invalid table shapes refuse before any row payload is materialized.
+#[test]
+fn invalid_tables_do_not_materialize_row_payloads() {
+    let owned =
+        include_str!("../../fixtures/oracle/table-cutoff-registration/invalid-tagged.test.ts");
+    for source in [
+        owned.to_owned(),
+        owned.replace(
+            "test.each`value\n${1}\n${2}\n${3}x`",
+            "test.each([[1], [2], [3,,4]])",
+        ),
+    ] {
+        with_normalizer(&source, &[], false, |normalizer, tree, found| {
+            let tables = found
+                .sites
+                .iter()
+                .filter(|site| {
+                    site.kind == SiteKind::Registers(crate::framework::Registers::Test)
+                        && !site.chain.is_empty()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(tables.len(), 1);
+            let site = tables[0];
+            let callee = tree.child(site.node, "callee").unwrap();
+            for allowance in [0, 1, 3, 8] {
+                let (modifiers, count) =
+                    normalizer.modifiers_with_row_limit(callee, site.member, allowance);
+                assert!(modifiers.rows.is_none() && count.is_none());
+                assert_eq!(normalizer.materialized_table_rows.get(), 0, "{allowance}");
+            }
+        });
+    }
 }
 
 /// A literal row is the test its callback is with the row's values written in.

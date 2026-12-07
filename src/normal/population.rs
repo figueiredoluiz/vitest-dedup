@@ -1,13 +1,15 @@
 //! How many times a collection-scope registration runs, as enclosing loops and iteration
 //! callbacks decide it.
 use super::Normalizer;
+use crate::lang::operands::{OperandCompletion, OperandProof};
 use crate::lang::{proof, Declaration, Field, NodeId, SymbolId, Tree};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[cfg(test)]
 thread_local! {
     /// Bodies [`jumps`] has scanned on this test thread.
-    pub(super) static JUMP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static JUMP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Iterations above this make a population unknown rather than materialize its cases.
@@ -23,6 +25,96 @@ pub enum Population {
 }
 
 impl Normalizer<'_> {
+    /// Omitted weights require supported inputs and completed collection around each invocation.
+    pub(crate) fn registration_operands_complete(
+        &mut self,
+        site: NodeId,
+        proof: &mut OperandProof<'_>,
+        completed: &mut HashMap<NodeId, bool>,
+    ) -> bool {
+        // Charge the preflight and shared scope walk before constructing its scope list.
+        let tree = self.tree;
+        if !proof.predecessors_complete(site, self.registration_root.unwrap_or(tree.root())) {
+            return false;
+        }
+        let mut child = site;
+        for ancestor in tree.ancestors(site) {
+            if !proof.spend(2) {
+                return false;
+            }
+            if Some(ancestor) == self.registration_root {
+                break;
+            }
+            let iteration_callback =
+                tree.is_function(ancestor) && self.registration_time_callback(ancestor);
+            let repeated_body = (matches!(
+                tree.kind(ancestor),
+                "ForStatement"
+                    | "ForInStatement"
+                    | "ForOfStatement"
+                    | "WhileStatement"
+                    | "DoWhileStatement"
+            ) && matches!(loop_part(tree, ancestor, child), LoopPart::Body))
+                || (tree.is_function(ancestor)
+                    && (iteration_callback || self.structure.suites.contains_key(&ancestor)));
+            if repeated_body
+                && tree
+                    .child(ancestor, "body")
+                    .is_none_or(|body| !proof.successors_complete(site, body))
+            {
+                return false;
+            }
+            if tree.kind(ancestor) == "ForOfStatement"
+                && matches!(loop_part(tree, ancestor, child), LoopPart::Body)
+            {
+                if tree
+                    .child(ancestor, "right")
+                    .is_none_or(|right| proof.value(right, &mut 4096) != OperandCompletion::Proved)
+                {
+                    return false;
+                }
+            } else if iteration_callback {
+                let Some(call) = tree.outer_parent(ancestor) else {
+                    return false;
+                };
+                let receiver = tree
+                    .child(call, "callee")
+                    .and_then(|callee| proof.inner(callee))
+                    .and_then(|callee| tree.child(callee, "object"));
+                if receiver.is_none_or(|receiver| {
+                    proof.value(receiver, &mut 4096) != OperandCompletion::Proved
+                }) || tree.list_entries(call, "arguments").any(|argument| {
+                    argument.is_none_or(|argument| {
+                        proof.value(argument, &mut 4096) != OperandCompletion::Proved
+                    })
+                }) {
+                    return false;
+                }
+            }
+            child = ancestor;
+        }
+        let Some(scopes) = self.suites_around(site) else {
+            return false;
+        };
+        std::iter::once(site)
+            .chain(
+                scopes
+                    .iter()
+                    .filter_map(|scope| self.structure.suites.get(scope).copied()),
+            )
+            .all(|call| {
+                if !proof.spend(1) {
+                    return false;
+                }
+                if let Some(&known) = completed.get(&call) {
+                    return known;
+                }
+                let known = registration_inputs_complete(proof, call);
+                completed.insert(call, known);
+                known
+            })
+    }
+
     /// The product of the iteration counts of every loop body and `.forEach`/`.map` callback
     /// between `site` and the registration root, around enclosing suites too.
     pub fn population(&mut self, site: NodeId) -> Population {
@@ -61,6 +153,47 @@ impl Normalizer<'_> {
             child = ancestor;
         }
         Population::Known(u32::try_from(total).unwrap_or(u32::MAX))
+    }
+
+    /// Whether the registration root reaches this site through the existing straight-line proof.
+    /// Loop counts remain a separate population fact; a condition or early exit refuses this one.
+    pub(crate) fn registration_is_unconditional(&mut self, site: NodeId) -> bool {
+        let tree = self.tree;
+        let root = self.registration_root.unwrap_or(tree.root());
+        // Count-only rows establish no destructuring, default-parameter or assignment entry
+        // proof. Read the existing fresh-binding fact for loops and plain callback identifiers.
+        let mut child = site;
+        if tree
+            .ancestors(site)
+            .take_while(|&node| node != root)
+            .any(|node| {
+                let loop_body = tree.kind(node) == "ForOfStatement"
+                    && matches!(loop_part(tree, node, child), LoopPart::Body);
+                child = node;
+                (loop_body
+                    && tree
+                        .child(node, "left")
+                        .is_none_or(|left| !crate::lang::fresh_loop_binding(tree, left)))
+                    || (tree.is_function(node)
+                        && (tree.flag(node, "generator")
+                            || tree.flag(node, "async")
+                            || tree.list_entries(node, "params").any(|parameter| {
+                                parameter
+                                    .is_none_or(|parameter| tree.kind(parameter) != "Identifier")
+                            })))
+            })
+        {
+            return false;
+        }
+        let body = self
+            .registration_root
+            .and_then(|function| tree.child(function, "body"))
+            .unwrap_or(root);
+        !*self
+            .early_exits
+            .entry(root)
+            .or_insert_with(|| jumps(tree, body))
+            && self.unconditional(site, body)
     }
 
     /// One loop statement's iteration count, when its body registers `site` unconditionally.
@@ -238,6 +371,114 @@ impl Normalizer<'_> {
     }
 }
 
+/// Evaluation is necessary but not sufficient: retain the supported string/callback overload.
+fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> bool {
+    let parsed = proof.parsed();
+    let tree = &parsed.tree;
+    let mut arguments = tree.list_entries(call, "arguments");
+    if arguments.len() != 2 || !proof.spend(2) {
+        return false;
+    }
+    let (Some(Some(title)), Some(Some(callback))) = (arguments.next(), arguments.next()) else {
+        return false;
+    };
+    if proof.value(title, &mut 4096) != OperandCompletion::Proved
+        || proof.value(callback, &mut 4096) != OperandCompletion::Proved
+        || !matches!(
+            tree.kind(tree.inner(callback)),
+            "ArrowFunctionExpression" | "FunctionExpression"
+        )
+        || !proof.spend(256)
+    {
+        return false;
+    }
+    let Some((_, copied)) = super::titles::title_within(parsed, title, proof.remaining().min(4096))
+    else {
+        return false;
+    };
+    if !proof.spend(copied) {
+        return false;
+    }
+    let Some(mut callee) = tree.child(call, "callee") else {
+        return false;
+    };
+    loop {
+        let Some(inner) = proof.inner(callee) else {
+            return false;
+        };
+        callee = inner;
+        if !proof.spend(1) || tree.flag(callee, "optional") {
+            return false;
+        }
+        match tree.kind(callee) {
+            "Identifier" => return true,
+            "MemberExpression" if !tree.flag(callee, "computed") => {
+                let Some(object) = tree.child(callee, "object") else {
+                    return false;
+                };
+                callee = object;
+            }
+            "CallExpression" | "TaggedTemplateExpression" => {
+                let tagged = tree.kind(callee) == "TaggedTemplateExpression";
+                let input = if tagged {
+                    tree.child(callee, "quasi")
+                } else {
+                    Some(callee)
+                };
+                let Some(input) = input else { return false };
+                if !tree
+                    .list_entries(input, if tagged { "expressions" } else { "arguments" })
+                    .all(|argument| {
+                        argument.is_some_and(|argument| table_input_completes(proof, argument))
+                    })
+                {
+                    return false;
+                }
+                let Some(next) = tree.child(callee, if tagged { "tag" } else { "callee" }) else {
+                    return false;
+                };
+                callee = next;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The existing bounded value reader must rule out executable cells and custom coercion.
+fn table_input_completes(proof: &mut OperandProof<'_>, input: NodeId) -> bool {
+    if proof.value(input, &mut 4096) != OperandCompletion::Proved || !proof.spend(256) {
+        return false;
+    }
+    let Some((value, copied)) = super::titles::value_within(
+        proof.parsed(),
+        input,
+        &HashMap::new(),
+        proof.remaining().min(4096),
+    ) else {
+        return false;
+    };
+    if !proof.spend(copied) {
+        return false;
+    }
+    let mut values = vec![&value];
+    while let Some(value) = values.pop() {
+        if !proof.spend(1) {
+            return false;
+        }
+        match value {
+            Value::Object(_) => return false,
+            Value::Array(items) => {
+                if !proof.spend(items.len()) {
+                    return false;
+                }
+                values.extend(items);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Where a node sits in a loop statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoopPart {
@@ -369,8 +610,11 @@ impl Normalizer<'_> {
         // The body itself is on the path: an unbraced `if` or a concise `&&` body is a branch.
         for node in tree.ancestors(site) {
             let straight = match tree.kind(node) {
-                "BlockStatement" | "ExpressionStatement" | "ParenthesizedExpression" => true,
-                kind if kind.starts_with("TS") && tree.inner(node) != node => true,
+                "Program"
+                | "BlockStatement"
+                | "ExpressionStatement"
+                | "ParenthesizedExpression" => true,
+                kind if kind.starts_with("TS") && tree.wrapped_expression(node).is_some() => true,
                 // Callee and arguments both evaluate; an optional call is a `ChainExpression`.
                 "CallExpression" => true,
                 // [`Normalizer::population`] has already refused a site in a repeated loop part

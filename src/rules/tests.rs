@@ -55,6 +55,7 @@ fn case(line: u32, site: u32, key: u64, module_key: u64) -> TestCase {
         bodyless: false,
         benchmark: false,
         iterations: 1,
+        table_instances: None,
         exclusion: None,
         unsupported: None,
     }

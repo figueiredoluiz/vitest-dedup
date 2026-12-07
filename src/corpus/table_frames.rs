@@ -4,6 +4,59 @@ use crate::normal::{Normalizer, Setting, Structure};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Combined allowance for enclosing suite frames and suite-row comparisons in one root file.
+pub(super) const MAX_FILE_SUITE_FRAMES: usize = 65_536;
+
+/// Work already performed on the current root file, including its runner invocations.
+#[derive(Debug)]
+pub(super) struct TableWork {
+    /// Closure preflights attempted after inspecting recorded child eligibility.
+    #[cfg(test)]
+    pub comparison_preflights: usize,
+    /// Ambient context normalizations performed for concrete suite frames.
+    #[cfg(test)]
+    pub frame_contexts_normalized: usize,
+    /// Row payloads constructed by suite comparisons, independently of debited comparisons.
+    #[cfg(test)]
+    pub comparison_rows_materialized: usize,
+    /// Transient rows examined by bounded comparison eligibility lookahead.
+    #[cfg(test)]
+    pub comparison_rows_probed: usize,
+    pub cases_used: usize,
+    pub suite_rows_used: usize,
+    /// Source-local completion proofs share this finite allowance across the root file.
+    pub operand_work_left: usize,
+    /// Maximum number of enclosing frames for one declaration.
+    pub frames_per_declaration: usize,
+}
+
+impl Default for TableWork {
+    /// Start a new file with its full row and frame allowances.
+    fn default() -> Self {
+        Self {
+            #[cfg(test)]
+            comparison_preflights: 0,
+            #[cfg(test)]
+            frame_contexts_normalized: 0,
+            #[cfg(test)]
+            comparison_rows_materialized: 0,
+            #[cfg(test)]
+            comparison_rows_probed: 0,
+            cases_used: 0,
+            suite_rows_used: 0,
+            operand_work_left: 65_536,
+            frames_per_declaration: 2048,
+        }
+    }
+}
+
+impl TableWork {
+    /// Suite rows still available to enclosing frames or suite comparisons.
+    pub fn suite_remaining(&self) -> usize {
+        MAX_FILE_SUITE_FRAMES - self.suite_rows_used
+    }
+}
+
 /// A suite row's own values and rendered ancestry; identifiers belong to this parsed module.
 #[derive(Clone, Debug)]
 pub(super) struct Frame {
@@ -11,6 +64,8 @@ pub(super) struct Frame {
     pub table: bool,
     /// Whether every input and activation was proven.
     pub proven: bool,
+    /// Building this site's enclosing frames would exceed the shared file allowance.
+    pub over_limit: bool,
     /// A readonly literal array is opaque and can compare only within this invocation.
     pub isolated: bool,
     /// Primitive bindings shared by this invocation's children.
@@ -31,6 +86,7 @@ impl Default for Frame {
         Self {
             table: false,
             proven: true,
+            over_limit: false,
             isolated: false,
             values: HashMap::new(),
             names: HashMap::new(),
@@ -41,17 +97,24 @@ impl Default for Frame {
     }
 }
 
+/// The declaration and comparison work that its parent frames must leave available.
+pub(super) struct Request {
+    pub node: NodeId,
+    pub comparison_rows: usize,
+}
+
 /// Expands the cartesian parent rows in lexical order, retaining uncertainty as a refusal.
 pub(super) fn around(
     path: &Path,
     parsed: &Parsed,
     structure: &Structure,
     setting: Setting,
-    node: NodeId,
+    request: Request,
     found: &crate::inventory::Inventory,
+    work: &mut TableWork,
 ) -> Vec<Frame> {
-    let normalizer = Normalizer::new(path, parsed, setting, structure);
-    let Some(scopes) = normalizer.suites_around(node) else {
+    let mut normalizer = Normalizer::new(path, parsed, setting, structure);
+    let Some(scopes) = normalizer.suites_around(request.node) else {
         return vec![Frame::default()];
     };
     let tree = &parsed.tree;
@@ -80,6 +143,33 @@ pub(super) fn around(
     }) {
         return vec![Frame::default()];
     }
+    // Count-only facts can reject the complete plan before any discarded row is charged.
+    // Values depending on parent rows stay on the existing incremental path below.
+    let planned = scopes
+        .iter()
+        .try_fold((1usize, 0usize), |(parents, cost), scope| {
+            let call = *structure.suites.get(scope)?;
+            let callee = tree.child(call, "callee")?;
+            let (modifiers, count) = normalizer.modifiers_with_row_limit(callee, None, 0);
+            let rows = match count.or_else(|| modifiers.rows.map(|rows| rows.len())) {
+                Some(rows) => rows,
+                None if !table(callee) => return Some((parents, cost)),
+                None => return None,
+            };
+            let frames = parents.saturating_mul(rows);
+            Some((frames, cost.saturating_add(frames)))
+        });
+    if let Some((frames, cost)) = planned {
+        let cost = cost.saturating_add(frames.saturating_mul(request.comparison_rows));
+        if frames > work.frames_per_declaration || cost > work.suite_remaining() {
+            return vec![Frame {
+                table: true,
+                proven: false,
+                over_limit: cost > work.suite_remaining(),
+                ..Frame::default()
+            }];
+        }
+    }
     let mut frames = vec![Frame::default()];
     for scope in scopes {
         let Some(&call) = structure.suites.get(&scope) else {
@@ -92,7 +182,23 @@ pub(super) fn around(
         for (parent_ordinal, frame) in frames.into_iter().enumerate() {
             let mut normalizer = Normalizer::new(path, parsed, setting, structure)
                 .for_suite_values(frame.values.clone());
-            let modifiers = normalizer.modifiers(callee, None);
+            let declaration_remaining = work.frames_per_declaration.saturating_sub(next.len());
+            let remaining = work
+                .suite_remaining()
+                .saturating_sub(request.comparison_rows);
+            let (modifiers, refused) = normalizer.modifiers_with_row_limit(
+                callee,
+                None,
+                remaining.min(declaration_remaining),
+            );
+            if let Some(rows) = refused {
+                return vec![Frame {
+                    table: true,
+                    proven: false,
+                    over_limit: rows > remaining,
+                    ..Frame::default()
+                }];
+            }
             let registration_body =
                 found
                     .sites
@@ -122,13 +228,7 @@ pub(super) fn around(
                 next.push(frame);
                 continue;
             };
-            if next.len().saturating_add(rows.len()) > 2048 {
-                return vec![Frame {
-                    table: true,
-                    proven: false,
-                    ..Frame::default()
-                }];
-            }
+            work.suite_rows_used += rows.len();
             let arguments = tree
                 .list(call, "arguments")
                 .into_iter()

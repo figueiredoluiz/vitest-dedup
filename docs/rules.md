@@ -118,7 +118,30 @@ test title may also read a `let` its declaring body assigns only through plain `
 under `===`/`!==` branches over proved values: a registration in that body reads the value at that
 point, and one in a nested suite callback the value the body leaves, unless the body may return
 early, await or yield. Expansion is bounded to 2,048 enclosing suite
-invocations per declaration; unsupported inputs produce unresolved cases. Readonly literal arrays
+invocations per declaration. Each root test file can expand 65,536 test or benchmark cases from
+tables. A separate allowance of 65,536 rows covers enclosing suite frames and suite-row comparisons
+across the same file. If an invocation exceeds the remaining case allowance, the analyzer records
+one unresolved declaration and continues with other tests. Known child expansions are checked
+as a whole before building parent frames; a partial prefix is not expanded when the complete
+population cannot fit. Suite comparisons similarly reserve their known rows with their parents.
+Proved registered populations remain
+in the quality-gate denominator; an unproved registration keeps one placeholder instead of a
+multiplied row count. Suite-row comparisons require at least two rows: a singleton needs no
+pair comparison. Exact skipped weights require
+completed registration inputs for the child and its enclosing suites. Unsupported inputs,
+options or callback forms keep one placeholder, even when literal table lengths are known.
+Earlier collection statements must also be proved to complete; unknown calls, including earlier
+registrations, keep the skipped population uncertain. Body-only comparison exclusions preserve
+an already-proved registration weight.
+Full loop or suite multipliers also require the remainder of each repeated collection body to
+complete.
+The completion check has a module-size bound; beyond it, skipped weights remain unproved.
+Input-value proofs also have local node and copied-data bounds; exhausting either keeps
+one placeholder even if the file has proof work remaining.
+A skipped suite-row comparison marks the run incomplete when `duplicate-each-row` is enabled.
+An unresolved enclosing title pattern rules out that comparison before allowance is reserved.
+Skipped rows retain unverified inputs: both strict reads and strict
+limits reject a table cutoff. Unsupported inputs produce unresolved cases. Readonly literal arrays
 can retain child comparisons through their own scalar indices or `length`, with each invocation
 kept separate. They do not establish repeated-row input equality. Whole-suite table
 equivalence and arbitrary collection-time execution are outside this row proof. Removable

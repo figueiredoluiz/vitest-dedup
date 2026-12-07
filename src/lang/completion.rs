@@ -36,6 +36,15 @@ pub fn completes_inertly(tree: &Tree, scopes: &Scopes, statement: NodeId) -> boo
     Evaluator { tree, scopes }.completes_inertly(statement)
 }
 
+/// Whether a loop binding declares one fresh block-scoped name without entry-time evaluation.
+pub(crate) fn fresh_loop_binding(tree: &Tree, left: NodeId) -> bool {
+    tree.kind(left) == "VariableDeclaration"
+        && matches!(tree.text(left, "kind"), Some("const" | "let"))
+        && matches!(tree.list(left, "declarations").as_slice(), [Some(declarator)]
+            if tree.child(*declarator, "init").is_none()
+                && tree.child(*declarator, "id").is_some_and(|id| tree.kind(id) == "Identifier"))
+}
+
 /// Prove a module completes with only inert statements, safe top-level declarations, and admitted
 /// module links and expressions. Report whether it evaluates an admitted expression inside a
 /// statically selected if arm.
@@ -334,7 +343,7 @@ impl Evaluator<'_> {
             }
             "ForOfStatement" => {
                 if tree.flag(statement, "await")
-                    || !self.fresh_binding(tree.child(statement, "left")?)
+                    || !fresh_loop_binding(tree, tree.child(statement, "left")?)
                 {
                     return None;
                 }
@@ -437,16 +446,6 @@ impl Evaluator<'_> {
             }
         }
         (finite || !repeats).then_some(out)
-    }
-
-    /// Whether `left` of a `for...of` declares one fresh block-scoped name.
-    fn fresh_binding(&self, left: NodeId) -> bool {
-        let tree = self.tree;
-        tree.kind(left) == "VariableDeclaration"
-            && matches!(tree.text(left, "kind"), Some("const" | "let"))
-            && matches!(tree.list(left, "declarations").as_slice(), [Some(declarator)]
-                if tree.child(*declarator, "init").is_none()
-                    && tree.child(*declarator, "id").is_some_and(|id| tree.kind(id) == "Identifier"))
     }
 
     /// Whether evaluating `node` reads only a primitive: a literal, or a `const` initialized to one

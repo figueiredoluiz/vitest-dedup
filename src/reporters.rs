@@ -224,6 +224,7 @@ pub(crate) mod test_support {
             pair_budget_exhausted: true,
             hook_scan_exhausted: true,
             binding_scan_exhausted: true,
+            table_expansion_exhausted: true,
             files_over_memory_budget: 6,
             findings_truncated: 7,
             withheld_unchanged: 8,

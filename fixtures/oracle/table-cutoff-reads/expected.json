@@ -1,0 +1,8 @@
+{
+  "files": {
+    "readable.test.ts": { "tasks": 7, "wrapperSites": [], "next": {} },
+    "suite-cell.test.ts": { "tasks": 4, "wrapperSites": [], "next": { "reasons": ["unresolved-context"], "testsExcluded": 1 } },
+    "later-frame.test.ts": { "tasks": 6, "wrapperSites": [], "next": { "reasons": ["unresolved-context"], "testsExcluded": 1 } },
+    "tagged-cell.test.ts": { "tasks": 3, "wrapperSites": [], "next": { "reasons": ["unresolved-context"], "testsExcluded": 1 } }
+  }
+}

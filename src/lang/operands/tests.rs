@@ -32,6 +32,148 @@ fn initializer(parsed: &Parsed, name: &str) -> NodeId {
     parsed.tree.child(declaration, "init").unwrap()
 }
 
+/// One owned straight-line test site's call identity.
+fn registration_call(parsed: &Parsed) -> NodeId {
+    parsed
+        .tree
+        .nodes()
+        .find(|&node| {
+            parsed.tree.kind(node) == "CallExpression"
+                && parsed
+                    .tree
+                    .child(node, "callee")
+                    .is_some_and(|callee| parsed.tree.text(callee, "name") == Some("register"))
+        })
+        .unwrap()
+}
+
+/// Predecessor facts compose existing initialization proofs without predicting call effects.
+#[test]
+fn predecessor_completion_is_strict_and_bounded() {
+    for (prefix, complete) in [
+        ("import { test } from 'vitest';", true),
+        ("const value=[1,2];value;", true),
+        ("let value=0;", true),
+        ("var value;", true),
+        ("function deferred(){throw 1;}", true),
+        ("for(const item of [1]){break;}", true),
+        ("for(const item of [1]){continue;}", true),
+        ("outer:{for(const item of [1]){break outer;}}", true),
+        ("switch(1){case 1:break;}", true),
+        ("interface Item{};declare const value:number;", true),
+        ("read();", false),
+        ("const value=read();", false),
+        ("const value=later;const later=1;", false),
+        ("const {value}={value:1};", false),
+        ("if(false){throw 1;}", false),
+        ("test('earlier',()=>{});", false),
+    ] {
+        for block in [false, true] {
+            let source = if block {
+                format!("{{{prefix}register();}}")
+            } else {
+                format!("{prefix}register();")
+            };
+            if block && prefix.starts_with("import") {
+                continue;
+            }
+            let parsed = parse_clean("prefix.ts", &source);
+            let site = registration_call(&parsed);
+            let mut proof = OperandProof::new(&parsed, 65_536);
+            assert_eq!(
+                proof.predecessors_complete(site, parsed.tree.root()),
+                complete,
+                "{source}"
+            );
+            assert!(!OperandProof::new(&parsed, 0).predecessors_complete(site, parsed.tree.root()));
+            let source = if block {
+                format!("{{register();{prefix}}}")
+            } else {
+                format!("register();{prefix}")
+            };
+            let parsed = parse_clean("suffix.ts", &source);
+            let site = registration_call(&parsed);
+            assert_eq!(
+                OperandProof::new(&parsed, 65_536).successors_complete(site, parsed.tree.root()),
+                complete,
+                "{source}"
+            );
+            assert!(!OperandProof::new(&parsed, 0).successors_complete(site, parsed.tree.root()));
+        }
+    }
+    let parsed = parse_clean("embedded.ts", "outer(register())");
+    let site = registration_call(&parsed);
+    assert!(!OperandProof::new(&parsed, 65_536).predecessors_complete(site, parsed.tree.root()));
+    assert!(!OperandProof::new(&parsed, 65_536).successors_complete(site, parsed.tree.root()));
+    for source in [
+        "for(register();read();){ }",
+        "for(let value=register();false;){ }",
+        "for(const value of register()){ }",
+        "if(register()){read();}",
+        "switch(register()){default:read();}",
+        "const value=register(),later=read();",
+        "[register(),read()];",
+        "register()+read();",
+    ] {
+        let parsed = parse_clean("embedded.ts", source);
+        let site = registration_call(&parsed);
+        assert!(
+            !OperandProof::new(&parsed, 65_536).predecessors_complete(site, parsed.tree.root()),
+            "{source}"
+        );
+        assert!(
+            !OperandProof::new(&parsed, 65_536).successors_complete(site, parsed.tree.root()),
+            "{source}"
+        );
+    }
+}
+
+/// Relative statement proofs visit nested erased wrappers in linear source work.
+#[test]
+fn relative_statement_wrappers_have_linear_work() {
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/wrapper-work.test.ts");
+    for suffix in ["!", " as unknown", " satisfies unknown"] {
+        for depth in [1, 8, 32, 64, 128] {
+            let source = owned.replace(
+                "register.each([1, 2])('wrapped %i', value => expect(value).toBe(value))!",
+                &format!(
+                    "register.each([1, 2])('wrapped %i', value => expect(value).toBe(value)){}",
+                    suffix.repeat(depth)
+                ),
+            );
+            let parsed = parse_clean("wrapper-work.test.ts", &source);
+            let tree = &parsed.tree;
+            let site = tree
+                .nodes()
+                .find(|&node| {
+                    tree.kind(node) == "CallExpression"
+                        && tree
+                            .list(node, "arguments")
+                            .first()
+                            .and_then(|argument| *argument)
+                            .is_some_and(|argument| {
+                                tree.text(argument, "value") == Some("wrapped %i")
+                            })
+                })
+                .unwrap();
+            let statement = tree
+                .ancestors(site)
+                .find(|&node| tree.kind(node) == "ExpressionStatement")
+                .unwrap();
+            for before in [true, false] {
+                let start = tree.wrapper_steps.get();
+                let mut proof = OperandProof::new(&parsed, 65_536);
+                assert!(proof.relative_statements_complete(site, statement, before));
+                let visits = tree.wrapper_steps.get() - start;
+                assert!(visits <= depth * 2 + 4, "{suffix}/{depth}: {visits}");
+                assert!(!OperandProof::new(&parsed, 0)
+                    .relative_statements_complete(site, statement, before));
+            }
+        }
+    }
+}
+
 /// The exact runtime source separates initialized construction from two throwing reads.
 #[test]
 fn operand_completion_requires_initialization() {
@@ -235,6 +377,27 @@ fn operand_completion_charges_structure_and_keeps_limits_sticky() {
             OperandCompletion::Limit
         );
     }
+}
+
+/// Strict expression limits stay local, while actual source-work exhaustion stays sticky.
+#[test]
+fn operand_expression_limits_preserve_source_work() {
+    let parsed = parse_clean("proof.ts", "const value=[1,2,3];const literal=1");
+    let mut proof = OperandProof::new(&parsed, 128);
+    for _ in 0..2 {
+        assert_eq!(
+            proof.value(initializer(&parsed, "value"), &mut 2),
+            OperandCompletion::Limit
+        );
+        assert!(!proof.limited());
+        assert_eq!(
+            proof.value(initializer(&parsed, "literal"), &mut 4096),
+            OperandCompletion::Proved
+        );
+    }
+    let mut legacy = OperandProof::new(&parsed, 128);
+    assert!(!legacy.construction(initializer(&parsed, "value"), &mut 2));
+    assert!(legacy.limited());
 }
 
 /// Cached read facts reuse work while every alias continues spending its logical visits.

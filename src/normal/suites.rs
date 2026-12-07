@@ -64,7 +64,7 @@ impl Normalizer<'_> {
                 let Some(callee) = tree.child(call, "callee") else {
                     return enclosing;
                 };
-                let modifiers = self.modifiers(callee, member(call));
+                let modifiers = self.modifiers_without_row_values(callee, member(call));
                 let arguments: Vec<NodeId> =
                     tree.list(call, "arguments").into_iter().flatten().collect();
                 let mut activation = self.activation(&modifiers, &arguments);

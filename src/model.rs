@@ -2053,6 +2053,10 @@ pub struct IncompleteCauses {
     /// A test's binding allowance prevented an enabled rule from comparing its trace.
     #[serde(default)]
     pub binding_scan_exhausted: bool,
+    /// A file reached its allowance for test rows or enclosing suite frames; skipped inputs
+    /// remain unverified, so this cause belongs to both strict reads and limits.
+    #[serde(default)]
+    pub table_expansion_exhausted: bool,
     /// Files left unanalyzed because the retained-memory budget (`--max-memory`) was reached.
     pub files_over_memory_budget: usize,
     /// Findings discarded by the presentation cap.
@@ -2084,6 +2088,7 @@ impl IncompleteCauses {
             pair_budget_exhausted,
             hook_scan_exhausted,
             binding_scan_exhausted,
+            table_expansion_exhausted,
             files_over_memory_budget,
             findings_truncated,
             withheld_unchanged,
@@ -2096,6 +2101,7 @@ impl IncompleteCauses {
             || *pair_budget_exhausted
             || *hook_scan_exhausted
             || *binding_scan_exhausted
+            || *table_expansion_exhausted
             || *files_too_large > 0
             || *files_unreadable > 0
             || *files_partially_read > 0
@@ -2106,11 +2112,9 @@ impl IncompleteCauses {
             || *withheld_unchanged > 0
     }
 
-    /// Whether a cause fired that means THE ANALYZED PROJECT could not be fully read: files
-    /// the run could not open, finish, or attribute; tests whose context could not be resolved;
-    /// or a discovery/config step that set material aside. The CI response this class asks for
-    /// is on the repository being analyzed (fix access, split an oversized file, resolve the
-    /// config), not on this tool's limits.
+    /// Whether files, configuration or test contexts could not be fully read or proved.
+    /// This includes unverified rows skipped by a table allowance: that cause also selects
+    /// strict limits, because its missing read proof follows from bounded work being capped.
     ///
     /// C10's granularity decision, taken as two classes rather than ten flags: `reads` and
     /// `limits` are the two responses a pipeline can actually automate, and
@@ -2119,7 +2123,7 @@ impl IncompleteCauses {
     /// Every field is enumerated (the ignored ones underscore-bound), never `..`: a new cause
     /// must fail THIS destructure too, not only [`IncompleteCauses::any`]'s, so adding a field
     /// forces a class decision everywhere at compile time.
-    /// Deliberately NOT counted: the budget causes and the truncation cap (this tool's limits,
+    /// Deliberately NOT counted: other budget causes and the truncation cap (this tool's limits,
     /// [`IncompleteCauses::hit_limits`]) and `withheld_unchanged` (a run-mode policy,
     /// countable only by the flag's default `any`).
     #[must_use]
@@ -2136,6 +2140,7 @@ impl IncompleteCauses {
             pair_budget_exhausted: _pair_budget_exhausted,
             hook_scan_exhausted: _hook_scan_exhausted,
             binding_scan_exhausted: _binding_scan_exhausted,
+            table_expansion_exhausted,
             files_over_memory_budget: _files_over_memory_budget,
             findings_truncated: _findings_truncated,
             withheld_unchanged: _withheld_unchanged,
@@ -2144,6 +2149,7 @@ impl IncompleteCauses {
         *discovery_failed
             || *project_config_degraded
             || *nothing_read
+            || *table_expansion_exhausted
             || !missing_prerequisites.is_empty()
             || *files_too_large > 0
             || *files_unreadable > 0
@@ -2158,7 +2164,7 @@ impl IncompleteCauses {
     ///
     /// Every field is enumerated on the same terms as [`IncompleteCauses::failed_reads`]:
     /// a new cause forces a class decision here at compile time too. Deliberately NOT counted:
-    /// every read-side cause, and `withheld_unchanged` (a run-mode policy).
+    /// ordinary read-side causes, and `withheld_unchanged` (a run-mode policy).
     #[must_use]
     pub fn hit_limits(&self) -> bool {
         let Self {
@@ -2173,6 +2179,7 @@ impl IncompleteCauses {
             pair_budget_exhausted,
             hook_scan_exhausted,
             binding_scan_exhausted,
+            table_expansion_exhausted,
             files_over_memory_budget,
             findings_truncated,
             withheld_unchanged: _withheld_unchanged,
@@ -2181,6 +2188,7 @@ impl IncompleteCauses {
         *pair_budget_exhausted
             || *hook_scan_exhausted
             || *binding_scan_exhausted
+            || *table_expansion_exhausted
             || *files_over_memory_budget > 0
             || *findings_truncated > 0
     }
@@ -2241,6 +2249,12 @@ impl IncompleteCauses {
                 "{} file(s) were not analyzed because the memory budget was reached",
                 self.files_over_memory_budget
             ));
+        }
+        if self.table_expansion_exhausted {
+            reasons.push(
+                "a file reached its table expansion allowance; skipped rows have unverified inputs"
+                    .to_string(),
+            );
         }
         if self.findings_truncated > 0 {
             reasons.push(format!(
@@ -3112,7 +3126,7 @@ mod tests {
     /// the struct and handled in `any()` but forgotten here fails this test instead of passing it.
     #[test]
     fn every_incomplete_cause_on_its_own_makes_the_run_incomplete() {
-        let flips: [(&str, CauseSetter); 15] = [
+        let flips: [(&str, CauseSetter); 16] = [
             ("discoveryFailed", |causes| causes.discovery_failed = true),
             ("projectConfigDegraded", |causes| {
                 causes.project_config_degraded = true;
@@ -3140,6 +3154,9 @@ mod tests {
             }),
             ("filesOverMemoryBudget", |causes| {
                 causes.files_over_memory_budget = 1;
+            }),
+            ("tableExpansionExhausted", |causes| {
+                causes.table_expansion_exhausted = true;
             }),
             ("findingsTruncated", |causes| causes.findings_truncated = 1),
             ("withheldUnchanged", |causes| causes.withheld_unchanged = 1),
@@ -3201,7 +3218,7 @@ mod tests {
     /// compared" prompt different actions.
     #[test]
     fn every_cause_renders_exactly_one_sentence_that_names_only_itself() {
-        let cases: [(CauseSetter, &str); 13] = [
+        let cases: [(CauseSetter, &str); 14] = [
             (
                 |causes| causes.binding_scan_exhausted = true,
                 "a file's binding allowance ran out before trace comparisons finished",
@@ -3227,6 +3244,10 @@ mod tests {
                 |causes| causes.hook_scan_exhausted = true,
                 "the `redundant-hook` scan budget ran out before every hook chain had been \
                  inspected",
+            ),
+            (
+                |causes| causes.table_expansion_exhausted = true,
+                "a file reached its table expansion allowance; skipped rows have unverified inputs",
             ),
             (
                 |causes| causes.findings_truncated = 7,
@@ -3267,8 +3288,8 @@ mod tests {
         }
     }
 
-    /// C10: every cause belongs to exactly the class its CI response names, and
-    /// `withheld_unchanged` -- a deliberate run-mode policy -- belongs to neither.
+    /// Most causes select one class; unverified table cutoffs select both and deliberate
+    /// `withheld_unchanged` policy selects neither.
     #[test]
     fn incompleteness_causes_split_into_reads_and_limits() {
         let assert_class = |set: fn(&mut IncompleteCauses), reads_class: bool| {
@@ -3300,6 +3321,11 @@ mod tests {
         ] {
             assert_class(set, false);
         }
+        let table = IncompleteCauses {
+            table_expansion_exhausted: true,
+            ..IncompleteCauses::default()
+        };
+        assert!(table.failed_reads() && table.hit_limits() && table.any());
         // Deliberately in neither: changed-file withholding is a run-mode policy, countable
         // only by the flag's default `any`.
         let withheld = IncompleteCauses {
@@ -3328,6 +3354,7 @@ mod tests {
             pair_budget_exhausted: true,
             hook_scan_exhausted: true,
             binding_scan_exhausted: true,
+            table_expansion_exhausted: true,
             files_over_memory_budget: 8,
             findings_truncated: 6,
             withheld_unchanged: 7,
@@ -3350,7 +3377,7 @@ mod tests {
             .collect();
         assert_eq!(
             reasons.len(),
-            15,
+            16,
             "every cause fired, so every reason must appear"
         );
         assert!(reasons[0].starts_with("every discovered file failed to read"));
@@ -3361,13 +3388,14 @@ mod tests {
         assert!(reasons[5].starts_with("the `redundant-hook` scan budget"));
         assert!(reasons[6].starts_with("a file's binding allowance ran out"));
         assert!(leads[7].starts_with("file(s) were not analyzed because the memory budget"));
-        assert!(leads[8].starts_with("finding(s) were dropped by the display cap"));
-        assert!(leads[9].starts_with("test(s) were excluded from comparison"));
-        assert!(leads[10].starts_with("file(s) could not be read in full"));
-        assert!(leads[11].starts_with("file(s) were skipped because reading them failed"));
-        assert!(leads[12].starts_with("file(s) were skipped for exceeding the source-size limit"));
-        assert!(leads[13].starts_with("file(s) had an undetermined `globals` setting"));
-        assert!(leads[14].starts_with("finding(s) lying entirely within unchanged files"));
+        assert!(reasons[8].starts_with("a file reached its table expansion allowance"));
+        assert!(leads[9].starts_with("finding(s) were dropped by the display cap"));
+        assert!(leads[10].starts_with("test(s) were excluded from comparison"));
+        assert!(leads[11].starts_with("file(s) could not be read in full"));
+        assert!(leads[12].starts_with("file(s) were skipped because reading them failed"));
+        assert!(leads[13].starts_with("file(s) were skipped for exceeding the source-size limit"));
+        assert!(leads[14].starts_with("file(s) had an undetermined `globals` setting"));
+        assert!(leads[15].starts_with("finding(s) lying entirely within unchanged files"));
     }
 
     // --- context equivalence -----------------------------------------------------------------

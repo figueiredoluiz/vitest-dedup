@@ -105,9 +105,65 @@ struct Reader<'a, 'proof> {
     text_left: usize,
     active: HashSet<(PathBuf, String)>,
     imports_safe: &'proof mut dyn FnMut() -> bool,
+    /// Only bindings in this source can receive its supplied suite-row values.
+    row_scopes: &'a crate::lang::Scopes,
+    /// Only these parent callback bindings may receive frame values at this comparison.
+    potential_row_bindings: &'a HashSet<SymbolId>,
+    /// Potential-only reads complete both required operands after a missing value.
+    record_potential: bool,
+    /// Reached parent bindings absent from the current row map.
+    missing_row_reads: usize,
+    /// A required read failed independently of any newly reached parent binding.
+    refused: bool,
 }
 
 impl Normalizer<'_> {
+    /// Restrict deferred scalar reads to immutable bindings of the planned parent tables.
+    pub(crate) fn potential_suite_rows(&mut self, parents: &[NodeId]) {
+        self.potential_row_bindings.clear();
+        for &function in parents {
+            let Some(callee) = self
+                .structure
+                .suites
+                .get(&function)
+                .and_then(|&call| self.tree.child(call, "callee"))
+            else {
+                continue;
+            };
+            let (modifiers, count) = self.modifiers_with_row_limit(callee, None, 0);
+            if count.is_none() && modifiers.rows.is_none() {
+                continue;
+            }
+            for parameter in self.tree.list(function, "params").into_iter().flatten() {
+                if self.tree.kind(parameter) == "Identifier" {
+                    if let Some(symbol) = self.immutable_parameter(parameter) {
+                        self.potential_row_bindings.insert(symbol);
+                    }
+                } else if self.tree.kind(parameter) == "ObjectPattern" {
+                    for property in self
+                        .tree
+                        .list(parameter, "properties")
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !own_data_property(self.tree, property) {
+                            continue;
+                        }
+                        if let Some(binding) = self
+                            .tree
+                            .child(property, "value")
+                            .filter(|&binding| self.tree.kind(binding) == "Identifier")
+                        {
+                            if let Some(symbol) = self.immutable_parameter(binding) {
+                                self.potential_row_bindings.insert(symbol);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Only recorded primitive row substitutions can stand for a literal data leaf.
     fn row_data_input(
         &self,
@@ -544,8 +600,23 @@ impl Normalizer<'_> {
 
     /// Proves a primitive without evaluating arbitrary expressions or mutable objects.
     pub(crate) fn row_scalar(&mut self, node: NodeId) -> Option<Scalar> {
+        self.row_scalar_outcome(node, false).0
+    }
+
+    /// Whether row bindings could still complete this existing primitive proof.
+    pub(crate) fn row_scalar_potential(&mut self, node: NodeId) -> bool {
+        let (value, missing_row_binding) = self.row_scalar_outcome(node, true);
+        value.is_some() || missing_row_binding
+    }
+
+    /// Preserve the value result while recording a reached, unsupplied local binding.
+    fn row_scalar_outcome(
+        &mut self,
+        node: NodeId,
+        record_potential: bool,
+    ) -> (Option<Scalar>, bool) {
         if self.structure.direct_eval {
-            return None;
+            return (None, false);
         }
         let mut imports_safe = || {
             *self.scalar_imports_safe.get_or_insert_with(|| {
@@ -559,7 +630,7 @@ impl Normalizer<'_> {
             tree: self.tree,
             scopes: self.scopes,
         };
-        Reader {
+        let mut reader = Reader {
             setting: self.setting,
             budget: 256,
             bytes: 0,
@@ -567,8 +638,14 @@ impl Normalizer<'_> {
             text_left: MAX_TEXT_BYTES,
             active: HashSet::new(),
             imports_safe: &mut imports_safe,
-        }
-        .read(parsed, self.path, node, &self.row_values)
+            row_scopes: self.scopes,
+            potential_row_bindings: &self.potential_row_bindings,
+            record_potential,
+            missing_row_reads: 0,
+            refused: false,
+        };
+        let value = reader.read(parsed, self.path, node, &self.row_values);
+        (value, reader.missing_row_reads > 0 && !reader.refused)
     }
 
     /// Writes the proven value using the ordinary literal/type normal forms.
@@ -680,8 +757,61 @@ fn safe_graph(
 }
 
 impl Reader<'_, '_> {
-    /// Reads only primitive constructions, immutable constants and disciplined own-member reads.
+    /// A local requirement cannot be repaired by supplying a missing parent value.
+    fn refuse<T>(&mut self) -> Option<T> {
+        self.refused |= self.record_potential;
+        None
+    }
+
+    /// Record a refusal independently of a missing value while preserving the ordinary result.
     fn read(
+        &mut self,
+        parsed: View<'_>,
+        path: &Path,
+        node: NodeId,
+        bound: &HashMap<SymbolId, Scalar>,
+    ) -> Option<Scalar> {
+        let missing = self.missing_row_reads;
+        let value = self.read_value(parsed, path, node, bound);
+        if self.record_potential && value.is_none() && self.missing_row_reads == missing {
+            self.refused = true;
+        }
+        value
+    }
+
+    /// Read both binary operand proofs in potential mode, retaining the numeric constraint.
+    fn binary_operands(
+        &mut self,
+        parsed: View<'_>,
+        path: &Path,
+        node: NodeId,
+        bound: &HashMap<SymbolId, Scalar>,
+        numbers: bool,
+    ) -> Option<(Scalar, Scalar)> {
+        let valid = |value: &Option<Scalar>| {
+            !numbers
+                || value
+                    .as_ref()
+                    .is_none_or(|value| matches!(value, Scalar::Number(_)))
+        };
+        let left = self.read(parsed, path, parsed.tree.child(node, "left")?, bound);
+        if !valid(&left) {
+            self.refused |= self.record_potential;
+            return None;
+        }
+        if left.is_none() && (!self.record_potential || self.refused) {
+            return None;
+        }
+        let right = self.read(parsed, path, parsed.tree.child(node, "right")?, bound);
+        if !valid(&right) {
+            self.refused |= self.record_potential;
+            return None;
+        }
+        Some((left?, right?))
+    }
+
+    /// Reads only primitive constructions, immutable constants and disciplined own-member reads.
+    fn read_value(
         &mut self,
         parsed: View<'_>,
         path: &Path,
@@ -734,9 +864,16 @@ impl Reader<'_, '_> {
                     }
                     return Some(value.clone());
                 }
+                if std::ptr::eq(parsed.scopes, self.row_scopes)
+                    && self.potential_row_bindings.contains(&symbol)
+                {
+                    self.missing_row_reads += 1;
+                }
                 self.binding(parsed, path, symbol, Some(node), bound)?
             }
-            "UnaryExpression" => {
+            "UnaryExpression"
+                if matches!(tree.text(node, "operator"), Some("void" | "+" | "-")) =>
+            {
                 let value = self.read(parsed, path, tree.child(node, "argument")?, bound)?;
                 match (tree.text(node, "operator")?, value) {
                     ("void", _) => Scalar::Undefined,
@@ -753,21 +890,15 @@ impl Reader<'_, '_> {
                 }
             }
             "BinaryExpression" if tree.text(node, "operator") == Some("/") => {
-                let Scalar::Number(left) =
-                    self.read(parsed, path, tree.child(node, "left")?, bound)?
-                else {
-                    return None;
-                };
-                let Scalar::Number(right) =
-                    self.read(parsed, path, tree.child(node, "right")?, bound)?
+                let (Scalar::Number(left), Scalar::Number(right)) =
+                    self.binary_operands(parsed, path, node, bound, true)?
                 else {
                     return None;
                 };
                 Scalar::Number(left / right)
             }
             "BinaryExpression" if tree.text(node, "operator") == Some("+") => {
-                let left = self.read(parsed, path, tree.child(node, "left")?, bound)?;
-                let right = self.read(parsed, path, tree.child(node, "right")?, bound)?;
+                let (left, right) = self.binary_operands(parsed, path, node, bound, false)?;
                 if !matches!(left, Scalar::String(_)) && !matches!(right, Scalar::String(_)) {
                     return None;
                 }
@@ -901,6 +1032,21 @@ impl Reader<'_, '_> {
         }
     }
 
+    /// Keep missing cells deferred only while no independent refusal has been recorded.
+    fn member_cell(
+        &mut self,
+        parsed: View<'_>,
+        path: &Path,
+        node: NodeId,
+        bound: &HashMap<SymbolId, Scalar>,
+    ) -> Option<Option<Scalar>> {
+        let value = self.supplying(|reader| reader.read(parsed, path, node, bound));
+        if value.is_none() && (!self.record_potential || self.refused) {
+            return None;
+        }
+        Some(value)
+    }
+
     /// Static own primitive reads require a literal collection with no mutation or escape route.
     fn member(
         &mut self,
@@ -917,7 +1063,6 @@ impl Reader<'_, '_> {
         let symbol = parsed
             .scopes
             .symbol(parsed.scopes.symbol_at(tree.span(object).start)?);
-        let key = self.member_key(parsed, path, node, bound)?;
         let Declaration::Variable(decl) = symbol.declaration else {
             return None;
         };
@@ -943,23 +1088,27 @@ impl Reader<'_, '_> {
         if !readonly_members(tree, symbol) {
             return None;
         }
+        let key = self.member_key(parsed, path, node, bound)?;
         let mut selected = None;
         let mut own = HashSet::new();
+        let mut incomplete = false;
         match tree.kind(init) {
             "ObjectExpression" => {
                 for property in tree.list(init, "properties").into_iter().flatten() {
                     if !own_data_property(tree, property) {
-                        return None;
+                        return self.refuse();
                     }
-                    let name = row_property_key(tree, property)?;
+                    let Some(name) = row_property_key(tree, property) else {
+                        return self.refuse();
+                    };
                     if matches!(name.as_str(), "__proto__" | "toString" | "valueOf") {
-                        return None;
+                        return self.refuse();
                     }
                     let value_node = tree.child(property, "value")?;
-                    let value =
-                        self.supplying(|reader| reader.read(parsed, path, value_node, bound))?;
+                    let value = self.member_cell(parsed, path, value_node, bound)?;
+                    incomplete |= value.is_none();
                     if name == key {
-                        selected = Some(value);
+                        selected = value;
                     }
                     own.insert(name);
                 }
@@ -967,12 +1116,14 @@ impl Reader<'_, '_> {
             "ArrayExpression" => {
                 let elements = tree.list(init, "elements");
                 for (index, element) in elements.iter().enumerate() {
-                    let value_node = (*element)?;
-                    let value =
-                        self.supplying(|reader| reader.read(parsed, path, value_node, bound))?;
+                    let Some(value_node) = *element else {
+                        return self.refuse();
+                    };
+                    let value = self.member_cell(parsed, path, value_node, bound)?;
+                    incomplete |= value.is_none();
                     let name = index.to_string();
                     if name == key {
-                        selected = Some(value);
+                        selected = value;
                     }
                     own.insert(name);
                 }
@@ -985,11 +1136,18 @@ impl Reader<'_, '_> {
         }
         for reference in &symbol.references {
             let member = tree.parent(reference.node?)?;
-            if !own.contains(&self.member_key(parsed, path, member, bound)?) {
-                return None;
+            let Some(key) = self.member_key(parsed, path, member, bound) else {
+                return self.refuse();
+            };
+            if !own.contains(&key) {
+                return self.refuse();
             }
         }
-        selected
+        if incomplete {
+            None
+        } else {
+            selected
+        }
     }
 
     /// Cached named export values never borrow node identifiers from a different parsed tree.

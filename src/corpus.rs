@@ -36,6 +36,8 @@ pub enum Exclusion {
     UnreadableCallback,
     /// A tagged row's cells or callback bindings have no complete primitive proof.
     UnprovedTableRow,
+    /// The next table invocation would exceed this root file's expanded case allowance.
+    TableCaseLimit,
     /// It reads state another test writes, a hook accumulates, or a hook sets outside its own
     /// lifecycle.
     OrderDependentState,
@@ -135,6 +137,8 @@ impl Exclusion {
                 "how many times an enclosing loop registers this test could not be proved")),
             Self::UnprovedTableRow=>Some((ExclusionReason::UnresolvedContext,
                 "the tagged table row's inputs or callback bindings could not be proved")),
+            Self::TableCaseLimit => Some((ExclusionReason::UnresolvedContext,
+                "the file's table expansion allowance was exhausted; the skipped test or suite rows have unverified inputs")),
             Self::UnprovedSuiteRow=>Some((ExclusionReason::UnresolvedContext,
                 "the enclosing suite table's inputs or bounded invocation population could not be proved")),
             Self::RegisteredInsideFunction => Some((
@@ -297,9 +301,11 @@ pub struct TestCase {
     pub bodyless: bool,
     /// Whether it is a benchmark: compared only with benchmarks, and outside the quality gate.
     pub benchmark: bool,
-    /// How many runtime cases this record stands for: the proved iterations of its enclosing
-    /// loops (see [`normal::Population`]), else one.
+    /// Proved loop iterations for this registration (see [`normal::Population`]), or one
+    /// placeholder when a capped registration's execution is unproved.
     pub iterations: u32,
+    /// Invocations represented by a table cutoff; one placeholder if registration is unproved.
+    pub table_instances: Option<usize>,
     /// Why it is not compared, if it is not.
     pub exclusion: Option<Exclusion>,
     /// The file's formatting, when a row title of this registration or an enclosing table suite
@@ -377,13 +383,18 @@ impl FileCorpus {
     }
 }
 
-/// Caches one run shares across its files.
+/// Maximum test and benchmark cases expanded from tables per root test file.
+const MAX_TABLE_CASES_PER_FILE: usize = 65_536;
+
+/// Caches one run shares across its files and the current file's table work.
 #[derive(Debug, Default)]
 pub struct Run {
     sources: lang::Sources,
     diagnostics: bool,
     binding_work: crate::behavior::BindingWork,
     diagnostic_binding_work: crate::behavior::BindingWork,
+    tables: table_frames::TableWork,
+    diagnostic_tables: table_frames::TableWork,
     modules: inventory::Modules,
     exports: normal::Exports,
 }
@@ -398,6 +409,8 @@ impl Run {
             diagnostics: false,
             binding_work: Default::default(),
             diagnostic_binding_work: Default::default(),
+            tables: Default::default(),
+            diagnostic_tables: Default::default(),
         }
     }
 
@@ -421,6 +434,8 @@ pub struct Setting<'a> {
     pub benchmarks: bool,
     /// How the file's Vitest formats row titles.
     pub formatting: crate::framework::Formatting,
+    /// Whether the enabled row rule consumes comparisons of enclosing suite invocations.
+    pub compare_suite_rows: bool,
 }
 
 #[cfg(test)]
@@ -433,6 +448,7 @@ impl<'a> Setting<'a> {
             root,
             benchmarks: false,
             formatting: crate::framework::Formatting::Vitest5,
+            compare_suite_rows: true,
         }
     }
 }
@@ -531,6 +547,7 @@ fn unkeyed_case(span: Span, title: Option<String>, exclusion: Option<Exclusion>)
         bodyless: false,
         benchmark: false,
         iterations: 1,
+        table_instances: None,
         exclusion,
         unsupported: None,
     }
@@ -543,6 +560,8 @@ pub fn file(
     setting: Setting,
     run: &mut Run,
 ) -> Result<FileCorpus, Refusal> {
+    run.tables = Default::default();
+    run.diagnostic_tables = Default::default();
     let parsed = lang::parse_project(path, source, &run.sources, setting.root)?;
     run.binding_work = Default::default();
     run.diagnostic_binding_work = Default::default();
@@ -816,35 +835,40 @@ fn read_parsed(
         )
     };
 
-    // Suite callbacks whose table normalization proved empty: Vitest runs none of them, so nothing
-    // declared inside one, at any depth, registers.
-    let dead: std::collections::HashSet<NodeId> = structure
-        .suites
+    // Keep proven suite populations without constructing row values. Empty suites never register
+    // their children; nonempty counts survive even when their frames cannot be materialized.
+    let suite_populations: HashMap<NodeId, Option<usize>> = found
+        .sites
         .iter()
-        .filter(|(_, &call)| {
-            tree.child(call, "callee")
-                .and_then(|callee| {
-                    normalizer
-                        .modifiers(callee, members.get(&call).copied())
-                        .rows
-                })
-                .is_some_and(|rows| rows.is_empty())
+        .filter(|site| site.kind == SiteKind::Registers(Registers::Suite))
+        .filter_map(|site| {
+            let callee = tree.child(site.node, "callee")?;
+            let (modifiers, count) = normalizer.modifiers_with_row_limit(callee, site.member, 0);
+            let rows = count.or_else(|| modifiers.rows.map(|rows| rows.len()));
+            (rows.is_some() || table_site(site)).then_some((site.node, rows))
         })
-        .map(|(&scope, _)| scope)
         .collect();
+    let suite_rows = |scope: &NodeId| suite_populations.get(structure.suites.get(scope)?).copied();
     // Inside a suite proved empty, or a loop proved never to iterate, nothing is registered: no
     // test, suite, benchmark or wrapper call.
-    let unregistered = |normalizer: &mut Normalizer<'_>, node: NodeId| {
-        normalizer
-            .suites_around(node)
-            .is_some_and(|scopes| scopes.iter().any(|scope| dead.contains(scope)))
-            || normalizer.population(node) == normal::Population::Known(0)
+    let registration_population = |normalizer: &mut Normalizer<'_>, node: NodeId| {
+        if normalizer.suites_around(node).is_some_and(|scopes| {
+            scopes
+                .iter()
+                .any(|scope| suite_rows(scope) == Some(Some(0)))
+        }) {
+            normal::Population::Known(0)
+        } else {
+            normalizer.population(node)
+        }
     };
 
     // Comparison names take only a rendering the values establish; display may also cut long
     // values as the default limit does, which a project can change.
     let mut tests = Vec::new();
     let mut empty_tables = 0;
+    let mut operand_proof = lang::operands::OperandProof::new(parsed, run.tables.operand_work_left);
+    let mut completed_registrations = HashMap::new();
     // Suite registration provenance, by the registering call: the prefix a row finding may
     // anchor on is read from the record, not re-derived from the import's spelling.
     let suite_provenance: HashMap<NodeId, crate::inventory::Provenance> = found
@@ -868,30 +892,106 @@ fn read_parsed(
             && !expanded.templates.contains(&site.node)
     }) {
         let benchmark = site.kind == SiteKind::Registers(Registers::Bench);
-        let suite_frames = table_frames::around(
-            path,
-            parsed,
-            &structure,
-            normal::Setting {
-                dialect: setting.dialect,
-                root: setting.root,
-                exports: &run.exports,
-                formatting: setting.formatting,
-            },
-            site.node,
-            &found,
-        );
+        let base_population = registration_population(&mut normalizer, site.node);
+        if base_population == normal::Population::Known(0) {
+            continue;
+        }
+        // Inventory proved the call. Read modifiers from the selected bare test binding.
+        let callee = tree.child(site.node, "callee").map(|callee| {
+            if site.kind == SiteKind::Registers(Registers::Test) && site.chain.is_empty() {
+                return tree
+                    .literal_sequence_result(callee)
+                    .filter(|&result| tree.kind(result) == "Identifier")
+                    .unwrap_or(callee);
+            }
+            callee
+        });
+        let derived = frame.as_ref().and_then(|f| f.derived.get(&site.node));
+        let child_count = match derived {
+            Some(modifiers) => modifiers.rows.as_ref().map(Vec::len),
+            None if table_site(site) => callee.and_then(|callee| {
+                let (modifiers, count) =
+                    normalizer.modifiers_with_row_limit(callee, site.member, 0);
+                count.or_else(|| modifiers.rows.map(|rows| rows.len()))
+            }),
+            None => None,
+        };
+        if child_count == Some(0) {
+            empty_tables += 1;
+            continue;
+        }
+        // A known expansion must fit as a whole before its enclosing frames are built.
+        let remaining_cases = MAX_TABLE_CASES_PER_FILE - run.tables.cases_used;
+        let enclosing_scopes = normalizer.suites_around(site.node);
+        // An unread population cannot establish that any case expansion was prevented.
+        let enclosing_rows = enclosing_scopes.as_ref().and_then(|scopes| {
+            scopes
+                .iter()
+                .filter_map(suite_rows)
+                .try_fold(1usize, |count, rows| Some(count.saturating_mul(rows?)))
+        });
+        let known_cases = child_count.or_else(|| {
+            (!table_site(site)
+                && enclosing_scopes
+                    .as_ref()
+                    .is_some_and(|scopes| scopes.iter().any(|scope| suite_rows(scope).is_some())))
+            .then_some(1)
+        });
+        let suite_frames = if child_count.is_some_and(|count| count > remaining_cases)
+            || enclosing_rows.is_some_and(|parents| {
+                known_cases.is_some_and(|rows| parents.saturating_mul(rows) > remaining_cases)
+            })
+            || (remaining_cases == 0
+                && enclosing_rows.is_some_and(|rows| rows > 0)
+                && enclosing_scopes
+                    .as_ref()
+                    .is_some_and(|scopes| scopes.iter().any(|scope| suite_rows(scope).is_some())))
+        {
+            vec![table_frames::Frame {
+                proven: false,
+                over_limit: true,
+                ..table_frames::Frame::default()
+            }]
+        } else {
+            table_frames::around(
+                path,
+                parsed,
+                &structure,
+                normal::Setting {
+                    dialect: setting.dialect,
+                    root: setting.root,
+                    exports: &run.exports,
+                    formatting: setting.formatting,
+                },
+                table_frames::Request {
+                    node: site.node,
+                    comparison_rows: 0,
+                },
+                &found,
+                &mut run.tables,
+            )
+        };
+        let frame_count = suite_frames.len();
+        let mut site_capped = false;
         for (suite_ordinal, suite_frame) in suite_frames.into_iter().enumerate() {
+            if site_capped {
+                break;
+            }
+            let materialized = suite_frame.table && !suite_frame.rows.is_empty();
             let mut frame_normalizer;
-            let (normalizer, module_normalizer) = if suite_frame.table {
+            let (normalizer, module_normalizer) = if materialized {
                 frame_normalizer = make_normalizer().for_suite_values(suite_frame.values.clone());
                 (&mut frame_normalizer, Some(&normalizer))
             } else {
                 (&mut normalizer, None)
             };
             let mut frame_contexts = HashMap::new();
-            if suite_frame.table {
+            if materialized {
                 for (scope, nodes) in &ambient_nodes {
+                    #[cfg(test)]
+                    {
+                        run.tables.frame_contexts_normalized += 1;
+                    }
                     let mut nodes = nodes.clone();
                     nodes.sort_by_key(|&n| tree.span(n).start);
                     nodes.dedup();
@@ -905,13 +1005,13 @@ fn read_parsed(
                     );
                 }
             }
-            let contexts = if suite_frame.table {
+            let contexts = if materialized {
                 &frame_contexts
             } else {
                 &contexts
             };
             let mut frame_names;
-            let suite_names = if suite_frame.table {
+            let suite_names = if materialized {
                 frame_names = suite_names.clone();
                 frame_names.extend(suite_frame.names.clone());
                 &frame_names
@@ -919,17 +1019,21 @@ fn read_parsed(
                 &suite_names
             };
             let mut frame_titles;
-            let suite_titles = if suite_frame.table {
+            let suite_titles = if materialized {
                 frame_titles = suite_titles.clone();
                 frame_titles.extend(suite_frame.display.clone());
                 &frame_titles
             } else {
                 &suite_titles
             };
-            if unregistered(normalizer, site.node) {
+            let population = if materialized {
+                normalizer.population(site.node)
+            } else {
+                base_population
+            };
+            if population == normal::Population::Known(0) {
                 continue;
             }
-            let population = normalizer.population(site.node);
             let mut record = unkeyed(site, None);
             // The title may read the enclosing suite rows' proved parameters, and a `let` the body
             // around its suite callbacks leaves.
@@ -964,23 +1068,85 @@ fn read_parsed(
                 Some(segments.join(" > "))
             };
             record.full_title = record.title.as_deref().and_then(display_title);
-            // Inventory proved the call. Read modifiers from the selected bare test binding.
-            let callee = tree.child(site.node, "callee").map(|callee| {
-                if site.kind == SiteKind::Registers(Registers::Test) && site.chain.is_empty() {
-                    return tree
-                        .literal_sequence_result(callee)
-                        .filter(|&result| tree.kind(result) == "Identifier")
-                        .unwrap_or(callee);
-                }
-                callee
-            });
-            let modifiers = frame
+            let remaining_cases = if suite_frame.over_limit {
+                0
+            } else {
+                MAX_TABLE_CASES_PER_FILE - run.tables.cases_used
+            };
+            let (modifiers, rows_over_limit) = derived
+                .cloned()
+                .map(|modifiers| (modifiers, None))
+                .or_else(|| {
+                    callee.map(|callee| {
+                        normalizer.modifiers_with_row_limit(callee, site.member, remaining_cases)
+                    })
+                })
+                .unzip();
+            let arguments: Vec<NodeId> = tree
+                .list_entries(site.node, "arguments")
+                .flatten()
+                .collect();
+            // A suite's `skip`/`todo` reaches every test declared inside it, table or not.
+            let unmodified = normal::Modifiers::default();
+            let activation = normalizer
+                .activation(modifiers.as_ref().unwrap_or(&unmodified), &arguments)
+                .within(
+                    normalizer.enclosing_activation(site.node, |call| members.get(&call).copied()),
+                );
+            record.inert = activation.inert;
+            // A callback-less todo remains outside the quality gate even when expansion stops.
+            record.bodyless = modifiers.is_some()
+                && normalizer.callback(site.node).is_none()
+                && !arguments
+                    .iter()
+                    .any(|argument| tree.kind(*argument) == "SpreadElement");
+            let table_rows = modifiers
                 .as_ref()
-                .and_then(|frame| frame.derived.get(&site.node).cloned())
-                .or_else(|| callee.map(|callee| normalizer.modifiers(callee, site.member)));
+                .and_then(|modifiers| modifiers.rows.as_ref());
+            let expanded_suite_row = !suite_frame.rows.is_empty() && enclosing_rows.is_some();
+            let table_cases = table_rows.map_or(usize::from(expanded_suite_row), Vec::len);
+            let refused_rows = rows_over_limit.flatten();
+            let child_rows = refused_rows
+                .or_else(|| table_rows.map(Vec::len))
+                .or_else(|| (!table_site(site)).then_some(1));
+            let omitted_frames = suite_frame.over_limit.then_some(enclosing_rows).flatten();
+            site_capped =
+                suite_frame.over_limit || refused_rows.is_some() || table_cases > remaining_cases;
+            if site_capped {
+                record.exclusion = Some(Exclusion::TableCaseLimit);
+                let frames = omitted_frames.unwrap_or(frame_count - suite_ordinal);
+                record.table_instances = Some(
+                    match child_rows.filter(|_| {
+                        let complete = enclosing_rows.is_some()
+                            && matches!(population, normal::Population::Known(_))
+                            && normalizer.registration_is_unconditional(site.node)
+                            && normalizer.registration_operands_complete(
+                                site.node,
+                                &mut operand_proof,
+                                &mut completed_registrations,
+                            );
+                        run.tables.operand_work_left = if operand_proof.limited() {
+                            0
+                        } else {
+                            operand_proof.remaining()
+                        };
+                        complete
+                    }) {
+                        Some(rows) => frames.saturating_mul(rows),
+                        None => {
+                            record.iterations = 1;
+                            1
+                        }
+                    },
+                );
+            } else {
+                run.tables.cases_used += table_cases;
+            }
+            let table_rows = table_rows.filter(|_| !site_capped);
             normalizer.take_unsupported_title();
             let row_titles = modifiers
                 .as_ref()
+                .filter(|_| !site_capped)
                 .and_then(|m| {
                     m.rows.as_ref().map(|rows| {
                         rows.iter()
@@ -1014,38 +1180,14 @@ fn read_parsed(
                 .or(normalizer.take_unsupported_title());
             let display_test_row =
                 |_: &str, row: &normal::TableRow, _| row_titles.get(&row.index)?.1.clone();
-            let arguments: Vec<NodeId> = tree
-                .list(site.node, "arguments")
-                .into_iter()
-                .flatten()
-                .collect();
-            // A suite's `skip`/`todo` reaches every test declared inside it, table or not.
-            let unmodified = normal::Modifiers::default();
-            let activation = normalizer
-                .activation(modifiers.as_ref().unwrap_or(&unmodified), &arguments)
-                .within(
-                    normalizer.enclosing_activation(site.node, |call| members.get(&call).copied()),
-                );
-            record.inert = activation.inert;
-            let row_stride = modifiers
-                .as_ref()
-                .and_then(|m| m.rows.as_ref())
+            let row_stride = table_rows
                 .and_then(|rows| rows.iter().map(|r| r.index).max())
                 .and_then(|n| n.checked_add(1))
                 .unwrap_or(1);
-            if suite_frame.table {
+            if suite_frame.table && !site_capped {
                 record.runtime_row = suite_ordinal.checked_mul(row_stride);
             }
-            // The same test the callback branch below applies, before any refusal can take its place.
-            record.bodyless = modifiers.is_some()
-                && normalizer.callback(site.node).is_none()
-                && !arguments
-                    .iter()
-                    .any(|argument| tree.kind(*argument) == "SpreadElement");
             // An excluded test is still one case per row of a table the file spells out.
-            let table_rows = modifiers
-                .as_ref()
-                .and_then(|modifiers| modifiers.rows.as_ref());
             empty_tables += usize::from(table_rows.is_some_and(Vec::is_empty));
             // Name comparison consumes values, not display fallbacks. In particular an unread table
             // or a suite table cannot stand for its runtime names through a raw pattern. A
@@ -1071,6 +1213,17 @@ fn read_parsed(
                 Some(segments)
             };
             let excluded = |exclusion: Exclusion| -> Vec<TestCase> {
+                if site_capped {
+                    let mut marker = record.clone();
+                    if exclusion.reason().is_some() {
+                        marker.exclusion = Some(exclusion);
+                        if exclusion == Exclusion::UnprovedTableRow {
+                            marker.table_instances = Some(1);
+                            marker.iterations = 1;
+                        }
+                    }
+                    return vec![marker];
+                }
                 let case = |row: Option<&normal::TableRow>| {
                     let rendered = row.and_then(|row| {
                         let pattern = record.title.as_deref()?;
@@ -1103,7 +1256,12 @@ fn read_parsed(
                 tests.extend(excluded(Exclusion::UnprovedLoopPopulation));
                 continue;
             }
-            if suite_frame.table && (!suite_frame.proven || record.runtime_row.is_none()) {
+            if (suite_frame.over_limit && enclosing_rows.is_none())
+                || omitted_frames.is_some_and(|frames| frames > run.tables.frames_per_declaration)
+                || suite_frame.table
+                    && !suite_frame.over_limit
+                    && (!suite_frame.proven || (!site_capped && record.runtime_row.is_none()))
+            {
                 tests.extend(excluded(Exclusion::UnprovedSuiteRow));
                 continue;
             }
@@ -1156,7 +1314,7 @@ fn read_parsed(
                 }));
                 continue;
             };
-            if record.title.is_none() {
+            if record.title.is_none() && !site_capped {
                 tests.extend(excluded(Exclusion::UnresolvedTitle));
                 continue;
             }
@@ -1172,6 +1330,38 @@ fn read_parsed(
                 })
             {
                 tests.extend(excluded(Exclusion::Benchmark));
+                continue;
+            }
+            // Read parameter/receiver facts only on the capped tagged path or when binding rows.
+            let parameters = || {
+                let parameters: Option<Vec<NodeId>> = callback.inline.then(|| {
+                    function
+                        .map(|function| {
+                            tree.list(function, "params")
+                                .into_iter()
+                                .flatten()
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                });
+                let observes_input = function.is_some_and(|function| {
+                    let binds_receiver = tree.kind(function) != "ArrowFunctionExpression";
+                    let guard_inputs =
+                        modifiers.tagged_fields || (binds_receiver && modifiers.rows.is_some());
+                    guard_inputs
+                        && tree.child(function, "body").is_some_and(|body| {
+                            crate::lang::uses_receiver(tree, &parsed.scopes, body)
+                        })
+                });
+                parameters.filter(|_| !observes_input)
+            };
+            if site_capped
+                && modifiers.tagged_fields
+                && parameters()
+                    .as_deref()
+                    .is_none_or(|params| !normalizer.accepts_tagged_parameters(params))
+            {
+                tests.extend(excluded(Exclusion::UnprovedTableRow));
                 continue;
             }
             let empty = function.is_some_and(|function| {
@@ -1212,7 +1402,8 @@ fn read_parsed(
                     .and_then(|call| tree.child(*call, "callee"))
                 {
                     let call = structure.suites[scope];
-                    let suite = normalizer.modifiers(suite_callee, members.get(&call).copied());
+                    let suite = normalizer
+                        .modifiers_without_row_values(suite_callee, members.get(&call).copied());
                     let suite_arguments: Vec<NodeId> =
                         tree.list(call, "arguments").into_iter().flatten().collect();
                     let suite_body = suite_arguments
@@ -1266,31 +1457,11 @@ fn read_parsed(
             // A row of a table the file spells out is the callback with its parameters bound to the
             // row's cells, so it compares with a test that spells those values itself.
             // Only an inline callback's parameters are bound: a named one may run elsewhere.
-            let parameters: Option<Vec<NodeId>> = callback.inline.then(|| {
-                function
-                    .map(|function| {
-                        tree.list(function, "params")
-                            .into_iter()
-                            .flatten()
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            });
-            // Ordinary callbacks bind the invocation frame; tagged rows keep their prior guard.
-            let observes_input = function.is_some_and(|function| {
-                let binds_receiver = tree.kind(function) != "ArrowFunctionExpression";
-                let guard_inputs = modifiers.rows.as_ref().is_some_and(|rows| {
-                    binds_receiver
-                        || rows
-                            .iter()
-                            .any(|row| matches!(row.value, normal::Row::Fields(_)))
-                });
-                guard_inputs
-                    && tree
-                        .child(function, "body")
-                        .is_some_and(|body| crate::lang::uses_receiver(tree, &parsed.scopes, body))
-            });
-            let parameters = parameters.filter(|_| !observes_input);
+            if site_capped {
+                tests.push(record);
+                break;
+            }
+            let parameters = parameters();
             let rows = match &modifiers.rows {
                 None => vec![(HashMap::new(), false, String::new())],
                 Some(rows) => rows
@@ -1512,7 +1683,8 @@ fn read_parsed(
             site.kind == SiteKind::Wrapper(Reach::Tasks)
                 && !admitted.contains(&site.node)
                 && !expanded.templates.contains(&site.node)
-                && !unregistered(&mut normalizer, site.node)
+                && registration_population(&mut normalizer, site.node)
+                    != normal::Population::Known(0)
         })
         .map(|site| site.position)
         .collect();
@@ -1533,7 +1705,7 @@ fn read_parsed(
         .iter()
         .filter(|site| !benchmarks && site.kind == SiteKind::Registers(Registers::Bench))
     {
-        if unregistered(&mut normalizer, site.node) {
+        if registration_population(&mut normalizer, site.node) == normal::Population::Known(0) {
             continue;
         }
         tests.push(unkeyed(site, Some(Exclusion::Benchmark)));
@@ -1571,12 +1743,16 @@ fn read_parsed(
         .iter()
         .filter(|site| site.kind == SiteKind::Registers(Registers::Suite))
     {
-        if unregistered(&mut normalizer, site.node) {
+        if registration_population(&mut normalizer, site.node) == normal::Population::Known(0) {
             continue;
         }
         let empty = tree
             .child(site.node, "callee")
-            .and_then(|callee| normalizer.modifiers(callee, site.member).rows)
+            .and_then(|callee| {
+                normalizer
+                    .modifiers_without_row_values(callee, site.member)
+                    .rows
+            })
             .is_some_and(|rows| rows.is_empty());
         if empty {
             empty_tables += 1;
@@ -1593,20 +1769,28 @@ fn read_parsed(
         &mut normalizer,
         (setting, source),
     );
-    suites.extend(suites::table_rows(
-        path,
-        parsed,
-        &found,
-        &structure,
-        &tests,
-        normal::Setting {
-            dialect: setting.dialect,
-            root: setting.root,
-            exports: &run.exports,
-            formatting: setting.formatting,
-        },
-        source,
-    ));
+    let (suite_rows, suite_rows_refused) = if setting.compare_suite_rows {
+        suites::table_rows(
+            path,
+            parsed,
+            &found,
+            &structure,
+            &tests,
+            (
+                normal::Setting {
+                    dialect: setting.dialect,
+                    root: setting.root,
+                    exports: &run.exports,
+                    formatting: setting.formatting,
+                },
+                source,
+            ),
+            &mut run.tables,
+        )
+    } else {
+        (Vec::new(), false)
+    };
+    suites.extend(suite_rows);
     let mut helper_sources = BTreeMap::new();
     let mut imported_hooks = Vec::new();
     let scheduling_safe = expanded.calls.iter().all(|call| call.scheduling_safe);
@@ -1730,6 +1914,7 @@ fn read_parsed(
             .collect(),
         import_limit: found.import_limit.clone(),
         context_refusals: [
+            suite_rows_refused.then_some(Exclusion::TableCaseLimit),
             found
                 .import_limit
                 .is_some()
@@ -1807,6 +1992,8 @@ pub struct Engine {
     pub eligible: usize,
     /// Tests left unresolved: excluded for a reason that has a report code.
     pub unresolved: usize,
+    /// Test-row or suite-row analysis stopped at the file's table allowance.
+    table_expansion_exhausted: bool,
     /// Proven empty table declarations, independently of executable test counts.
     pub empty_tables: usize,
     /// Suite containers registered, whether or not a comparable suite came of them.
@@ -1848,6 +2035,12 @@ enum Failure {
 }
 
 impl Engine {
+    /// Skipped row proofs remain read uncertainty as well as table allowance exhaustion.
+    pub fn record_read_causes(&self, causes: &mut crate::model::IncompleteCauses) {
+        causes.unresolved_contexts = self.unresolved;
+        causes.table_expansion_exhausted = self.table_expansion_exhausted;
+    }
+
     /// An engine whose imports and resolver metadata come from one explicit source view.
     pub fn with_sources(sources: lang::Sources) -> Self {
         Self {
@@ -1999,9 +2192,21 @@ impl Engine {
         };
         self.empty_tables += corpus.empty_tables;
         self.containers += corpus.containers;
+        if corpus
+            .tests
+            .iter()
+            .any(|case| case.table_instances.is_some())
+        {
+            self.table_expansion_exhausted = true;
+        }
         let mut reasons: Vec<(ExclusionReason, String)> = Vec::new();
-        let context_partial = !corpus.context_refusals.is_empty();
+        let mut context_partial = false;
         for refusal in &corpus.context_refusals {
+            if *refusal == Exclusion::TableCaseLimit {
+                self.table_expansion_exhausted = true;
+            } else {
+                context_partial = true;
+            }
             if let Some((reason, detail)) = refusal.reason() {
                 let detail = if *refusal == Exclusion::ImportLimit {
                     corpus
@@ -2067,12 +2272,16 @@ impl Engine {
         }
         use crate::memory::HeapBytes;
         let case_count = corpus.tests.len();
-        self.eligible += corpus
+        self.eligible = corpus
             .tests
             .iter()
             .filter(|case| case.gate_eligible())
-            .map(|case| case.iterations as usize)
-            .sum::<usize>();
+            .map(|case| {
+                case.table_instances
+                    .unwrap_or(1)
+                    .saturating_mul(case.iterations as usize)
+            })
+            .fold(self.eligible, usize::saturating_add);
         let mut corpus = corpus;
         let cases = (relative.to_path_buf(), std::mem::take(&mut corpus.tests));
         self.retained.cases = self.retained.cases.saturating_add(cases.heap_bytes());
