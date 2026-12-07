@@ -58,6 +58,11 @@ pub enum Exclusion {
     /// A module the file imports could not be parsed, so what it exports, and registers, is
     /// unknown.
     UnreadableImport,
+    /// The file's imports and re-exports reach distinct helpers that register on load, at least
+    /// one of them only through a re-export that records no load; how many tests they register
+    /// together is not read, so the registrations the analyzer could not establish as loaded are
+    /// not counted. A load it established stays counted.
+    MultipleConditionalLoads,
     /// Import analysis stopped at a depth or aggregate work bound.
     ImportLimit,
     /// A package manifest the file's imports need could not be read, so what they import is
@@ -193,6 +198,12 @@ impl Exclusion {
                 ExclusionReason::HelperExportUnreadable,
                 "import analysis reached its depth or aggregate work limit, so imported effects \
                  and registrations are unknown",
+            )),
+            Self::MultipleConditionalLoads => Some((
+                ExclusionReason::HelperExportUnreadable,
+                "a file reaches more than one conditional registration helper and at least one of \
+                 them only through a re-export that records no load, so the registrations the \
+                 analyzer could not establish are not counted",
             )),
             Self::NonHoistedMock => Some((
                 ExclusionReason::UnresolvedContext,
@@ -1923,6 +1934,8 @@ fn read_parsed(
             // Taken once per file, after every module its reading followed.
             (frame.is_none() && inventory::take_unread_imports())
                 .then_some(Exclusion::UnreadableImport),
+            (frame.is_none() && found.multiple_conditional_loads)
+                .then_some(Exclusion::MultipleConditionalLoads),
             // A refused manifest leaves the read partial, whether the inventory or a later
             // resolution needed it, and whether or not the file has a test to leave out.
             (frame.is_none() && (lang::take_manifest_refusal() || manifest_refused))

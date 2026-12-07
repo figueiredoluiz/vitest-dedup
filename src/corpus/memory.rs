@@ -24,6 +24,7 @@ impl HeapBytes for Exclusion {
             | Self::UnprovedRunner
             | Self::DynamicBindings
             | Self::UnreadableImport
+            | Self::MultipleConditionalLoads
             | Self::ImportLimit
             | Self::UnreadableManifest
             | Self::NonHoistedMock

@@ -98,7 +98,9 @@ alone. Past the cap the files with the fewest excluded tests are left out of the
 
 - `json`: `excludedFiles`, sorted by path. `jsonl`: one `excluded-file` record per file, after the
   findings and before the summary; a run that excluded nothing writes none, apart from files listed
-  only under `incomplete-trace`, whose `testsExcluded` is `0`.
+  only under `incomplete-trace`, or only under `helper-export-unreadable` because the file's imports
+  and re-exports reach several conditional registration helpers, whose `testsExcluded` is `0`: its
+  own tests stay compared.
 - Each entry has `path`, `reason`, `otherReasons`, `detail` (the cause; for a refused helper, the sentence the terminal prints),
   `testsExcluded`, `testsTotal` and `everyTestExcluded`. `reason` is the first reason recorded for
   the file; `otherReasons` holds the rest in the order of the table below. An import that left the
@@ -120,7 +122,7 @@ alone. Past the cap the files with the fewest excluded tests are left out of the
 
 | Code | Meaning |
 | --- | --- |
-| `helper-export-unreadable` | A project import could not be parsed, or import analysis reached its depth or aggregate work limit, so imported effects and registrations are unknown. |
+| `helper-export-unreadable` | A project import could not be parsed, or import analysis reached its depth or aggregate work limit, so imported effects and registrations are unknown; or a file's imports and re-exports reach more than one conditional registration helper, so the registrations the analyzer could not establish as loaded are not counted (a load it established on its own stays counted). That second case is listed only where the project's configuration proves a module registry per test file and every import of the file is proved: under `isolate: false`, under a configuration that names a setup file, or with an unproved import, no conditional load is counted and the file gets no entry for one. |
 | `helper-effects-unproved` | A runner call in the scope was not expanded (see [Imported runners](imported-runners.md#what-a-refusal-does)), so the tests around it are excluded with it. |
 | `mock-factory-unreadable` | A `vi.mock` factory could not be read. |
 | `fixture-unreadable` | A `test.extend` fixture value could not be read. |
