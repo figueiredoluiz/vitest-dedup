@@ -9,6 +9,31 @@ use std::path::{Path, PathBuf};
 /// Per-proof source and recursion bounds; failure never supplies a partial value.
 const MAX_SOURCE_BYTES: usize = 512 * 1024;
 
+/// The result kind of a successful existing scalar proof, even while its value is deferred.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Undefined,
+    Null,
+    Bool,
+    Number,
+    BigInt,
+    String,
+}
+
+impl Kind {
+    /// Classify a recorded concrete value without performing another expression read.
+    fn of(value: &Scalar) -> Self {
+        match value {
+            Scalar::Undefined => Self::Undefined,
+            Scalar::Null => Self::Null,
+            Scalar::Bool(_) => Self::Bool,
+            Scalar::Number(_) => Self::Number,
+            Scalar::BigInt(_) => Self::BigInt,
+            Scalar::String(_) => Self::String,
+        }
+    }
+}
+
 /// Own literal keys use JavaScript's spelling for numbers, just as exact object forms do.
 fn row_property_key(tree: &crate::lang::Tree, property: NodeId) -> Option<String> {
     if let Some(key) = crate::lang::property_name(tree, property) {
@@ -771,12 +796,25 @@ impl Reader<'_, '_> {
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
     ) -> Option<Scalar> {
+        self.read_fact(parsed, path, node, bound).0
+    }
+
+    /// Emit a result-kind fact from the same bounded proof that supplies the concrete value.
+    fn read_fact(
+        &mut self,
+        parsed: View<'_>,
+        path: &Path,
+        node: NodeId,
+        bound: &HashMap<SymbolId, Scalar>,
+    ) -> (Option<Scalar>, Option<Kind>) {
         let missing = self.missing_row_reads;
-        let value = self.read_value(parsed, path, node, bound);
+        let mut kind = None;
+        let value = self.read_value(parsed, path, node, bound, &mut kind);
         if self.record_potential && value.is_none() && self.missing_row_reads == missing {
             self.refused = true;
         }
-        value
+        let kind = value.as_ref().map(Kind::of).or(kind);
+        (value, kind)
     }
 
     /// Read both binary operand proofs in potential mode, retaining the numeric constraint.
@@ -787,26 +825,29 @@ impl Reader<'_, '_> {
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
         numbers: bool,
+        kind: &mut Option<Kind>,
     ) -> Option<(Scalar, Scalar)> {
-        let valid = |value: &Option<Scalar>| {
-            !numbers
-                || value
-                    .as_ref()
-                    .is_none_or(|value| matches!(value, Scalar::Number(_)))
-        };
-        let left = self.read(parsed, path, parsed.tree.child(node, "left")?, bound);
-        if !valid(&left) {
+        let valid = |kind: Option<Kind>| !numbers || kind.is_none_or(|kind| kind == Kind::Number);
+        let (left, left_kind) =
+            self.read_fact(parsed, path, parsed.tree.child(node, "left")?, bound);
+        if !valid(left_kind) {
             self.refused |= self.record_potential;
             return None;
         }
         if left.is_none() && (!self.record_potential || self.refused) {
             return None;
         }
-        let right = self.read(parsed, path, parsed.tree.child(node, "right")?, bound);
-        if !valid(&right) {
+        let (right, right_kind) =
+            self.read_fact(parsed, path, parsed.tree.child(node, "right")?, bound);
+        if !valid(right_kind)
+            || (!numbers
+                && left_kind.is_some_and(|kind| kind != Kind::String)
+                && right_kind.is_some_and(|kind| kind != Kind::String))
+        {
             self.refused |= self.record_potential;
             return None;
         }
+        *kind = Some(if numbers { Kind::Number } else { Kind::String });
         Some((left?, right?))
     }
 
@@ -817,6 +858,7 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
+        kind: &mut Option<Kind>,
     ) -> Option<Scalar> {
         if self.budget == 0 {
             return None;
@@ -869,12 +911,27 @@ impl Reader<'_, '_> {
                 {
                     self.missing_row_reads += 1;
                 }
-                self.binding(parsed, path, symbol, Some(node), bound)?
+                self.binding(parsed, path, symbol, Some(node), bound, kind)?
             }
             "UnaryExpression"
                 if matches!(tree.text(node, "operator"), Some("void" | "+" | "-")) =>
             {
-                let value = self.read(parsed, path, tree.child(node, "argument")?, bound)?;
+                let (value, argument_kind) =
+                    self.read_fact(parsed, path, tree.child(node, "argument")?, bound);
+                let operator = tree.text(node, "operator")?;
+                *kind = match operator {
+                    "void" => Some(Kind::Undefined),
+                    "+" if argument_kind.is_none_or(|kind| kind == Kind::Number) => {
+                        Some(Kind::Number)
+                    }
+                    "-" if argument_kind
+                        .is_none_or(|kind| matches!(kind, Kind::Number | Kind::BigInt)) =>
+                    {
+                        argument_kind
+                    }
+                    _ => return self.refuse(),
+                };
+                let value = value?;
                 match (tree.text(node, "operator")?, value) {
                     ("void", _) => Scalar::Undefined,
                     ("+", Scalar::Number(v)) => Scalar::Number(v),
@@ -891,14 +948,14 @@ impl Reader<'_, '_> {
             }
             "BinaryExpression" if tree.text(node, "operator") == Some("/") => {
                 let (Scalar::Number(left), Scalar::Number(right)) =
-                    self.binary_operands(parsed, path, node, bound, true)?
+                    self.binary_operands(parsed, path, node, bound, true, kind)?
                 else {
                     return None;
                 };
                 Scalar::Number(left / right)
             }
             "BinaryExpression" if tree.text(node, "operator") == Some("+") => {
-                let (left, right) = self.binary_operands(parsed, path, node, bound, false)?;
+                let (left, right) = self.binary_operands(parsed, path, node, bound, false, kind)?;
                 if !matches!(left, Scalar::String(_)) && !matches!(right, Scalar::String(_)) {
                     return None;
                 }
@@ -927,7 +984,7 @@ impl Reader<'_, '_> {
                 self.spend(text.len())?;
                 Scalar::String(text.clone())
             }
-            "MemberExpression" => self.member(parsed, path, node, bound)?,
+            "MemberExpression" => self.member(parsed, path, node, bound, kind)?,
             _ => return None,
         };
         match &result {
@@ -945,7 +1002,7 @@ impl Reader<'_, '_> {
     }
 
     /// Runs `read` over text a `const` or an import supplies.
-    fn supplying(&mut self, read: impl FnOnce(&mut Self) -> Option<Scalar>) -> Option<Scalar> {
+    fn supplying<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.supplied, true);
         let value = read(self);
         self.supplied = outer;
@@ -960,6 +1017,7 @@ impl Reader<'_, '_> {
         symbol: SymbolId,
         at: Option<NodeId>,
         bound: &HashMap<SymbolId, Scalar>,
+        kind: &mut Option<Kind>,
     ) -> Option<Scalar> {
         let tree = parsed.tree;
         crate::lang::proof::unwritten(parsed.scopes, symbol)?;
@@ -983,7 +1041,10 @@ impl Reader<'_, '_> {
                     }
                 }
                 let init = tree.child(*declaration, "init")?;
-                self.supplying(|reader| reader.read(parsed, path, init, bound))
+                let (value, result_kind) =
+                    self.supplying(|reader| reader.read_fact(parsed, path, init, bound));
+                *kind = result_kind;
+                value
             }
             Declaration::Import {
                 import,
@@ -1039,12 +1100,12 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
-    ) -> Option<Option<Scalar>> {
-        let value = self.supplying(|reader| reader.read(parsed, path, node, bound));
+    ) -> Option<(Option<Scalar>, Option<Kind>)> {
+        let (value, kind) = self.supplying(|reader| reader.read_fact(parsed, path, node, bound));
         if value.is_none() && (!self.record_potential || self.refused) {
             return None;
         }
-        Some(value)
+        Some((value, kind))
     }
 
     /// Static own primitive reads require a literal collection with no mutation or escape route.
@@ -1054,6 +1115,7 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
+        kind: &mut Option<Kind>,
     ) -> Option<Scalar> {
         let tree = parsed.tree;
         let object = tree.inner(tree.child(node, "object")?);
@@ -1090,6 +1152,7 @@ impl Reader<'_, '_> {
         }
         let key = self.member_key(parsed, path, node, bound)?;
         let mut selected = None;
+        let mut selected_kind = None;
         let mut own = HashSet::new();
         let mut incomplete = false;
         match tree.kind(init) {
@@ -1105,10 +1168,11 @@ impl Reader<'_, '_> {
                         return self.refuse();
                     }
                     let value_node = tree.child(property, "value")?;
-                    let value = self.member_cell(parsed, path, value_node, bound)?;
+                    let (value, value_kind) = self.member_cell(parsed, path, value_node, bound)?;
                     incomplete |= value.is_none();
                     if name == key {
                         selected = value;
+                        selected_kind = value_kind;
                     }
                     own.insert(name);
                 }
@@ -1119,16 +1183,18 @@ impl Reader<'_, '_> {
                     let Some(value_node) = *element else {
                         return self.refuse();
                     };
-                    let value = self.member_cell(parsed, path, value_node, bound)?;
+                    let (value, value_kind) = self.member_cell(parsed, path, value_node, bound)?;
                     incomplete |= value.is_none();
                     let name = index.to_string();
                     if name == key {
                         selected = value;
+                        selected_kind = value_kind;
                     }
                     own.insert(name);
                 }
                 if key == "length" {
                     selected = Some(Scalar::Number(elements.len() as f64));
+                    selected_kind = Some(Kind::Number);
                 }
                 own.insert("length".to_owned());
             }
@@ -1143,6 +1209,7 @@ impl Reader<'_, '_> {
                 return self.refuse();
             }
         }
+        *kind = selected_kind;
         if incomplete {
             None
         } else {
@@ -1226,6 +1293,7 @@ impl Reader<'_, '_> {
                     parsed.scopes.top_level(&local)?,
                     None,
                     &HashMap::new(),
+                    &mut None,
                 );
             }
             if let Some(declaration) = tree.child(statement, "declaration") {
@@ -1238,6 +1306,7 @@ impl Reader<'_, '_> {
                             parsed.scopes.symbol_at(tree.span(id).start)?,
                             None,
                             &HashMap::new(),
+                            &mut None,
                         );
                     }
                 }

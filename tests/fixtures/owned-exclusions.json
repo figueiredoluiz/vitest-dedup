@@ -1,5 +1,15 @@
 {
   "files": {
+    "oracle/table-cutoff-registration/tagged-inherited.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 3
+    },
+    "oracle/table-cutoff-registration/unknown-prefix.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 6
+    },
     "oracle/table-cutoff-registration/nested-jump-completion.test.ts": {
       "reason": "unresolved-context",
       "otherReasons": [],

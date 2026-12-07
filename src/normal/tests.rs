@@ -7,11 +7,133 @@ use std::fs;
 
 mod registration;
 
+/// Count-only tagged reads retain validated keys without creating row payloads.
+#[test]
+fn tagged_header_proofs_do_not_materialize_rows() {
+    let owned =
+        include_str!("../../fixtures/oracle/table-cutoff-registration/tagged-inherited.test.ts");
+    for own in [false, true] {
+        let source = if own {
+            owned.replace("each`value", "each`hasOwnProperty")
+        } else {
+            owned.to_owned()
+        };
+        with_normalizer(&source, &[], false, |n, tree, found| {
+            let site = found
+                .sites
+                .iter()
+                .find(|site| site.title.as_deref() == Some("row $value"))
+                .unwrap();
+            let callee = tree.child(site.node, "callee").unwrap();
+            let (modifiers, count) = n.modifiers_with_row_limit(callee, site.member, 0);
+            assert_eq!(count, Some(3));
+            assert_eq!(n.materialized_table_rows.get(), 0);
+            assert_eq!(
+                modifiers.tagged_headers,
+                [if own { "hasOwnProperty" } else { "value" }]
+            );
+            let body = n.callback(site.node).unwrap().function.unwrap();
+            let params = tree
+                .list(body, "params")
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                n.accepts_tagged_parameters(&params, &modifiers.tagged_headers),
+                own
+            );
+            assert_eq!(n.materialized_table_rows.get(), 0);
+        });
+    }
+}
+
+/// Recorded deferred kinds follow the same operators, aliases and own-member proofs as values.
+#[test]
+fn deferred_scalar_kinds_preserve_concrete_results() {
+    for (expression, potential) in [
+        ("1 / ('prefix' + parent)", false),
+        ("('prefix' + parent) / 1", false),
+        ("1 / (void parent)", false),
+        ("(void parent) / 1", false),
+        ("(parent / 2) + 1", false),
+        ("1 + (parent / 2)", false),
+        ("+'prefix' + parent", false),
+        ("+('prefix' + parent)", false),
+        ("-('prefix' + parent)", false),
+        ("1 / +(parent / 2)", true),
+        ("1 / -(parent / 2)", true),
+        ("1 / parent", true),
+        ("'row ' + (parent / 2)", true),
+        ("void parent", true),
+        ("parent + (100 * 2)", false),
+    ] {
+        for route in ["direct", "const", "object", "array"] {
+            let (declaration, input) = match route {
+                "const" => (format!("const input = {expression};"), "input".to_owned()),
+                "object" => (
+                    format!("const input = {{ value: {expression} }};"),
+                    "input.value".to_owned(),
+                ),
+                "array" => (
+                    format!("const input = [{expression}];"),
+                    "input[0]".to_owned(),
+                ),
+                _ => (String::new(), expression.to_owned()),
+            };
+            let source =
+                format!("function collection(parent) {{ {declaration} const result = {input}; }}");
+            with_normalizer(&source, &[], false, |n, tree, _| {
+                let init = tree
+                    .nodes()
+                    .find(|&id| {
+                        tree.kind(id) == "VariableDeclarator"
+                            && tree.child(id, "id").and_then(|id| tree.text(id, "name"))
+                                == Some("result")
+                    })
+                    .and_then(|id| tree.child(id, "init"))
+                    .unwrap();
+                let parameter = tree
+                    .nodes()
+                    .find(|&id| {
+                        tree.kind(id) == "Identifier" && tree.text(id, "name") == Some("parent")
+                    })
+                    .unwrap();
+                let symbol = n.scopes.symbol_at(tree.span(parameter).start).unwrap();
+                n.potential_row_bindings.insert(symbol);
+                assert_eq!(
+                    n.row_scalar_potential(init),
+                    potential,
+                    "{route}/{expression}"
+                );
+                for value in [
+                    crate::lang::Scalar::Number(2.0),
+                    crate::lang::Scalar::Number(f64::NAN),
+                    crate::lang::Scalar::String("x".into()),
+                    crate::lang::Scalar::Bool(true),
+                    crate::lang::Scalar::Null,
+                    crate::lang::Scalar::Undefined,
+                    crate::lang::Scalar::BigInt("1".into()),
+                ] {
+                    n.row_values.insert(symbol, value);
+                    let concrete = n.row_scalar(init).map(|value| value.identity());
+                    assert_eq!(
+                        n.row_scalar_potential(init),
+                        concrete.is_some(),
+                        "supplied {route}/{expression}"
+                    );
+                    assert_eq!(n.row_scalar(init).map(|value| value.identity()), concrete);
+                }
+            });
+        }
+    }
+}
+
 /// Registration reachability visits each erased wrapper once, including uncached queries.
 #[test]
 fn unconditional_registration_wrappers_have_linear_work() {
     let owned =
         include_str!("../../fixtures/oracle/table-cutoff-registration/wrapper-work.test.ts");
+    assert_eq!(owned.matches("))!").count(), 1);
     for suffix in ["!", " as unknown", " satisfies unknown"] {
         for depth in [1, 8, 32, 64, 128] {
             let source = owned.replace("))!", &format!(")){}", suffix.repeat(depth)));
@@ -755,7 +877,12 @@ fn bounded_modifiers_preserve_table_shape() {
 #[test]
 fn invalid_tables_do_not_materialize_row_payloads() {
     let owned =
-        include_str!("../../fixtures/oracle/table-cutoff-registration/invalid-tagged.test.ts");
+        include_str!("../../fixtures/oracle/table-cutoff-registration/invalid-tagged.test.ts")
+            .replace("\r\n", "\n");
+    assert_eq!(
+        owned.matches("test.each`value\n${1}\n${2}\n${3}x`").count(),
+        1
+    );
     for source in [
         owned.to_owned(),
         owned.replace(

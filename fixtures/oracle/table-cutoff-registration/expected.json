@@ -1,5 +1,30 @@
 {
   "files": {
+    "own-pattern.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "deferred-kind.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "ancestor-pattern.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "unknown-prefix.test.ts": {
+      "tasks": 38,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 6 }
+    },
+    "tagged-inherited.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 3 }
+    },
     "ordinary-collection.test.ts": {
       "tasks": 5,
       "wrapperSites": [],

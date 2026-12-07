@@ -64,6 +64,7 @@ pub static DIALECT: Dialect = Dialect {
     placeholder: stub::callback,
     render_title: titles::render,
     render_values: titles::render_values,
+    title_pattern_possible: titles::pattern_possible,
     render_display_title: titles::render_display,
     api_modules: &["vitest"],
     in_source_member: Some("vitest"),

@@ -145,30 +145,39 @@ pub(super) fn around(
     }
     // Count-only facts can reject the complete plan before any discarded row is charged.
     // Values depending on parent rows stay on the existing incremental path below.
-    let planned = scopes
-        .iter()
-        .try_fold((1usize, 0usize), |(parents, cost), scope| {
-            let call = *structure.suites.get(scope)?;
-            let callee = tree.child(call, "callee")?;
-            let (modifiers, count) = normalizer.modifiers_with_row_limit(callee, None, 0);
-            let rows = match count.or_else(|| modifiers.rows.map(|rows| rows.len())) {
-                Some(rows) => rows,
-                None if !table(callee) => return Some((parents, cost)),
-                None => return None,
-            };
-            let frames = parents.saturating_mul(rows);
-            Some((frames, cost.saturating_add(frames)))
-        });
-    if let Some((frames, cost)) = planned {
-        let cost = cost.saturating_add(frames.saturating_mul(request.comparison_rows));
-        if frames > work.frames_per_declaration || cost > work.suite_remaining() {
-            return vec![Frame {
-                table: true,
-                proven: false,
-                over_limit: cost > work.suite_remaining(),
-                ..Frame::default()
-            }];
-        }
+    let (mut parents, mut cost, mut complete) = (1usize, 0usize, true);
+    for scope in &scopes {
+        let Some(callee) = structure
+            .suites
+            .get(scope)
+            .and_then(|&call| tree.child(call, "callee"))
+        else {
+            complete = false;
+            break;
+        };
+        let (modifiers, count) = normalizer.modifiers_with_row_limit(callee, None, 0);
+        let rows = match count.or_else(|| modifiers.rows.map(|rows| rows.len())) {
+            Some(rows) => rows,
+            None if !table(callee) => continue,
+            None => {
+                complete = false;
+                break;
+            }
+        };
+        let frames = parents.saturating_mul(rows);
+        parents = frames;
+        cost = cost.saturating_add(frames);
+    }
+    if complete {
+        cost = cost.saturating_add(parents.saturating_mul(request.comparison_rows));
+    }
+    if parents > work.frames_per_declaration || cost > work.suite_remaining() {
+        return vec![Frame {
+            table: true,
+            proven: false,
+            over_limit: cost > work.suite_remaining(),
+            ..Frame::default()
+        }];
     }
     let mut frames = vec![Frame::default()];
     for scope in scopes {

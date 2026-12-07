@@ -73,6 +73,9 @@ pub(super) fn render_values(
     mode: TitleMode,
     formatting: Formatting,
 ) -> Option<String> {
+    if !pattern_possible(pattern) {
+        return None;
+    }
     let render =
         |inspect, vitest3| render_form(pattern, arguments, fields, index, mode, inspect, vitest3);
     match formatting {
@@ -85,6 +88,15 @@ pub(super) fn render_values(
         }
         Formatting::Unmeasured => (!pattern.contains(['%', '$'])).then(|| render(false, false))?,
     }
+}
+
+/// Independent renderer refusals cannot be repaired by supplying different row values.
+pub(super) fn pattern_possible(pattern: &str) -> bool {
+    pattern.len() <= MAX_TEXT_BYTES
+        && !pattern
+            .as_bytes()
+            .windows(2)
+            .any(|pair| matches!(pair, b"%%" | b"%O" | b"%c"))
 }
 
 /// [`render_values`] in one form: `inspect` is how Vitest 3 and 4 interpolate `$` and `%o`;
@@ -111,9 +123,6 @@ fn render_form(
             )
         })
     {
-        return None;
-    }
-    if pattern.len() > MAX_TEXT_BYTES || pattern.contains("%%") {
         return None;
     }
     // Substituted first, so these can spell a `$` key.
@@ -144,7 +153,6 @@ fn render_form(
         if c == '%' && position + 1 < chars.len() {
             let directive = chars[position + 1];
             let rendered = match directive {
-                'O' | 'c' => return None,
                 's' | 'd' | 'i' | 'f' | 'j' | 'o' => {
                     let argument = match arguments.get(cursor) {
                         Some(value) => Some(value.as_ref()?),

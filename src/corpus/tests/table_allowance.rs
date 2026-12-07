@@ -2,6 +2,273 @@
 
 use super::*;
 
+/// A table's own title uses the same independent refusal for tagged and array rows.
+#[test]
+fn own_patterns_do_not_reserve_comparisons() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("own-pattern.test.ts");
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/own-pattern.test.ts")
+            .replace("\r\n", "\n");
+    let needle = "describe.each`value\n${1}\n${1}`";
+    assert_eq!(owned.matches(needle).count(), 1);
+    assert_eq!(owned.matches("({ value })").count(), 1);
+    let array = owned
+        .replace(needle, "describe.each([1, 1])")
+        .replace("({ value })", "value");
+    for (form, owned, field) in [
+        ("tagged", &owned, "own $value"),
+        ("array", &array, "own %i"),
+    ] {
+        for (pattern, possible) in [
+            ("own %O", false),
+            ("own %c", false),
+            ("own %%", false),
+            (field, true),
+            ("own", true),
+        ] {
+            assert_eq!(owned.matches("own %O").count(), 1);
+            let source = owned.replace("own %O", pattern);
+            for frames in [6, 8] {
+                let (corpus, _) = read_with_allowances(&path, &source, 16, frames);
+                assert_record_counts(&corpus, 6, 0);
+                assert_independent_names("own-pattern.test.ts", corpus.clone());
+                let (engine, _) = record_table_fixture(&path, corpus.clone());
+                assert_eq!(
+                    table_causes(&engine).hit_limits(),
+                    possible && frames == 6,
+                    "{form}/{pattern}/{frames}"
+                );
+                let count = owned_findings("own-pattern.test.ts", corpus)
+                    .findings
+                    .iter()
+                    .filter(|f| f.rule == crate::model::Rule::DuplicateEachRow)
+                    .count();
+                assert_eq!(
+                    count,
+                    1 + usize::from(possible && frames == 8),
+                    "{form}/{pattern}/{frames}"
+                );
+            }
+        }
+    }
+}
+
+/// A title-independent refusal cannot consume comparison frames for any row.
+#[test]
+fn ancestor_patterns_do_not_reserve_comparisons() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ancestor-pattern.test.ts");
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/ancestor-pattern.test.ts");
+    for (pattern, possible) in [
+        ("outer %O", false),
+        ("outer %c", false),
+        ("outer %%", false),
+        ("outer %i", true),
+        ("outer %s", true),
+        ("outer", true),
+    ] {
+        assert_eq!(owned.matches("outer %O").count(), 1);
+        let source = owned.replace("outer %O", pattern);
+        for frames in [6, 24] {
+            let (corpus, _) = read_with_allowances(&path, &source, 16, frames);
+            assert_record_counts(&corpus, 6, 0);
+            assert_independent_names("ancestor-pattern.test.ts", corpus.clone());
+            let finding = owned_findings("ancestor-pattern.test.ts", corpus.clone())
+                .findings
+                .iter()
+                .any(|f| f.rule == crate::model::Rule::DuplicateEachRow);
+            assert_eq!(finding, possible && frames == 24, "{pattern}/{frames}");
+            let (engine, _) = record_table_fixture(&path, corpus);
+            assert_eq!(
+                table_causes(&engine).hit_limits(),
+                possible && frames == 6,
+                "{pattern}/{frames}"
+            );
+        }
+    }
+}
+
+/// An unread deeper table does not discard a prefix already known to exceed the allowance.
+#[test]
+fn unknown_prefix_keeps_later_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("unknown-prefix.test.ts");
+    let source =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/unknown-prefix.test.ts");
+    for frames in [3, 4, 7] {
+        let (corpus, _) = read_with_allowances(&path, source, 32, frames);
+        assert_record_counts(&corpus, 5, 1);
+        assert_eq!(
+            corpus
+                .tests
+                .iter()
+                .filter(|c| c.title.as_deref() == Some("retained") && c.exclusion.is_none())
+                .count(),
+            2,
+            "{frames}"
+        );
+        assert_independent_names("unknown-prefix.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert!(table_causes(&engine).hit_limits());
+    }
+    let (corpus, _) = read_with_allowances(&path, source, 32, 64);
+    assert_record_counts(&corpus, 10, 6);
+    assert_independent_names("unknown-prefix.test.ts", corpus.clone());
+    assert!(owned_findings("unknown-prefix.test.ts", corpus.clone())
+        .findings
+        .iter()
+        .any(|f| f.rule == crate::model::Rule::DuplicateEachRow));
+    let (engine, _) = record_table_fixture(&path, corpus);
+    assert!(!table_causes(&engine).hit_limits());
+}
+
+/// An ordinary suite's percent spelling is literal and must not use table rendering refusals.
+#[test]
+fn ordinary_suite_patterns_preserve_comparisons() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ordinary-prefix.test.ts");
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/ancestor-pattern.test.ts");
+    let needle = "describe.each([1, 2])('outer %O', parent => {";
+    assert_eq!(owned.matches(needle).count(), 1);
+    assert_eq!(owned.matches("expect(parent).toBe(parent)").count(), 1);
+    let source = owned
+        .replace(needle, "describe('outer %O', () => {")
+        .replace("expect(parent).toBe(parent)", "expect(1).toBe(1)");
+    let (corpus, _) = read_with_allowances(&path, &source, 16, 4);
+    assert_record_counts(&corpus, 4, 0);
+    assert_independent_names("ordinary-prefix.test.ts", corpus.clone());
+    assert!(owned_findings("ordinary-prefix.test.ts", corpus.clone())
+        .findings
+        .iter()
+        .any(|f| f.rule == crate::model::Rule::DuplicateEachRow));
+    let (engine, _) = record_table_fixture(&path, corpus);
+    assert!(!table_causes(&engine).hit_limits());
+}
+
+/// Capped tagged bindings agree with concrete binding about inherited and own header keys.
+#[test]
+fn tagged_headers_preserve_only_proved_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tagged-inherited.test.ts");
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/tagged-inherited.test.ts");
+    for needle in ["hasOwnProperty", "each`value", "row $value"] {
+        assert_eq!(owned.matches(needle).count(), 1);
+    }
+    for key in [
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "toLocaleString",
+        "__defineGetter__",
+        "__lookupSetter__",
+    ] {
+        for own in [false, true] {
+            let source = owned.replace("hasOwnProperty", key);
+            let source = if own {
+                source
+                    .replace("each`value", &format!("each`{key}"))
+                    .replace("row $value", &format!("row ${key}"))
+            } else {
+                source
+            };
+            for cases in [0, 3] {
+                let (corpus, _) = read_with_allowances(&path, &source, cases, 16);
+                assert_record_counts(
+                    &corpus,
+                    if cases == 0 { 3 } else { 5 },
+                    if cases == 0 {
+                        1
+                    } else if own {
+                        0
+                    } else {
+                        3
+                    },
+                );
+                assert_independent_names("tagged-inherited.test.ts", corpus.clone());
+                let (engine, _) = record_table_fixture(&path, corpus);
+                assert_eq!(
+                    engine.eligible,
+                    if own || cases > 0 { 5 } else { 3 },
+                    "{key}/{own}/{cases}"
+                );
+                assert_eq!(table_causes(&engine).hit_limits(), cases == 0);
+            }
+        }
+    }
+}
+
+/// Deferred result kinds preserve every concrete refusal and retain numeric positive controls.
+#[test]
+fn deferred_kinds_do_not_reserve_impossible_comparisons() {
+    assert_comparison_inputs(
+        "deferred-kind.test.ts",
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/deferred-kind.test.ts"),
+        "1 / ('prefix' + parent)",
+        &[
+            ("1 / ('prefix' + parent)", false),
+            ("('prefix' + parent) / 1", false),
+            ("1 / (void parent)", false),
+            ("(void parent) / 1", false),
+            ("(parent / 2) + 1", false),
+            ("1 + (parent / 2)", false),
+            ("'row ' + (parent / 2)", true),
+            ("1 / parent", true),
+            ("parent / 2", true),
+        ],
+    );
+}
+
+/// Parent-dependent callee admission is unchanged and precedes the comparison lookahead.
+#[test]
+fn parent_bound_rows_preserve_existing_prefix_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("parent-bound.test.ts");
+    let owned = include_str!(
+        "../../../fixtures/oracle/table-cutoff-registration/binary-input-comparison.test.ts"
+    );
+    assert_eq!(owned.matches("parent + (100 * 2)").count(), 1);
+    assert_eq!(owned.matches("describe.each([1, 1])").count(), 1);
+    for dependent in [false, true] {
+        let source = owned.replace("parent + (100 * 2)", "1");
+        let source = if dependent {
+            source.replace("describe.each([1, 1])", "describe.each([parent, parent])")
+        } else {
+            source
+        };
+        crate::testing::project(&source, &[], false, |_, parsed, found, _| {
+            let site = found
+                .sites
+                .iter()
+                .find(|site| site.title.as_deref() == Some("inner %i"))
+                .unwrap();
+            assert_eq!(
+                crate::normal::row_identity::suite_prefix_known(parsed, site.node, site.provenance),
+                !dependent
+            );
+        });
+        let (corpus, run) = read_with_allowances(&path, &source, 16, 64);
+        assert_record_counts(&corpus, 6, 0);
+        assert_independent_names("parent-bound.test.ts", corpus.clone());
+        assert_eq!(
+            run.tables.comparison_preflights,
+            if dependent { 1 } else { 2 }
+        );
+        assert_eq!(
+            owned_findings("parent-bound.test.ts", corpus.clone())
+                .findings
+                .iter()
+                .any(|f| f.rule == crate::model::Rule::DuplicateEachRow),
+            !dependent
+        );
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert!(!table_causes(&engine).hit_limits());
+    }
+}
+
 /// Ordinary collection needs no omitted-population reachability scan, even at zero allowance.
 #[test]
 fn ordinary_collection_skips_cutoff_reachability() {

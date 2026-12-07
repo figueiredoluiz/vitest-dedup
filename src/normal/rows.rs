@@ -93,6 +93,8 @@ pub struct Modifiers {
     pub array_rows: Option<(NodeId, bool)>,
     /// Whether the proved table supplies named fields from a tagged template.
     pub tagged_fields: bool,
+    /// Validated tagged header keys, retained even when row payloads exceed the allowance.
+    pub tagged_headers: Vec<String>,
     /// Whether those rows reach the callback whole.
     pub whole_rows: bool,
     /// Whether the chain keeps the test from running (`skip`, `todo`), the way a report marks a
@@ -243,6 +245,7 @@ impl Normalizer<'_> {
                     match table {
                         Some((rows, whole_rows, source)) => {
                             modifiers.tagged_fields = false;
+                            modifiers.tagged_headers.clear();
                             modifiers.array_rows = Some(source);
                             modifiers.set_table(rows, whole_rows, &mut over_limit);
                             steps.push("(rows)".to_owned());
@@ -260,9 +263,10 @@ impl Normalizer<'_> {
                     current = callee;
                 }
                 "TaggedTemplateExpression" => {
-                    if let Some((rows, fields)) = self.tagged_rows(current, max_rows) {
+                    if let Some((rows, fields, headers)) = self.tagged_rows(current, max_rows) {
                         modifiers.array_rows = None;
                         modifiers.tagged_fields = fields;
+                        modifiers.tagged_headers = headers;
                         modifiers.set_table(rows, true, &mut over_limit);
                         steps.push("(rows)".to_owned());
                         table_at = Some(steps.len());
@@ -553,7 +557,11 @@ impl Normalizer<'_> {
     }
 
     /// Read a string-only or rectangular tagged table, retaining whether it supplies named fields.
-    fn tagged_rows(&self, tagged: NodeId, max_rows: usize) -> Option<(TableRead, bool)> {
+    fn tagged_rows(
+        &self,
+        tagged: NodeId,
+        max_rows: usize,
+    ) -> Option<(TableRead, bool, Vec<String>)> {
         let tree = self.tree;
         let tag = tree.inner(tree.child(tagged, "tag")?);
         if tree.kind(tag) != "MemberExpression" || tree.flag(tag, "computed") {
@@ -586,7 +594,7 @@ impl Normalizer<'_> {
         if expressions.len() == 0 {
             return (first.len() <= 65_536).then(|| {
                 if max_rows == 0 {
-                    return (TableRead::OverLimit(1), false);
+                    return (TableRead::OverLimit(1), false, Vec::new());
                 }
                 #[cfg(test)]
                 self.materialized_table_rows
@@ -597,6 +605,7 @@ impl Normalizer<'_> {
                         value: Row::Whole(quasi, None),
                     }]),
                     false,
+                    Vec::new(),
                 )
             });
         }
@@ -651,7 +660,11 @@ impl Normalizer<'_> {
             }
         }
         if count > max_rows {
-            return Some((TableRead::OverLimit(count), true));
+            return Some((
+                TableRead::OverLimit(count),
+                true,
+                headers.into_iter().map(str::to_owned).collect(),
+            ));
         }
         #[cfg(test)]
         self.materialized_table_rows
@@ -673,7 +686,11 @@ impl Normalizer<'_> {
                 ),
             })
             .collect();
-        Some((TableRead::Rows(rows), true))
+        Some((
+            TableRead::Rows(rows),
+            true,
+            headers.into_iter().map(str::to_owned).collect(),
+        ))
     }
 
     /// Binds a callback's parameters to one row's cells, with whether every parameter is bound;
@@ -717,15 +734,18 @@ impl Normalizer<'_> {
                 {
                     return None;
                 }
-                self.tagged_bindings(parameters, |normalizer, key, symbol| {
-                    let value = match properties.iter().find(|(name, _)| name == key) {
-                        Some((_, node)) => normalizer.cell(symbol, *node, structural)?,
-                        None if OBJECT_PROTOTYPE.contains(&key) => return None,
-                        None => undefined(),
-                    };
-                    bound.insert(symbol, value);
-                    Some(())
-                })?;
+                self.tagged_bindings(
+                    parameters,
+                    |key| properties.iter().any(|(name, _)| name == key),
+                    |normalizer, key, symbol| {
+                        let value = match properties.iter().find(|(name, _)| name == key) {
+                            Some((_, node)) => normalizer.cell(symbol, *node, structural)?,
+                            None => undefined(),
+                        };
+                        bound.insert(symbol, value);
+                        Some(())
+                    },
+                )?;
             }
             Row::Spread(cells) => {
                 for (index, &parameter) in parameters.iter().enumerate() {
@@ -777,15 +797,24 @@ impl Normalizer<'_> {
     }
 
     /// Check a tagged callback before its table cells have been materialized.
-    pub(crate) fn accepts_tagged_parameters(&mut self, parameters: &[NodeId]) -> bool {
-        self.tagged_bindings(parameters, |_, _, _| Some(()))
-            .is_some()
+    pub(crate) fn accepts_tagged_parameters(
+        &mut self,
+        parameters: &[NodeId],
+        headers: &[String],
+    ) -> bool {
+        self.tagged_bindings(
+            parameters,
+            |key| headers.iter().any(|name| name == key),
+            |_, _, _| Some(()),
+        )
+        .is_some()
     }
 
     /// Visit the callback's field bindings using only its owned parameter pattern.
     fn tagged_bindings(
         &mut self,
         parameters: &[NodeId],
+        owns: impl Fn(&str) -> bool,
         mut visit: impl FnMut(&mut Self, &str, SymbolId) -> Option<()>,
     ) -> Option<()> {
         let tree = self.tree;
@@ -803,11 +832,11 @@ impl Normalizer<'_> {
             if tree.kind(binding) != "Identifier" {
                 return None;
             }
-            visit(
-                self,
-                property_name(tree, property)?,
-                self.immutable_parameter(binding)?,
-            )?;
+            let key = property_name(tree, property)?;
+            if OBJECT_PROTOTYPE.contains(&key) && !owns(key) {
+                return None;
+            }
+            visit(self, key, self.immutable_parameter(binding)?)?;
         }
         Some(())
     }

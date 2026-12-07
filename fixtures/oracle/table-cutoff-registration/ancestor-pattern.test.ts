@@ -1,0 +1,9 @@
+import { describe, expect, test } from 'vitest'
+
+describe.each([1, 2])('outer %O', parent => {
+  describe.each([1, 1])('inner %i', () => {
+    test('child', () => expect(parent).toBe(parent))
+  })
+})
+test('independent', () => expect(1).toBe(1))
+test('independent', () => expect(2).toBe(2))

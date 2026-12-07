@@ -1357,9 +1357,9 @@ fn read_parsed(
             };
             if site_capped
                 && modifiers.tagged_fields
-                && parameters()
-                    .as_deref()
-                    .is_none_or(|params| !normalizer.accepts_tagged_parameters(params))
+                && parameters().as_deref().is_none_or(|params| {
+                    !normalizer.accepts_tagged_parameters(params, &modifiers.tagged_headers)
+                })
             {
                 tests.extend(excluded(Exclusion::UnprovedTableRow));
                 continue;
