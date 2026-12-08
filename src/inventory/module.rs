@@ -13,7 +13,7 @@ use crate::lang::{
     Imported, Name, NodeId, Parsed, Span, SymbolId, Tree, ValueRole,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// The global bindings that hold the global object.
@@ -1851,18 +1851,19 @@ impl<'s> Module<'s> {
             let Some(symbol) = self.stored_sequence_builder_binding(declarator) else {
                 continue;
             };
-            if !self.receivers_tracked() {
+            let opaque = !self.receivers_tracked();
+            if opaque {
                 if depth == 0 {
                     break;
                 }
                 // A loaded module's builder whose receiver may be replaced is opaque: each call,
-                // on load or by an importer, may register tests.
+                // on load or by an importer, may register tests. Its calls are still scanned, so
+                // one made on load is still an eager load.
                 self.wrappers.insert(symbol, Reach::Tasks);
-                continue;
             }
             let scopes = &self.parsed.scopes;
             let binding = scopes.symbol(symbol);
-            if binding.top_level {
+            if binding.top_level && !opaque {
                 builders.insert(symbol);
             }
             let inline_export = tree
@@ -1891,7 +1892,8 @@ impl<'s> Module<'s> {
     fn collect_links(&mut self, modules: &mut Modules, depth: usize, imports: &mut ProjectImports) {
         let tree = self.tree;
         let dialect = self.setting.dialect;
-        let mut shared: HashMap<&str, Rc<HashMap<String, Export>>> = HashMap::new();
+        // Keyed by the resolved module, so every spelling of one import shares its summary.
+        let mut shared: HashMap<PathBuf, Rc<HashMap<String, Export>>> = HashMap::new();
         for statement in tree.list(tree.root(), "body").into_iter().flatten() {
             let Some(source) = tree
                 .child(statement, "source")
@@ -1942,13 +1944,19 @@ impl<'s> Module<'s> {
                             && imports.last_resolved.as_deref().is_some_and(|dependency| {
                                 modules.sources.transform_config_known(dependency)
                             });
-                        let names = match shared.get(source) {
+                        // Only an equal summary is shared: a partial one never stands for a
+                        // complete one.
+                        let resolved = imports.last_resolved.clone();
+                        let held = resolved.as_ref().and_then(|path| shared.get(path));
+                        let names = match held {
                             Some(held) if **held == proof.names => Rc::clone(held),
                             _ => {
                                 #[cfg(test)]
                                 LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
                                 let names = Rc::new(proof.names);
-                                shared.insert(source, Rc::clone(&names));
+                                if let Some(path) = resolved {
+                                    shared.insert(path, Rc::clone(&names));
+                                }
                                 names
                             }
                         };
@@ -2302,6 +2310,10 @@ impl<'s> Module<'s> {
 
     /// Follow a stable local alias, or check how this receiver is used.
     fn track_mocking_receiver_read(&self, read: NodeId, pending: &mut Vec<SymbolId>) -> bool {
+        // A name in a type position is erased: it neither reads nor replaces the receiver.
+        if self.type_name(read) {
+            return true;
+        }
         let tree = self.tree;
         let Some(parent) = tree.outer_parent(read) else {
             return false;
@@ -2880,7 +2892,8 @@ impl<'s> Module<'s> {
                     .text(node, "name")
                     .is_some_and(|name| self.setting.dialect.registration(name).is_some())
         });
-        bound.chain(free)
+        // A name in a type position is erased: it neither reads nor replaces the receiver.
+        bound.chain(free).filter(|&read| !self.type_name(read))
     }
 
     /// Whether `node`'s value is seen here to be a registration function or the API's namespace, or
@@ -3712,8 +3725,28 @@ impl<'s> Module<'s> {
                 escapes.push(self.escape(current));
             }
         }
-        // A demoted builder may hold anything: each runtime read of one may register tests.
+        // A demoted builder may hold anything: each read of one that runs while the file is
+        // collected may register tests. One that runs only inside a test or hook callback
+        // registers nothing Vitest keeps, as `scan` already holds for sites. Demotion means a
+        // receiver member may be replaced, so only a call of the bare function, which no member
+        // write replaces, is trusted to defer its callback.
         let scopes = &self.parsed.scopes;
+        let tree = self.tree;
+        let tasks: HashSet<NodeId> = calls
+            .iter()
+            .filter(|&(&call, kind)| {
+                matches!(
+                    kind,
+                    SiteKind::Registers(Registers::Test | Registers::Bench | Registers::Hook(_))
+                ) && tree.kind(tree.inner(self.callee(call))) == "Identifier"
+            })
+            .map(|(&call, _)| call)
+            .collect();
+        let functions = if self.demoted.is_empty() {
+            HashSet::new()
+        } else {
+            self.runtime_functions(&tasks)
+        };
         for read in self
             .demoted
             .iter()
@@ -3722,6 +3755,7 @@ impl<'s> Module<'s> {
         {
             if !self.type_name(read)
                 && !matches!(self.registration_read_use(read).1, ValueRole::Exported)
+                && !self.runs_at_runtime(read, &tasks, &functions)
             {
                 escapes.push(self.escape(read));
             }
