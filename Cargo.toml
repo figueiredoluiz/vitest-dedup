@@ -34,7 +34,7 @@ oxc_syntax = "=0.161.0"
 ryu-js = "1.0.3"
 tempfile = "=3.27.0"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order", "unbounded_depth", "float_roundtrip", "raw_value"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "unbounded_depth", "float_roundtrip", "raw_value"] }
 
 # OS memory readers live in the binary to keep the library free of unsafe code.
 # libc is already locked transitively; Unix builds use it for peak RSS and current residency.
