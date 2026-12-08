@@ -1,5 +1,8 @@
 {
   "files": {
+    "unknown-middle.test.ts": { "tasks": 38, "wrapperSites": [], "next": { "reasons": ["unresolved-context"], "testsExcluded": 6 } },
+    "deferred-conflict.test.ts": { "tasks": 12, "wrapperSites": [], "next": {} },
+    "deferred-unary.test.ts": { "tasks": 12, "wrapperSites": [], "next": {} },
     "own-pattern.test.ts": {
       "tasks": 10,
       "wrapperSites": [],

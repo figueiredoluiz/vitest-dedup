@@ -9,28 +9,64 @@ use std::path::{Path, PathBuf};
 /// Per-proof source and recursion bounds; failure never supplies a partial value.
 const MAX_SOURCE_BYTES: usize = 512 * 1024;
 
-/// The result kind of a successful existing scalar proof, even while its value is deferred.
+/// Possible primitive results of the existing scalar proof, without inventing a value.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Undefined,
-    Null,
-    Bool,
-    Number,
-    BigInt,
-    String,
-}
+struct Kinds(u8);
 
-impl Kind {
+impl Kinds {
+    const UNDEFINED: Self = Self(1);
+    const NULL: Self = Self(2);
+    const BOOL: Self = Self(4);
+    const NUMBER: Self = Self(8);
+    const BIGINT: Self = Self(16);
+    const STRING: Self = Self(32);
+    const NUMERIC: Self = Self(Self::NUMBER.0 | Self::BIGINT.0);
+    const ANY: Self = Self(63);
+
+    /// Keep only kinds allowed by both recorded facts.
+    fn intersect(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// Whether at least one primitive kind satisfies both facts.
+    fn permits(self, other: Self) -> bool {
+        self.intersect(other).0 != 0
+    }
+
     /// Classify a recorded concrete value without performing another expression read.
     fn of(value: &Scalar) -> Self {
         match value {
-            Scalar::Undefined => Self::Undefined,
-            Scalar::Null => Self::Null,
-            Scalar::Bool(_) => Self::Bool,
-            Scalar::Number(_) => Self::Number,
-            Scalar::BigInt(_) => Self::BigInt,
-            Scalar::String(_) => Self::String,
+            Scalar::Undefined => Self::UNDEFINED,
+            Scalar::Null => Self::NULL,
+            Scalar::Bool(_) => Self::BOOL,
+            Scalar::Number(_) => Self::NUMBER,
+            Scalar::BigInt(_) => Self::BIGINT,
+            Scalar::String(_) => Self::STRING,
         }
+    }
+}
+
+/// An exact deferred input origin exists only for a reached parent SymbolId in this source.
+#[derive(Clone, Copy)]
+struct Fact {
+    kinds: Kinds,
+    binding: Option<SymbolId>,
+}
+
+impl Fact {
+    /// A derived result records kinds without claiming identity with an input value.
+    fn result(kinds: Kinds) -> Self {
+        Self {
+            kinds,
+            binding: None,
+        }
+    }
+}
+
+impl Default for Fact {
+    /// Unproved kinds remain possible until an existing proof supplies a requirement.
+    fn default() -> Self {
+        Self::result(Kinds::ANY)
     }
 }
 
@@ -138,6 +174,8 @@ struct Reader<'a, 'proof> {
     record_potential: bool,
     /// Reached parent bindings absent from the current row map.
     missing_row_reads: usize,
+    /// Necessary kinds for reached missing bindings; the 256 visits bound entries and lookups.
+    requirements: HashMap<SymbolId, Kinds>,
     /// A required read failed independently of any newly reached parent binding.
     refused: bool,
 }
@@ -667,6 +705,7 @@ impl Normalizer<'_> {
             potential_row_bindings: &self.potential_row_bindings,
             record_potential,
             missing_row_reads: 0,
+            requirements: HashMap::new(),
             refused: false,
         };
         let value = reader.read(parsed, self.path, node, &self.row_values);
@@ -782,6 +821,30 @@ fn safe_graph(
 }
 
 impl Reader<'_, '_> {
+    /// Refresh a deferred input's kinds after requirements recorded by later operands.
+    fn kinds(&self, fact: Fact) -> Kinds {
+        fact.kinds.intersect(
+            fact.binding
+                .and_then(|id| self.requirements.get(&id).copied())
+                .unwrap_or(Kinds::ANY),
+        )
+    }
+
+    /// Record a necessary existing operand requirement on the identical resolved input only.
+    fn require(&mut self, fact: Fact, allowed: Kinds) -> bool {
+        let possible = self.kinds(fact).intersect(allowed);
+        if possible.0 == 0 {
+            self.refused |= self.record_potential;
+            return false;
+        }
+        if self.record_potential {
+            if let Some(binding) = fact.binding {
+                self.requirements.insert(binding, possible);
+            }
+        }
+        true
+    }
+
     /// A local requirement cannot be repaired by supplying a missing parent value.
     fn refuse<T>(&mut self) -> Option<T> {
         self.refused |= self.record_potential;
@@ -806,14 +869,17 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
-    ) -> (Option<Scalar>, Option<Kind>) {
+    ) -> (Option<Scalar>, Fact) {
         let missing = self.missing_row_reads;
-        let mut kind = None;
+        let mut kind = Fact::default();
         let value = self.read_value(parsed, path, node, bound, &mut kind);
         if self.record_potential && value.is_none() && self.missing_row_reads == missing {
             self.refused = true;
         }
-        let kind = value.as_ref().map(Kind::of).or(kind);
+        let kind = value
+            .as_ref()
+            .map(|v| Fact::result(Kinds::of(v)))
+            .unwrap_or(kind);
         (value, kind)
     }
 
@@ -825,13 +891,11 @@ impl Reader<'_, '_> {
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
         numbers: bool,
-        kind: &mut Option<Kind>,
+        kind: &mut Fact,
     ) -> Option<(Scalar, Scalar)> {
-        let valid = |kind: Option<Kind>| !numbers || kind.is_none_or(|kind| kind == Kind::Number);
         let (left, left_kind) =
             self.read_fact(parsed, path, parsed.tree.child(node, "left")?, bound);
-        if !valid(left_kind) {
-            self.refused |= self.record_potential;
+        if numbers && !self.require(left_kind, Kinds::NUMBER) {
             return None;
         }
         if left.is_none() && (!self.record_potential || self.refused) {
@@ -839,15 +903,27 @@ impl Reader<'_, '_> {
         }
         let (right, right_kind) =
             self.read_fact(parsed, path, parsed.tree.child(node, "right")?, bound);
-        if !valid(right_kind)
-            || (!numbers
-                && left_kind.is_some_and(|kind| kind != Kind::String)
-                && right_kind.is_some_and(|kind| kind != Kind::String))
-        {
-            self.refused |= self.record_potential;
+        if numbers && !self.require(right_kind, Kinds::NUMBER) {
             return None;
         }
-        *kind = Some(if numbers { Kind::Number } else { Kind::String });
+        if !numbers {
+            // Both operands have run: a later read can constrain an earlier alias of itself.
+            let left_string = self.kinds(left_kind).permits(Kinds::STRING);
+            let right_string = self.kinds(right_kind).permits(Kinds::STRING);
+            if !left_string && !right_string {
+                return self.refuse();
+            }
+            if (!right_string && !self.require(left_kind, Kinds::STRING))
+                || (!left_string && !self.require(right_kind, Kinds::STRING))
+            {
+                return None;
+            }
+        }
+        *kind = Fact::result(if numbers {
+            Kinds::NUMBER
+        } else {
+            Kinds::STRING
+        });
         Some((left?, right?))
     }
 
@@ -858,7 +934,7 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
-        kind: &mut Option<Kind>,
+        kind: &mut Fact,
     ) -> Option<Scalar> {
         if self.budget == 0 {
             return None;
@@ -910,6 +986,10 @@ impl Reader<'_, '_> {
                     && self.potential_row_bindings.contains(&symbol)
                 {
                     self.missing_row_reads += 1;
+                    *kind = Fact {
+                        kinds: Kinds::ANY,
+                        binding: Some(symbol),
+                    };
                 }
                 self.binding(parsed, path, symbol, Some(node), bound, kind)?
             }
@@ -919,18 +999,14 @@ impl Reader<'_, '_> {
                 let (value, argument_kind) =
                     self.read_fact(parsed, path, tree.child(node, "argument")?, bound);
                 let operator = tree.text(node, "operator")?;
-                *kind = match operator {
-                    "void" => Some(Kind::Undefined),
-                    "+" if argument_kind.is_none_or(|kind| kind == Kind::Number) => {
-                        Some(Kind::Number)
-                    }
-                    "-" if argument_kind
-                        .is_none_or(|kind| matches!(kind, Kind::Number | Kind::BigInt)) =>
-                    {
-                        argument_kind
+                *kind = Fact::result(match operator {
+                    "void" => Kinds::UNDEFINED,
+                    "+" if self.require(argument_kind, Kinds::NUMBER) => Kinds::NUMBER,
+                    "-" if self.require(argument_kind, Kinds::NUMERIC) => {
+                        self.kinds(argument_kind).intersect(Kinds::NUMERIC)
                     }
                     _ => return self.refuse(),
-                };
+                });
                 let value = value?;
                 match (tree.text(node, "operator")?, value) {
                     ("void", _) => Scalar::Undefined,
@@ -1017,7 +1093,7 @@ impl Reader<'_, '_> {
         symbol: SymbolId,
         at: Option<NodeId>,
         bound: &HashMap<SymbolId, Scalar>,
-        kind: &mut Option<Kind>,
+        kind: &mut Fact,
     ) -> Option<Scalar> {
         let tree = parsed.tree;
         crate::lang::proof::unwritten(parsed.scopes, symbol)?;
@@ -1100,7 +1176,7 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
-    ) -> Option<(Option<Scalar>, Option<Kind>)> {
+    ) -> Option<(Option<Scalar>, Fact)> {
         let (value, kind) = self.supplying(|reader| reader.read_fact(parsed, path, node, bound));
         if value.is_none() && (!self.record_potential || self.refused) {
             return None;
@@ -1115,7 +1191,7 @@ impl Reader<'_, '_> {
         path: &Path,
         node: NodeId,
         bound: &HashMap<SymbolId, Scalar>,
-        kind: &mut Option<Kind>,
+        kind: &mut Fact,
     ) -> Option<Scalar> {
         let tree = parsed.tree;
         let object = tree.inner(tree.child(node, "object")?);
@@ -1152,7 +1228,7 @@ impl Reader<'_, '_> {
         }
         let key = self.member_key(parsed, path, node, bound)?;
         let mut selected = None;
-        let mut selected_kind = None;
+        let mut selected_kind = Fact::default();
         let mut own = HashSet::new();
         let mut incomplete = false;
         match tree.kind(init) {
@@ -1194,7 +1270,7 @@ impl Reader<'_, '_> {
                 }
                 if key == "length" {
                     selected = Some(Scalar::Number(elements.len() as f64));
-                    selected_kind = Some(Kind::Number);
+                    selected_kind = Fact::result(Kinds::NUMBER);
                 }
                 own.insert("length".to_owned());
             }
@@ -1293,7 +1369,7 @@ impl Reader<'_, '_> {
                     parsed.scopes.top_level(&local)?,
                     None,
                     &HashMap::new(),
-                    &mut None,
+                    &mut Fact::default(),
                 );
             }
             if let Some(declaration) = tree.child(statement, "declaration") {
@@ -1306,7 +1382,7 @@ impl Reader<'_, '_> {
                             parsed.scopes.symbol_at(tree.span(id).start)?,
                             None,
                             &HashMap::new(),
-                            &mut None,
+                            &mut Fact::default(),
                         );
                     }
                 }

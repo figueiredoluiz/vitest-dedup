@@ -5,6 +5,11 @@
       "otherReasons": [],
       "testsExcluded": 3
     },
+    "oracle/table-cutoff-registration/unknown-middle.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 6
+    },
     "oracle/table-cutoff-registration/unknown-prefix.test.ts": {
       "reason": "unresolved-context",
       "otherReasons": [],

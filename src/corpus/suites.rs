@@ -284,7 +284,7 @@ pub(super) fn table_rows(
         let Some(pattern) = normal::titles::title(parsed, site.node) else {
             continue;
         };
-        if !(setting.dialect.title_pattern_possible)(&pattern) {
+        if !(setting.dialect.title_pattern_possible)(&pattern, !modifiers.tagged_fields) {
             continue;
         }
         let Some(scopes) = table_normalizer.suites_around(site.node) else {
@@ -301,7 +301,7 @@ pub(super) fn table_rows(
                 };
                 let (modifiers, count) = table_normalizer.modifiers_with_row_limit(callee, None, 0);
                 (count.is_some() || modifiers.rows.is_some())
-                    && !(setting.dialect.title_pattern_possible)(&pattern)
+                    && !(setting.dialect.title_pattern_possible)(&pattern, !modifiers.tagged_fields)
             })
         }) {
             continue;

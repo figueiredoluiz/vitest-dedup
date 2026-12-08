@@ -2,11 +2,18 @@
 
 use super::*;
 
-/// A table's own title uses the same independent refusal for tagged and array rows.
+/// Fields rows and positional rows retain the renderer's distinct input facts.
 #[test]
-fn own_patterns_do_not_reserve_comparisons() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("own-pattern.test.ts");
+fn hosted2_tagged_positional_titles() {
+    for (form, source) in own_table_shapes() {
+        for directive in ['i', 's', 'd', 'f', 'j', 'o'] {
+            assert_own_pattern(&source, &format!("own %{directive}"), form == "array");
+        }
+    }
+}
+
+/// The same owned declaration in its tagged and scalar-array forms.
+fn own_table_shapes() -> [(&'static str, String); 2] {
     let owned =
         include_str!("../../../fixtures/oracle/table-cutoff-registration/own-pattern.test.ts")
             .replace("\r\n", "\n");
@@ -16,10 +23,149 @@ fn own_patterns_do_not_reserve_comparisons() {
     let array = owned
         .replace(needle, "describe.each([1, 1])")
         .replace("({ value })", "value");
-    for (form, owned, field) in [
-        ("tagged", &owned, "own $value"),
-        ("array", &array, "own %i"),
-    ] {
+    [("tagged", owned), ("array", array)]
+}
+
+/// Check exact retention and limit outcomes at scarce and sufficient comparison allowances.
+fn assert_own_pattern(owned: &str, pattern: &str, possible: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("own-pattern.test.ts");
+    assert_eq!(owned.matches("own %O").count(), 1);
+    let source = owned.replace("own %O", pattern);
+    for frames in [6, 8] {
+        let (corpus, _) = read_with_allowances(&path, &source, 16, frames);
+        assert_record_counts(&corpus, 6, 0);
+        assert_independent_names("own-pattern.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus.clone());
+        assert_eq!(
+            table_causes(&engine).hit_limits(),
+            possible && frames == 6,
+            "{pattern}/{frames}"
+        );
+        let count = owned_findings("own-pattern.test.ts", corpus)
+            .findings
+            .iter()
+            .filter(|f| f.rule == crate::model::Rule::DuplicateEachRow)
+            .count();
+        assert_eq!(
+            count,
+            1 + usize::from(possible && frames == 8),
+            "{pattern}/{frames}"
+        );
+    }
+}
+
+/// Unread scopes forward placeholders while later known scopes still consume work.
+#[test]
+fn hosted2_known_frames_after_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("unknown-middle.test.ts");
+    let owned =
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/unknown-middle.test.ts");
+    let needles = [
+        "describe.each([1, 2])('outer",
+        "describe.each(readRows())('middle",
+        "describe.each([1, 2, 3])('deep",
+    ];
+    for needle in needles {
+        assert_eq!(owned.matches(needle).count(), 1);
+    }
+    for unknown in 0..3 {
+        let mut known = ["[1, 2]", "[1, 2, 3]"].into_iter();
+        let mut source = owned.to_owned();
+        for (i, (needle, title)) in needles
+            .into_iter()
+            .zip(["outer", "middle", "deep"])
+            .enumerate()
+        {
+            let rows = if i == unknown {
+                "readRows()"
+            } else {
+                known.next().unwrap()
+            };
+            source = source.replace(needle, &format!("describe.each({rows})('{title}"));
+        }
+        for frames in [6, 7, 64] {
+            let (corpus, run) = read_with_allowances(&path, &source, 32, frames);
+            assert_record_counts(
+                &corpus,
+                if frames == 64 { 11 } else { 6 },
+                if frames == 64 { 6 } else { 1 },
+            );
+            assert_eq!(
+                corpus
+                    .tests
+                    .iter()
+                    .filter(|c| c.title.as_deref() == Some("retained") && c.exclusion.is_none())
+                    .count(),
+                3
+            );
+            assert_independent_names("unknown-middle.test.ts", corpus.clone());
+            assert!(owned_findings("unknown-middle.test.ts", corpus.clone())
+                .findings
+                .iter()
+                .any(|f| f.rule == crate::model::Rule::DuplicateEachRow));
+            if frames < 8 {
+                assert_eq!(
+                    run.tables.suite_rows_used,
+                    crate::corpus::table_frames::MAX_FILE_SUITE_FRAMES - frames + 6
+                );
+            }
+            let (engine, _) = record_table_fixture(&path, corpus);
+            assert_eq!(table_causes(&engine).hit_limits(), frames < 8);
+        }
+    }
+}
+
+/// Repeated reads constrain the same resolved parent, in either operand order.
+#[test]
+fn hosted2_repeated_binding_constraints() {
+    assert_comparison_inputs(
+        "deferred-conflict.test.ts",
+        include_str!(
+            "../../../fixtures/oracle/table-cutoff-registration/deferred-conflict.test.ts"
+        ),
+        "(1 / parent) + parent",
+        &[
+            ("(1 / parent) + parent", false),
+            ("parent + (1 / parent)", false),
+            ("(+parent) + parent", false),
+            ("parent + (+parent)", false),
+            ("(parent / 2) + (parent + 1)", false),
+            ("'row ' + (parent / 2)", true),
+            ("(parent / 2) + ' row'", true),
+        ],
+    );
+}
+
+/// Deferred unary minus has numeric result kinds, retaining Number division controls.
+#[test]
+fn hosted2_unary_result_kinds() {
+    assert_comparison_inputs(
+        "deferred-unary.test.ts",
+        include_str!("../../../fixtures/oracle/table-cutoff-registration/deferred-unary.test.ts"),
+        "(-parent) + 1",
+        &[
+            ("(-parent) + 1", false),
+            ("1 + (-parent)", false),
+            ("(-parent) + parent", false),
+            ("parent + (-parent)", false),
+            ("-(-parent) + 1", false),
+            ("1 / -parent", true),
+            ("'row ' + (-parent)", true),
+        ],
+    );
+}
+
+/// A table's own title uses the same independent refusal for tagged and array rows.
+#[test]
+fn own_patterns_do_not_reserve_comparisons() {
+    for (form, owned) in own_table_shapes() {
+        let field = if form == "tagged" {
+            "own $value"
+        } else {
+            "own %i"
+        };
         for (pattern, possible) in [
             ("own %O", false),
             ("own %c", false),
@@ -27,29 +173,7 @@ fn own_patterns_do_not_reserve_comparisons() {
             (field, true),
             ("own", true),
         ] {
-            assert_eq!(owned.matches("own %O").count(), 1);
-            let source = owned.replace("own %O", pattern);
-            for frames in [6, 8] {
-                let (corpus, _) = read_with_allowances(&path, &source, 16, frames);
-                assert_record_counts(&corpus, 6, 0);
-                assert_independent_names("own-pattern.test.ts", corpus.clone());
-                let (engine, _) = record_table_fixture(&path, corpus.clone());
-                assert_eq!(
-                    table_causes(&engine).hit_limits(),
-                    possible && frames == 6,
-                    "{form}/{pattern}/{frames}"
-                );
-                let count = owned_findings("own-pattern.test.ts", corpus)
-                    .findings
-                    .iter()
-                    .filter(|f| f.rule == crate::model::Rule::DuplicateEachRow)
-                    .count();
-                assert_eq!(
-                    count,
-                    1 + usize::from(possible && frames == 8),
-                    "{form}/{pattern}/{frames}"
-                );
-            }
+            assert_own_pattern(&owned, pattern, possible);
         }
     }
 }

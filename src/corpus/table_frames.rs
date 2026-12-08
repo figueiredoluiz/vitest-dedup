@@ -153,7 +153,7 @@ pub(super) fn around(
             .and_then(|&call| tree.child(call, "callee"))
         else {
             complete = false;
-            break;
+            continue;
         };
         let (modifiers, count) = normalizer.modifiers_with_row_limit(callee, None, 0);
         let rows = match count.or_else(|| modifiers.rows.map(|rows| rows.len())) {
@@ -161,7 +161,7 @@ pub(super) fn around(
             None if !table(callee) => continue,
             None => {
                 complete = false;
-                break;
+                continue;
             }
         };
         let frames = parents.saturating_mul(rows);
