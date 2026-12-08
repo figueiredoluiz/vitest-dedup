@@ -103,9 +103,19 @@
     "oracle/stored-builder-routes/plain--after-call.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
     },
     "oracle/stored-builder-routes/plain--assigned.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--api-global.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--api-global-member.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
@@ -113,9 +123,14 @@
     "oracle/stored-builder-routes/plain--builder-property.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
     },
     "oracle/stored-builder-routes/plain--called-patch.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--chained-import-actual.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
@@ -123,14 +138,29 @@
     "oracle/stored-builder-routes/plain--computed-key.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--conditional-alias.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 4
     },
     "oracle/stored-builder-routes/plain--const-alias.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
     },
     "oracle/stored-builder-routes/plain--dead-branch.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--define-getter-computed.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--define-getter.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
@@ -138,9 +168,34 @@
     "oracle/stored-builder-routes/plain--define-property.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--dynamic-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--import-actual.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--project-import-actual.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
       "testsExcluded": 1
     },
     "oracle/stored-builder-routes/plain--namespace.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--neutral-dynamic-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--nul-namespace.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
@@ -148,9 +203,19 @@
     "oracle/stored-builder-routes/plain--object-assign.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
     },
     "oracle/stored-builder-routes/plain--project-named.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--project-namespace.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--reached-global-object.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
@@ -158,17 +223,54 @@
     "oracle/stored-builder-routes/plain--reflect-set.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/stored-builder-routes/plain--reflected-api-global.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--replacing-dynamic-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--replacing-glob.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--replacing-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--replacing-relay.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/plain--runner-replace.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
       "testsExcluded": 1
     },
     "oracle/stored-builder-routes/plain--spy-on.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 5
+    },
+    "oracle/stored-builder-routes/plain--type-query-read.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
     },
     "oracle/stored-builder-routes/plain--uncalled-patch.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
-      "testsExcluded": 1
+      "testsExcluded": 2
     },
     "oracle/stored-builder-routes/sequence--after-call.test.ts": {
       "reason": "registered-elsewhere",
@@ -184,6 +286,13 @@
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/sequence--builtin-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
     },
     "oracle/stored-builder-routes/sequence--called-patch.test.ts": {
       "reason": "registered-elsewhere",
@@ -202,7 +311,23 @@
     },
     "oracle/stored-builder-routes/sequence--control.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-routes/sequence--mock-helpers.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-routes/sequence--object-spy.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 3
     },
     "oracle/stored-builder-routes/sequence--dead-branch.test.ts": {
@@ -215,10 +340,38 @@
       "otherReasons": [],
       "testsExcluded": 1
     },
+    "oracle/stored-builder-routes/sequence--framework-barrel.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
     "oracle/stored-builder-routes/sequence--namespace.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
+    },
+    "oracle/stored-builder-routes/sequence--inline-type-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-routes/sequence--neutral-import.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-routes/sequence--neutral-namespace.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
     },
     "oracle/stored-builder-routes/sequence--object-assign.test.ts": {
       "reason": "registered-elsewhere",
@@ -237,8 +390,17 @@
     },
     "oracle/stored-builder-routes/sequence--spy-on.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 4
+    },
+    "oracle/stored-builder-routes/sequence--type-only-globals.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
     },
     "oracle/stored-builder-routes/sequence--uncalled-patch.test.ts": {
       "reason": "registered-elsewhere",
@@ -247,7 +409,9 @@
     },
     "oracle/stored-builder-routes/sequence--unrelated-object.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 3
     },
     "oracle/stored-builder-producer-load/load.test.ts": {
@@ -257,7 +421,9 @@
     },
     "oracle/array-slot-registration/prefix.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 2
     },
     "oracle/array-slot-registration/slot.test.ts": {
@@ -317,7 +483,9 @@
     },
     "oracle/object-field-registration/named-prefix.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 2
     },
     "oracle/object-field-registration/prefix.test.ts": {
@@ -332,7 +500,9 @@
     },
     "oracle/registration-routes/closed.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 3
     },
     "oracle/registration-routes/exported-alias.test.ts": {
@@ -382,7 +552,9 @@
     },
     "oracle/sequence-registration/prefix.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 3
     },
     "oracle/stored-sequence-registration/mutated-statement.test.ts": {
@@ -402,7 +574,9 @@
     },
     "oracle/stored-sequence-registration/prefix.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 2
     },
     "oracle/stored-sequence-registration/replaced.test.ts": {
@@ -417,17 +591,23 @@
     },
     "oracle/logical-registration/case.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 12
     },
     "oracle/registration-value-aliases/case.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 6
     },
     "oracle/default-registration/case.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 4
     },
     "oracle/default-registration/exact.test.ts": {
@@ -917,7 +1097,9 @@
     },
     "oracle/collection-scope-calls/sequence-callee.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": ["helper-effects-unproved"],
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
       "testsExcluded": 3
     },
     "oracle/collection-scope-calls/static-method.test.ts": {
@@ -2245,6 +2427,30 @@
     },
     "oracle/loop-routes/map--generator-callback.test.ts": {
       "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-producer-load/call-plain.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-producer-load/load-plain.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-producer-load/call-sequence.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [
+        "helper-effects-unproved"
+      ],
+      "testsExcluded": 3
+    },
+    "oracle/stored-builder-producer-load/load-sequence.test.ts": {
+      "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
     }

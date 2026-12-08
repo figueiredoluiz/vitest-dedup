@@ -1,10 +1,69 @@
 {
+  "blindUnderCurrent": [
+    "call-plain.test.ts",
+    "call-sequence.test.ts"
+  ],
   "files": {
+    "call-plain.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [
+        "wrapper@4"
+      ],
+      "next": {
+        "reasons": [
+          "registered-elsewhere",
+          "helper-effects-unproved"
+        ],
+        "testsExcluded": 3
+      }
+    },
+    "call-sequence.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [
+        "wrapper@4"
+      ],
+      "next": {
+        "reasons": [
+          "registered-elsewhere",
+          "helper-effects-unproved"
+        ],
+        "testsExcluded": 3
+      }
+    },
+    "load-plain.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
+    "load-sequence.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
     "load.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
     },
-    "pure.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} }
+    "pure.test.ts": {
+      "tasks": 1,
+      "wrapperSites": [],
+      "next": {}
+    }
   }
 }

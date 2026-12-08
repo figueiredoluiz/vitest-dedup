@@ -116,6 +116,19 @@ pub(crate) fn is_package_specifier(specifier: &str) -> bool {
             || framework_package(specifier))
 }
 
+/// Whether loading `specifier` runs no project or package code that could import the framework:
+/// a Node builtin other than the ones that load or evaluate arbitrary code (`module`, `vm`,
+/// `inspector`, `repl`, and `process`, whose `getBuiltinModule` loads any of them). The
+/// framework's own packages are not: on Vitest 4 `vitest` re-exports `@vitest/runner`'s `test`,
+/// so patching it there patches the framework's.
+pub(crate) fn cannot_reach_framework(specifier: &str) -> bool {
+    let prefixed = specifier.strip_prefix("node:");
+    let builtin = prefixed.unwrap_or(specifier);
+    let node = prefixed.is_some() || NODE_BUILTINS.contains(&specifier);
+    let base = builtin.split('/').next().unwrap_or(builtin);
+    node && !matches!(base, "module" | "vm" | "inspector" | "repl" | "process")
+}
+
 /// Whether `specifier` is the framework's own module, a subpath of it, or a package of its scope:
 /// the analyzer reads the framework by name, never through an install.
 fn framework_package(specifier: &str) -> bool {
@@ -137,7 +150,33 @@ fn framework_package(specifier: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_package_specifier;
+    use super::{cannot_reach_framework, is_package_specifier};
+
+    /// Builtins load no project code; the module loader, the evaluator, the framework's own
+    /// packages, project modules and other packages may.
+    #[test]
+    fn loaders_and_project_code_can_reach_the_framework() {
+        for name in ["path", "node:path", "fs/promises"] {
+            assert!(cannot_reach_framework(name), "{name}");
+        }
+        for name in [
+            "module",
+            "node:module",
+            "vm",
+            "node:vm",
+            "inspector",
+            "node:inspector/promises",
+            "repl",
+            "process",
+            "node:process",
+            "@vitest/runner",
+            "vitest/node",
+            "./local",
+            "zod",
+        ] {
+            assert!(!cannot_reach_framework(name), "{name}");
+        }
+    }
 
     /// The framework, its subpaths and its scope are read by name; a lookalike and Node builtins
     /// are classified on their own terms.

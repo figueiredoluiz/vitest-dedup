@@ -3627,13 +3627,20 @@ fn unreadable_mock_factories_and_fixtures_exclude_their_file() {
     );
     assert_eq!(mock.context_refusals, [Exclusion::UnreadableMockFactory]);
 
-    let fixture = counted_corpus(
-        "import { test as base } from 'vitest'; import { makeDb } from './db';\n\
-         const test = base.extend({ db: makeDb() }); test('a', () => {});",
-        "fixture.test.ts",
-        1,
-        1,
-    );
+    // The imported module must exist: a missing one could replace `base.extend`.
+    let fixture = corpora(
+        &[
+            (
+                "fixture.test.ts",
+                "import { test as base } from 'vitest'; import { makeDb } from './db';\n\
+                 const test = base.extend({ db: makeDb() }); test('a', () => {});",
+            ),
+            ("db.ts", "export const makeDb = () => ({});"),
+        ],
+        &["fixture.test.ts"],
+    )
+    .remove(0);
+    assert_eq!(fixture.tests.len(), 1);
     assert_eq!(
         fixture.tests[0].exclusion,
         Some(Exclusion::UnreadableFixture)

@@ -337,6 +337,14 @@ pub struct Dialect {
     pub actual_module_loader: Option<&'static str>,
     /// The mocking member that stubs a named global binding.
     pub global_stub: Option<&'static str>,
+    /// The global binding the framework sets to its API namespace, whatever the globals setting.
+    pub api_global: Option<&'static str>,
+    /// Members of [`Self::mocking_namespace`] that load no module and replace nothing they are
+    /// not handed; some return the namespace ([`Self::chaining_mocking_members`]).
+    pub inert_mocking_members: &'static [&'static str],
+    /// Members of [`Self::inert_mocking_members`] that return the mocking namespace itself (or a
+    /// promise of it), so their result is another reference to it.
+    pub chaining_mocking_members: &'static [&'static str],
     /// Identifier spellings whose [`Mocking::Hoisted`] member calls the framework hoists; the
     /// same member reached through any other spelling runs where it is written.
     pub hoisting_objects: &'static [&'static str],
@@ -526,6 +534,9 @@ impl Dialect {
             .chain(self.mocking_members.iter().map(|member| member.name))
             .chain(self.actual_module_loader)
             .chain(self.global_stub)
+            .chain(self.inert_mocking_members.iter().copied())
+            .chain(self.chaining_mocking_members.iter().copied())
+            .chain(self.api_global)
             .chain(self.hoisting_objects.iter().copied())
             .chain(self.hoisted_helpers.iter().copied())
             .chain(chain.iter().map(|member| member.name))

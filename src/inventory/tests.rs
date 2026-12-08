@@ -114,7 +114,6 @@ fn every_way_to_reach_the_api_is_a_site() {
            my('d', () => {})\n\
            test.each([[1], [2]])('e %s', (n) => {})\n\
            bench('f', () => {})\n\
-           ;(only ? test.only : test)('g', () => {})\n\
          })",
         &[],
         false,
@@ -127,11 +126,33 @@ fn every_way_to_reach_the_api_is_a_site() {
             "test@8:3 it",
             "test@9:1 ",
             "test@10:3 skip",
-            "test@11:1 ",
+            // No `my` site: destructuring `import.meta.vitest` reads the receiver untracked, so
+            // each read of the stored builder is an escape instead.
             "test@12:22 each.()",
             "bench@13:1 ",
-            "test@14:3 ",
         ]
+    );
+}
+
+/// A conditional callee is a site, but it reads the receiver untracked, so a stored fixture
+/// builder in the same file is no longer a registration value: its call is not a site.
+#[test]
+fn an_untracked_receiver_read_drops_the_stored_builder_site() {
+    let source = |callee: &str| {
+        format!(
+            "import {{ test }} from 'vitest'\n\
+             const my = test.extend({{ a: 1 }})\n\
+             my('d', () => {{}})\n\
+             {callee}('g', () => {{}})"
+        )
+    };
+    assert_eq!(
+        sites(&source("test.only"), &[], false),
+        ["test@3:1 ", "test@4:6 only"]
+    );
+    assert_eq!(
+        sites(&source(";(only ? test.only : test)"), &[], false),
+        ["test@4:3 "]
     );
 }
 
@@ -2496,4 +2517,130 @@ fn conditional_providers_merge_in_any_order() {
     let mut destination = one(false, 0);
     destination.absorb(&wide);
     assert!(destination.withholds_unrecorded());
+}
+
+/// A namespace that exposes the framework's test API under any export name, a NUL-prefixed one
+/// included, may replace the fixture builder out of sight: the stored call is not a site.
+#[test]
+fn a_namespace_exposing_the_api_under_any_name_drops_the_stored_builder_site() {
+    for name in ["other", "\\0other"] {
+        let main = format!(
+            "import {{ test }} from 'vitest'\n\
+             import * as ns from './reexport'\n\
+             ns['{name}'].extend = () => () => {{}}\n\
+             const run = test.extend({{}})\n\
+             run('stored', () => {{}})"
+        );
+        let reexport = format!("export {{ test as '{name}' }} from 'vitest'");
+        assert_eq!(
+            sites(&main, &[("reexport.ts", &reexport)], false),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+}
+
+/// A builder bound through either arm of a conditional is a stored builder: an untracked receiver
+/// drops every call of it, as it does a plain capture. A logical value is already a wrapper.
+#[test]
+fn a_builder_bound_through_a_conditional_drops_its_site() {
+    let replace = (
+        "replace.ts",
+        "import { test } from 'vitest'\ntest.extend = () => () => {}",
+    );
+    let tracked = "import { test } from 'vitest'\nconst run = c ? test.extend({}) : test.extend({})\nrun('stored', () => {})";
+    assert_eq!(sites(tracked, &[], false), ["test@3:1 "]);
+    let replaced = tracked.replacen("\n", "\nimport './replace'\n", 1);
+    assert_eq!(sites(&replaced, &[replace], false), Vec::<String>::new());
+}
+
+/// Mocking helpers that load no module keep a plain builder's site; module mocks, loaders, helper
+/// results that are the namespace, the framework's API global and calls handed a receiver drop it.
+#[test]
+fn only_receiver_safe_mocking_calls_keep_a_stored_builder() {
+    let files = [
+        ("dep.ts", "export const value = 1"),
+        (
+            "replace.ts",
+            "import { test } from 'vitest'\ntest.extend = () => () => {}",
+        ),
+        ("index.ts", "__vitest_index__.test.extend = () => () => {}"),
+    ];
+    let builder = "const run = test.extend({})\nrun('stored', () => {})";
+    let case = |line: &str| {
+        let source = format!("import {{ test, vi }} from 'vitest'\n{line}\n{builder}");
+        sites(&source, &files, false)
+    };
+    for kept in [
+        "const spy = vi.fn()",
+        "vi.spyOn(console, 'log')",
+        "vi.useFakeTimers(); vi.useRealTimers()",
+        "const hoisted = vi.hoisted(() => 1)",
+        "vi.stubEnv('MODE', 'test')",
+        "vi['fn']()",
+        "import './dep'",
+        "globalThis.fetch = vi.fn()",
+        "const now = vi.getRealSystemTime()",
+        "const call = (cb: Function): typeof __vitest_index__ => cb()",
+    ] {
+        assert_eq!(case(kept), ["test@4:1 "], "{kept}");
+    }
+    for dropped in [
+        "vi.mock('./dep')",
+        "vi.mock('./dep', () => ({ value: 2 }))",
+        "vi.doMock('./dep')",
+        "vi.mock('vitest')",
+        "await vi.importActual('./replace')",
+        "await vi.importMock('./dep')",
+        "vi.spyOn(test, 'extend')",
+        "vi.fn(test)",
+        "vi[name]()",
+        "const fn = vi.fn",
+        "helper(vi)",
+        "void __vitest_index__",
+        "void globalThis.__vitest_index__",
+        "import './index'",
+        "await vi.useRealTimers().importActual('./replace')",
+        "const timers = vi.useFakeTimers()",
+        "Reflect.get(globalThis, '__vitest_index__').test.extend = () => () => {}",
+        "globalThis['__vitest_index__'].test.extend = () => () => {}",
+        "const global = globalThis",
+        "const key = 'k'\nglobalThis.globalThis[key].test.extend = () => () => {}",
+    ] {
+        assert_eq!(case(dropped), Vec::<String>::new(), "{dropped}");
+    }
+}
+
+/// A demoted builder escapes at each runtime read, not where a type names it.
+#[test]
+fn a_demoted_builder_escapes_only_at_runtime_reads() {
+    let files = [(
+        "replace.ts",
+        "import { test } from 'vitest'\ntest.extend = () => () => {}",
+    )];
+    let escapes = |line: &str| {
+        let main = format!("import {{ test }} from 'vitest'\nimport './replace'\nconst run = test.extend({{}})\n{line}");
+        inventory_of(&main, &files, false).0.escapes.len()
+    };
+    assert_eq!(escapes("type Run = typeof run"), 0);
+    assert_eq!(escapes("let other: typeof run.name"), 0);
+    assert_eq!(escapes("void run"), 1);
+}
+
+/// Repeated links to one module share its export summary instead of retaining a copy each.
+#[test]
+fn repeated_links_share_one_export_summary() {
+    let files = [
+        ("dep.ts", "export const a = 1\nexport const b = 2"),
+        ("other.ts", "export const c = 3"),
+    ];
+    let summaries = |main: &str| {
+        super::module::take_linked_summaries();
+        inventory_of(main, &files, false);
+        super::module::take_linked_summaries()
+    };
+    let repeated =
+        "import './dep'\n".repeat(3) + "export * from './dep'\nexport { a } from './dep'";
+    assert_eq!(summaries(&repeated), 1);
+    assert_eq!(summaries(&(repeated + "\nimport './other'")), 2);
 }
