@@ -319,6 +319,8 @@ pub struct Dialect {
     pub render_display_title: RenderTitle,
     /// Renders primitive row values without encoding special values as JSON sentinels.
     pub render_values: RenderValues,
+    /// Pattern and row-shape possibility; false positional input means its first value is opaque.
+    pub title_pattern_possible: fn(&str, bool) -> bool,
     /// Modules whose imports are the API.
     pub api_modules: &'static [&'static str],
     /// The `import.meta` member that carries the API in source files, when the framework has one.

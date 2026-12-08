@@ -400,6 +400,9 @@ fn run_with_engine(
                             benchmarks: projects.collects_benchmarks(&path)
                                 && vitest_majors.exports_bench(&path),
                             formatting: base_majors.formatting(&path),
+                            compare_suite_rows: config
+                                .severity(vitest_dedup::model::Rule::DuplicateEachRow)
+                                != vitest_dedup::model::Severity::Off,
                         },
                         false,
                         Vec::new(),
@@ -419,7 +422,7 @@ fn run_with_engine(
                     );
                     files.ensure_readable()?;
                     base_causes.files_partially_read += usize::from(partial);
-                    base_causes.unresolved_contexts = engine.unresolved;
+                    engine.record_read_causes(&mut base_causes);
                     Ok(!extraction_exceeds_roof(
                         &base_roof,
                         engine,
@@ -754,6 +757,8 @@ fn run_with_engine(
                 && projects.collects_benchmarks(&file.path)
                 && vitest_majors.exports_bench(&file.path),
             formatting: vitest_majors.formatting(&file.path),
+            compare_suite_rows: config.severity(vitest_dedup::model::Rule::DuplicateEachRow)
+                != vitest_dedup::model::Severity::Off,
         };
         let relative = relativize_test_path(&file.path, &config.root);
         let (read, admitted) = engine.read_with_admission(
@@ -934,7 +939,7 @@ fn run_with_engine(
         &inline_suppressions,
     );
     outcome.record_limits(&mut causes);
-    causes.unresolved_contexts = engine.unresolved;
+    engine.record_read_causes(&mut causes);
     let mut finished = analysis::finish_indexed_findings(
         outcome.findings,
         causes,
@@ -1504,6 +1509,34 @@ mod tests {
                 ExitCode::OperationalError
             );
         }
+    }
+
+    /// Unverified table rows fail every strict mode; the advisory default still reports findings.
+    #[test]
+    fn table_limit_rejects_both_reads_and_limits() {
+        let config = config_with_threshold(0);
+        let result = AnalysisResult {
+            tests_analyzed: 2,
+            incomplete_causes: IncompleteCauses {
+                table_expansion_exhausted: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for mode in [
+            FailOnIncomplete::Reads,
+            FailOnIncomplete::Limits,
+            FailOnIncomplete::Any,
+        ] {
+            assert_eq!(
+                final_exit_code(Some(mode), None, &result, &config),
+                ExitCode::OperationalError
+            );
+        }
+        assert_eq!(
+            final_exit_code(None, None, &result, &config),
+            analysis::exit_code(&result, &config)
+        );
     }
 
     /// C10: `=limits` is the mirror -- read-side degradation must not trip it.

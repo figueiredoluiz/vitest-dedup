@@ -18,6 +18,7 @@
 //!     "pairBudgetExhausted": false,
 //!     "hookScanExhausted": false,
 //!     "bindingScanExhausted": false,
+//!     "tableExpansionExhausted": false,
 //!     "filesOverMemoryBudget": 0,
 //!     "findingsTruncated": 0,
 //!     "withheldUnchanged": 0,

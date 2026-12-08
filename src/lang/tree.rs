@@ -51,6 +51,9 @@ pub struct Tree {
     nodes: Vec<Node>,
     /// Every node at each span, outermost first.
     at: HashMap<Span, Vec<NodeId>>,
+    /// Actual single-wrapper inspections, independently of a caller's charged work.
+    #[cfg(test)]
+    pub(crate) wrapper_steps: std::cell::Cell<usize>,
 }
 
 const NULL: Field = Field::Value(Value::Null);
@@ -118,6 +121,8 @@ impl Tree {
         let mut tree = Tree {
             nodes: Vec::new(),
             at: HashMap::new(),
+            #[cfg(test)]
+            wrapper_steps: std::cell::Cell::new(0),
         };
         let Value::Object(map) = value else {
             return None;
@@ -239,16 +244,23 @@ impl Tree {
 
     /// The entries of list field `key`: a node, or `None` for a hole or a non-node.
     pub fn list(&self, id: NodeId, key: &str) -> Vec<Option<NodeId>> {
-        match self.field_of(id, key) {
-            Field::List(items) => items
-                .iter()
-                .map(|item| match item {
-                    Field::Node(child) => Some(*child),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        self.list_entries(id, key).collect()
+    }
+
+    /// Iterates a list field in written order, including holes, without copying its slots.
+    pub(crate) fn list_entries(
+        &self,
+        id: NodeId,
+        key: &str,
+    ) -> impl ExactSizeIterator<Item = Option<NodeId>> + '_ {
+        let items = match self.field_of(id, key) {
+            Field::List(items) => items.as_slice(),
+            _ => &[],
+        };
+        items.iter().map(|item| match item {
+            Field::Node(child) => Some(*child),
+            _ => None,
+        })
     }
 
     /// The string in field `key`. Literal values use [`super::text`]'s lossless encoding;
@@ -300,7 +312,9 @@ impl Tree {
     }
 
     /// The inner expression of one parenthesis or erased TypeScript wrapper.
-    fn wrapped_expression(&self, id: NodeId) -> Option<NodeId> {
+    pub(crate) fn wrapped_expression(&self, id: NodeId) -> Option<NodeId> {
+        #[cfg(test)]
+        self.wrapper_steps.set(self.wrapper_steps.get() + 1);
         matches!(
             self.kind(id),
             "ParenthesizedExpression"

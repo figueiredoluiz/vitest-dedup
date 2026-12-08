@@ -2,6 +2,113 @@
 use super::*;
 use crate::lang::Declaration;
 
+/// Completion belongs to the admitted invocation and stays conservative at every work boundary.
+#[test]
+fn completion_respects_invocation_roots_and_work_allowances() {
+    let source = "import { test } from 'vitest';
+      function run() { test('target', () => {}); }";
+    crate::testing::project(source, &[], false, |_, parsed, found, normalizer| {
+        assert_eq!(found.sites.len(), 1);
+        let site = found.sites[0].node;
+        let Declaration::Function(function) = parsed
+            .scopes
+            .symbol(parsed.scopes.top_level("run").unwrap())
+            .declaration
+        else {
+            panic!("function declaration")
+        };
+        let proof = || crate::lang::operands::OperandProof::new(parsed, 4096);
+        assert!(!normalizer.registration_operands_complete(
+            site,
+            &mut proof(),
+            &mut HashMap::new(),
+        ));
+
+        let mut framed = Normalizer::new(
+            normalizer.path,
+            parsed,
+            normalizer.setting,
+            normalizer.structure,
+        )
+        .for_registration(function, HashMap::new());
+        assert!(framed.registration_is_unconditional(site));
+        let mut admitted = false;
+        for budget in 0..=512 {
+            let mut limited = crate::lang::operands::OperandProof::new(parsed, budget);
+            let complete =
+                framed.registration_operands_complete(site, &mut limited, &mut HashMap::new());
+            assert!(!admitted || complete, "lost completion at {budget}");
+            if complete {
+                assert!(!limited.limited());
+            }
+            admitted |= complete;
+        }
+        assert!(admitted);
+        let mut completed = HashMap::new();
+        for _ in 0..2 {
+            assert!(framed.registration_operands_complete(site, &mut proof(), &mut completed));
+        }
+    });
+}
+
+/// A deferred scalar can use only an immutable parameter of a recorded parent table.
+#[test]
+fn potential_parent_values_require_owned_immutable_parameters() {
+    for (head, parameter, prefix, expected) in [
+        ("describe.each([1, 2])('outer',", "n", "", true),
+        (
+            "describe.for([{value: 1}, {value: 2}])('outer',",
+            "{value: n}",
+            "",
+            true,
+        ),
+        ("describe('outer',", "n", "", false),
+        ("function hidden", "n", "", false),
+        (
+            "describe.for([{value: 1}, {value: 2}])('outer',",
+            "{value: n = 0}",
+            "",
+            false,
+        ),
+        (
+            "describe.for([{value: 1}, {value: 2}])('outer',",
+            "{['value']: n}",
+            "",
+            false,
+        ),
+        (
+            "describe.for([{value: 1}, {value: 2}])('outer',",
+            "{...n}",
+            "",
+            false,
+        ),
+        ("describe.each([1, 2])('outer',", "n", "n = 3;", false),
+    ] {
+        let body = format!("{prefix} const value = n;");
+        let declaration = if head == "function hidden" {
+            format!("function hidden({parameter}) {{ {body} }}")
+        } else {
+            format!("{head} ({parameter}) => {{ {body} }});")
+        };
+        let source = format!("import {{ describe }} from 'vitest'; {declaration}");
+        with_normalizer(&source, &[], false, |normalizer, tree, _| {
+            let function = tree.nodes().find(|&node| tree.is_function(node)).unwrap();
+            let value = tree
+                .nodes()
+                .find(|&node| tree.kind(node) == "VariableDeclarator")
+                .and_then(|node| tree.child(node, "init"))
+                .unwrap();
+            normalizer.potential_suite_rows(&[function]);
+            assert!(normalizer.row_scalar(value).is_none(), "{declaration}");
+            assert_eq!(
+                normalizer.row_scalar_potential(value),
+                expected,
+                "{declaration}"
+            );
+        });
+    }
+}
+
 /// One root function permits its own registrations, binds its inputs and leaves other roots opaque.
 #[test]
 fn invocation_boundaries_preserve_normal_and_trace_dimensions() {

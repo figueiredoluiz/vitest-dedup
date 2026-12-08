@@ -38,11 +38,15 @@ for different responses.
 
 - `=reads` counts only causes meaning the project could not be fully read: unreadable, oversized or
   partially read files, undetermined config, tests whose context could not be resolved,
-  and [missing prerequisites](#missing-prerequisites).
+  unverified rows skipped by the table expansion allowance, and
+  [missing prerequisites](#missing-prerequisites).
 - `=limits` counts only the analyzer's own bounded work being capped: rule comparison and coverage
-  budgets, the hook-scan budget, the binding allowance for enabled trace rules, the memory
-  budget, and truncated findings. When the [conditions above](#what-incomplete-means) set
-  `bindingScanExhausted`, it counts for `=any` and `=limits` and leaves `=reads` unaffected.
+  budgets, the hook-scan budget, the binding allowance for enabled trace rules, the per-file table
+  expansion allowance, the memory budget, and truncated findings. When the
+  [conditions above](#what-incomplete-means) set `bindingScanExhausted`, it counts for `=any` and
+  `=limits` and leaves `=reads` unaffected. Exhausting the table allowance sets
+  `tableExpansionExhausted`. Skipped rows have unverified inputs, so that uncertainty also counts
+  for `=reads`. The remaining ordinary tests in the file can still produce findings.
 
 The value needs the `=`; with a space, `reads` would be read as the path.
 

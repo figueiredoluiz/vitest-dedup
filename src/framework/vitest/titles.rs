@@ -73,6 +73,9 @@ pub(super) fn render_values(
     mode: TitleMode,
     formatting: Formatting,
 ) -> Option<String> {
+    if !pattern_possible(pattern, !matches!(arguments.first(), Some(None))) {
+        return None;
+    }
     let render =
         |inspect, vitest3| render_form(pattern, arguments, fields, index, mode, inspect, vitest3);
     match formatting {
@@ -85,6 +88,25 @@ pub(super) fn render_values(
         }
         Formatting::Unmeasured => (!pattern.contains(['%', '$'])).then(|| render(false, false))?,
     }
+}
+
+/// A positional placeholder consumes the next argument in the existing renderer.
+fn positional(directive: char) -> bool {
+    matches!(directive, 's' | 'd' | 'i' | 'f' | 'j' | 'o')
+}
+
+/// Independent pattern and row-shape refusals cannot be repaired by supplying field values.
+pub(super) fn pattern_possible(pattern: &str, positional_value: bool) -> bool {
+    pattern.len() <= MAX_TEXT_BYTES
+        && !pattern
+            .as_bytes()
+            .windows(2)
+            .any(|pair| matches!(pair, b"%%" | b"%O" | b"%c"))
+        && (positional_value
+            || !pattern
+                .chars()
+                .zip(pattern.chars().skip(1))
+                .any(|(prefix, directive)| prefix == '%' && positional(directive)))
 }
 
 /// [`render_values`] in one form: `inspect` is how Vitest 3 and 4 interpolate `$` and `%o`;
@@ -111,9 +133,6 @@ fn render_form(
             )
         })
     {
-        return None;
-    }
-    if pattern.len() > MAX_TEXT_BYTES || pattern.contains("%%") {
         return None;
     }
     // Substituted first, so these can spell a `$` key.
@@ -144,8 +163,7 @@ fn render_form(
         if c == '%' && position + 1 < chars.len() {
             let directive = chars[position + 1];
             let rendered = match directive {
-                'O' | 'c' => return None,
-                's' | 'd' | 'i' | 'f' | 'j' | 'o' => {
+                directive if positional(directive) => {
                     let argument = match arguments.get(cursor) {
                         Some(value) => Some(value.as_ref()?),
                         None if vitest3 => return None,

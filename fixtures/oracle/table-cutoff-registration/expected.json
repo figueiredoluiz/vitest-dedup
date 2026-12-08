@@ -1,0 +1,305 @@
+{
+  "files": {
+    "unknown-middle.test.ts": { "tasks": 38, "wrapperSites": [], "next": { "reasons": ["unresolved-context"], "testsExcluded": 6 } },
+    "deferred-conflict.test.ts": { "tasks": 12, "wrapperSites": [], "next": {} },
+    "deferred-unary.test.ts": { "tasks": 12, "wrapperSites": [], "next": {} },
+    "own-pattern.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "deferred-kind.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "ancestor-pattern.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "unknown-prefix.test.ts": {
+      "tasks": 38,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 6 }
+    },
+    "tagged-inherited.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 3 }
+    },
+    "ordinary-collection.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "tagged-empty-callback.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "empty-inner-frames.test.ts": {
+      "tasks": 14,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "wrapper-work.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "one-comparable-row.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "null-comparison.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "member-input-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "binary-input-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "header-continuation.test.ts": {
+      "tasks": 8,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "nested-jump-completion.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 1 }
+    },
+    "own-input-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "iteration-suffix.test.ts": {
+      "tasks": 8,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "prefix-title-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "body-weight.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {
+        "reasons": ["order-dependent-state"],
+        "testsExcluded": 3
+      }
+    },
+    "preceding-statement.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "static-input-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "unknown-parent-population.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 2
+      }
+    },
+    "comparison-selection.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "transparent-callee.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "nested-frame-cutoffs.test.ts": {
+      "tasks": 36,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "loop-operands.test.ts": {
+      "tasks": 20,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "local-proof-cutoff.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "frame-context-cutoffs.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "frame-cutoffs.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "context-cutoffs.test.ts": {
+      "tasks": 8,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "singleton.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "operands.test.ts": {
+      "tasks": 8,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 4
+      }
+    },
+    "unread-child.test.ts": {
+      "tasks": 26,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 2
+      }
+    },
+    "empty-comparisons.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 2
+      }
+    },
+    "invalid-tagged.test.ts": {
+      "tasks": 10,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "hooks.test.ts": {
+      "tasks": 6,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "unread-parent.test.ts": {
+      "tasks": 20,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 6
+      }
+    },
+    "conditional.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 6
+      }
+    },
+    "loop-exits.test.ts": {
+      "tasks": 20,
+      "wrapperSites": [],
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 3 }
+    },
+    "oversized-child.test.ts": {
+      "tasks": 26,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "nested-comparisons.test.ts": {
+      "tasks": 17,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "concise-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "partial-child.test.ts": {
+      "tasks": 13,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "comparison-reservation.test.ts": {
+      "tasks": 20,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "tagged-weight.test.ts": {
+      "tasks": 8,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "unresolved-context"
+        ],
+        "testsExcluded": 3
+      }
+    },
+    "sparse-comparison.test.ts": {
+      "tasks": 12,
+      "wrapperSites": [],
+      "next": {}
+    }
+  },
+  "knownTitles": [
+    {
+      "path": "invalid-tagged.test.ts",
+      "kind": "missing-test",
+      "item": "suite 1 > row 3",
+      "reason": "Unsupported tagged-table separators leave part of the row population unread.",
+      "waitsOn": "explicit population uncertainty for unsupported tagged tables"
+    },
+    {
+      "path": "invalid-tagged.test.ts",
+      "kind": "missing-test",
+      "item": "suite 2 > row 1",
+      "reason": "Unsupported tagged-table separators leave part of the row population unread.",
+      "waitsOn": "explicit population uncertainty for unsupported tagged tables"
+    },
+    {
+      "path": "invalid-tagged.test.ts",
+      "kind": "missing-test",
+      "item": "suite 2 > row 2",
+      "reason": "Unsupported tagged-table separators leave part of the row population unread.",
+      "waitsOn": "explicit population uncertainty for unsupported tagged tables"
+    },
+    {
+      "path": "invalid-tagged.test.ts",
+      "kind": "missing-test",
+      "item": "suite 2 > row 3",
+      "reason": "Unsupported tagged-table separators leave part of the row population unread.",
+      "waitsOn": "explicit population uncertainty for unsupported tagged tables"
+    }
+  ]
+}

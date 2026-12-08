@@ -9,6 +9,7 @@ impl HeapBytes for Exclusion {
         match self {
             Self::RegisteredInsideFunction
             | Self::UnprovedTableRow
+            | Self::TableCaseLimit
             | Self::UnprovedSuiteRow
             | Self::UnprovedRepeatCount
             | Self::UnprovedLoopPopulation
@@ -63,6 +64,7 @@ impl HeapBytes for TestCase {
             bodyless,
             benchmark,
             iterations,
+            table_instances,
             exclusion,
             // An inline `Copy` enum: no heap bytes.
             unsupported: _,
@@ -95,6 +97,7 @@ impl HeapBytes for TestCase {
             bodyless.heap_bytes(),
             benchmark.heap_bytes(),
             iterations.heap_bytes(),
+            table_instances.heap_bytes(),
             exclusion.heap_bytes(),
         ]
         .into_iter()
@@ -194,6 +197,7 @@ impl Engine {
             tests,
             eligible,
             unresolved,
+            table_expansion_exhausted,
             empty_tables,
             containers,
             sites,
@@ -211,6 +215,8 @@ impl Engine {
             diagnostics,
             binding_work,
             diagnostic_binding_work,
+            tables: _,
+            diagnostic_tables: _,
         } = run;
         EngineBytes {
             cases: retained.cases.saturating_add(
@@ -255,6 +261,7 @@ impl Engine {
                 .heap_bytes()
                 .saturating_add(eligible.heap_bytes())
                 .saturating_add(unresolved.heap_bytes())
+                .saturating_add(table_expansion_exhausted.heap_bytes())
                 .saturating_add(empty_tables.heap_bytes())
                 .saturating_add(containers.heap_bytes())
                 .saturating_add(diagnostics.heap_bytes())

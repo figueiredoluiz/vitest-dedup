@@ -28,6 +28,12 @@ pub struct TableRow {
     pub value: Row,
 }
 
+/// A proved table either supplies its rows or exceeds the caller's remaining allowance.
+enum TableRead {
+    Rows(Vec<TableRow>),
+    OverLimit(usize),
+}
+
 /// What a registration's options say about whether it is expected to fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expected {
@@ -82,6 +88,13 @@ pub struct Modifiers {
     pub fails: bool,
     /// The rows of a table the chain carries, when the file spells it out.
     pub rows: Option<Vec<TableRow>>,
+    /// The proven literal-array source and whether its array rows spread their cells.
+    /// Retained by count-only reads so bounded consumers can inspect one row at a time.
+    pub array_rows: Option<(NodeId, bool)>,
+    /// Whether the proved table supplies named fields from a tagged template.
+    pub tagged_fields: bool,
+    /// Validated tagged header keys, retained even when row payloads exceed the allowance.
+    pub tagged_headers: Vec<String>,
     /// Whether those rows reach the callback whole.
     pub whole_rows: bool,
     /// Whether the chain keeps the test from running (`skip`, `todo`), the way a report marks a
@@ -91,6 +104,17 @@ pub struct Modifiers {
     pub conditional_may_skip: bool,
     /// Whether the chain focuses the test (`only`), which overrides its own `skip` or `todo`.
     pub focus: bool,
+}
+
+impl Modifiers {
+    /// Retain the table proof separately from the outcome of materializing its rows.
+    fn set_table(&mut self, table: TableRead, whole: bool, over_limit: &mut Option<usize>) {
+        self.whole_rows = whole;
+        match table {
+            TableRead::Rows(rows) => self.rows = Some(rows),
+            TableRead::OverLimit(count) => *over_limit = Some(count),
+        }
+    }
 }
 
 /// Whether a chain member changes only how a test is scheduled.
@@ -128,9 +152,29 @@ impl Normalizer<'_> {
     /// The modifiers of a registration whose callee is `callee`, which registers through the
     /// test-function member `member` when the inventory recorded one ([`crate::inventory::Site::member`]).
     pub fn modifiers(&mut self, callee: NodeId, member: Option<NodeId>) -> Modifiers {
+        self.modifiers_with_row_limit(callee, member, usize::MAX).0
+    }
+
+    /// Reads scheduling flags, chain identity and empty tables without materializing nonempty rows.
+    pub(crate) fn modifiers_without_row_values(
+        &mut self,
+        callee: NodeId,
+        member: Option<NodeId>,
+    ) -> Modifiers {
+        self.modifiers_with_row_limit(callee, member, 0).0
+    }
+
+    /// Reads chain modifiers and returns the known row count of a table refused by the allowance.
+    pub(crate) fn modifiers_with_row_limit(
+        &mut self,
+        callee: NodeId,
+        member: Option<NodeId>,
+        max_rows: usize,
+    ) -> (Modifiers, Option<usize>) {
         let tree = self.tree;
         let dialect = self.setting.dialect;
         let mut modifiers = Modifiers::default();
+        let mut over_limit = None;
         let mut steps = Vec::new();
         // Where the table's `(rows)` and member sit in `steps`, which is built innermost last.
         let mut table_at = None;
@@ -185,17 +229,25 @@ impl Normalizer<'_> {
                                 .and_then(|name| dialect.chain_member(name));
                             match member {
                                 Some(Chain::Table(form)) => self
-                                    .table_rows(tree.inner(*table), form)
-                                    .map(|rows| (rows, form == TableRows::Whole)),
+                                    .table_rows(tree.inner(*table), form, max_rows)
+                                    .map(|(rows, spread)| {
+                                        (
+                                            rows,
+                                            form == TableRows::Whole,
+                                            (tree.inner(*table), spread),
+                                        )
+                                    }),
                                 _ => None,
                             }
                         }
                         _ => None,
                     };
                     match table {
-                        Some((rows, whole_rows)) => {
-                            modifiers.rows = Some(rows);
-                            modifiers.whole_rows = whole_rows;
+                        Some((rows, whole_rows, source)) => {
+                            modifiers.tagged_fields = false;
+                            modifiers.tagged_headers.clear();
+                            modifiers.array_rows = Some(source);
+                            modifiers.set_table(rows, whole_rows, &mut over_limit);
                             steps.push("(rows)".to_owned());
                             table_at = Some(steps.len());
                         }
@@ -211,9 +263,11 @@ impl Normalizer<'_> {
                     current = callee;
                 }
                 "TaggedTemplateExpression" => {
-                    if let Some(rows) = self.tagged_rows(current) {
-                        modifiers.rows = Some(rows);
-                        modifiers.whole_rows = true;
+                    if let Some((rows, fields, headers)) = self.tagged_rows(current, max_rows) {
+                        modifiers.array_rows = None;
+                        modifiers.tagged_fields = fields;
+                        modifiers.tagged_headers = headers;
+                        modifiers.set_table(rows, true, &mut over_limit);
                         steps.push("(rows)".to_owned());
                         table_at = Some(steps.len());
                         current = tree.inner(
@@ -255,7 +309,7 @@ impl Normalizer<'_> {
             .join(".");
         steps.reverse();
         modifiers.chain = steps.join(".");
-        modifiers
+        (modifiers, over_limit)
     }
 
     /// The options a registration passes besides its title and callback that change what it
@@ -422,58 +476,92 @@ impl Normalizer<'_> {
 
     /// The rows of a table literal: a spreading table spreads array rows when every row is one,
     /// a whole-row table never does. Outer holes register nothing; spreads remain unreadable.
-    fn table_rows(&self, table: NodeId, form: TableRows) -> Option<Vec<TableRow>> {
+    fn table_rows(
+        &self,
+        table: NodeId,
+        form: TableRows,
+        max_rows: usize,
+    ) -> Option<(TableRead, bool)> {
         let tree = self.tree;
-        let rows: Vec<(usize, NodeId)> = tree
-            .list(table, "elements")
-            .into_iter()
+        let mut spread = form == TableRows::Spread;
+        let mut count = 0;
+        for row in tree.list_entries(table, "elements").flatten() {
+            if tree.kind(row) == "SpreadElement" {
+                return None;
+            }
+            spread = spread && tree.kind(tree.inner(row)) == "ArrayExpression";
+            count += 1;
+        }
+        let plain_cell =
+            |cell: Option<NodeId>| cell.filter(|cell| tree.kind(*cell) != "SpreadElement");
+        // Complete the shape proof before allocating even the first row payload.
+        if spread {
+            for row in tree.list_entries(table, "elements").flatten() {
+                if tree
+                    .list_entries(tree.inner(row), "elements")
+                    .any(|cell| plain_cell(cell).is_none())
+                {
+                    return None;
+                }
+            }
+        }
+        if count > max_rows {
+            return Some((TableRead::OverLimit(count), spread));
+        }
+        #[cfg(test)]
+        self.materialized_table_rows
+            .set(self.materialized_table_rows.get() + count);
+        let rows = tree
+            .list_entries(table, "elements")
             .enumerate()
             .filter_map(|(index, row)| row.map(|row| (index, row)))
-            .map(|(index, row)| (tree.kind(row) != "SpreadElement").then_some((index, row)))
-            .collect::<Option<_>>()?;
-        let spread = form == TableRows::Spread
-            && rows
-                .iter()
-                .all(|(_, row)| tree.kind(tree.inner(*row)) == "ArrayExpression");
-        rows.into_iter()
             .map(|(index, row)| {
-                let inner = tree.inner(row);
-                let value = match tree.kind(inner) {
-                    "ArrayExpression" if spread => tree
-                        .list(inner, "elements")
-                        .into_iter()
-                        .map(|cell| cell.filter(|cell| tree.kind(*cell) != "SpreadElement"))
-                        .collect::<Option<_>>()
-                        .map(Row::Spread),
-                    "ObjectExpression" => {
-                        let properties = tree
-                            .list(inner, "properties")
-                            .into_iter()
-                            .map(|property| {
-                                let property = property?;
-                                let plain = tree.kind(property) == "Property"
-                                    && !tree.flag(property, "computed")
-                                    && !tree.flag(property, "method")
-                                    && tree.text(property, "kind") == Some("init");
-                                // `__proto__:` sets the prototype a missing key is read from.
-                                let name = property_name(tree, property)?;
-                                if !plain || name == "__proto__" {
-                                    return None;
-                                }
-                                Some((name.to_owned(), tree.child(property, "value")?))
-                            })
-                            .collect::<Option<_>>();
-                        Some(Row::Whole(row, properties))
-                    }
-                    _ => Some(Row::Whole(row, None)),
-                }?;
+                let value = self.literal_table_row(row, spread)?;
                 Some(TableRow { index, value })
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        Some((TableRead::Rows(rows), spread))
     }
 
-    /// Reads only framework tagged tables whose rows are interpolation-only and rectangular.
-    fn tagged_rows(&self, tagged: NodeId) -> Option<Vec<TableRow>> {
+    /// Construct one row from the same proven literal-array layout as full materialization.
+    pub(crate) fn literal_table_row(&self, row: NodeId, spread: bool) -> Option<Row> {
+        let tree = self.tree;
+        let inner = tree.inner(row);
+        match tree.kind(inner) {
+            "ArrayExpression" if spread => tree
+                .list_entries(inner, "elements")
+                .map(|cell| cell.filter(|&cell| tree.kind(cell) != "SpreadElement"))
+                .collect::<Option<_>>()
+                .map(Row::Spread),
+            "ObjectExpression" => {
+                let properties = tree
+                    .list_entries(inner, "properties")
+                    .map(|property| {
+                        let property = property?;
+                        let plain = tree.kind(property) == "Property"
+                            && !tree.flag(property, "computed")
+                            && !tree.flag(property, "method")
+                            && tree.text(property, "kind") == Some("init");
+                        let name = property_name(tree, property)?;
+                        // `__proto__:` sets the prototype a missing key is read from.
+                        if !plain || name == "__proto__" {
+                            return None;
+                        }
+                        Some((name.to_owned(), tree.child(property, "value")?))
+                    })
+                    .collect::<Option<_>>();
+                Some(Row::Whole(row, properties))
+            }
+            _ => Some(Row::Whole(row, None)),
+        }
+    }
+
+    /// Read a string-only or rectangular tagged table, retaining whether it supplies named fields.
+    fn tagged_rows(
+        &self,
+        tagged: NodeId,
+        max_rows: usize,
+    ) -> Option<(TableRead, bool, Vec<String>)> {
         let tree = self.tree;
         let tag = tree.inner(tree.child(tagged, "tag")?);
         if tree.kind(tag) != "MemberExpression" || tree.flag(tag, "computed") {
@@ -487,8 +575,8 @@ impl Normalizer<'_> {
             return None;
         }
         let quasi = tree.child(tagged, "quasi")?;
-        let quasis = tree.list(quasi, "quasis");
-        let expressions = tree.list(quasi, "expressions");
+        let mut quasis = tree.list_entries(quasi, "quasis");
+        let expressions = tree.list_entries(quasi, "expressions");
         let text = |node| {
             let crate::lang::Field::Object(fields) = tree.field_of(node, "value") else {
                 return None;
@@ -502,13 +590,23 @@ impl Normalizer<'_> {
                     _ => None,
                 })
         };
-        let first = text(quasis.first().copied()??)?;
-        if expressions.is_empty() {
+        let first = text(quasis.next()??)?;
+        if expressions.len() == 0 {
             return (first.len() <= 65_536).then(|| {
-                vec![TableRow {
-                    index: 0,
-                    value: Row::Whole(quasi, None),
-                }]
+                if max_rows == 0 {
+                    return (TableRead::OverLimit(1), false, Vec::new());
+                }
+                #[cfg(test)]
+                self.materialized_table_rows
+                    .set(self.materialized_table_rows.get() + 1);
+                (
+                    TableRead::Rows(vec![TableRow {
+                        index: 0,
+                        value: Row::Whole(quasi, None),
+                    }]),
+                    false,
+                    Vec::new(),
+                )
             });
         }
         // Vitest strips ASCII spaces only; other whitespace can be part of the actual key.
@@ -543,34 +641,56 @@ impl Normalizer<'_> {
                 .len()
                 != headers.len()
             || !expressions.len().is_multiple_of(headers.len())
-            || quasis.len() != expressions.len() + 1
+            || quasis.len() != expressions.len()
         {
             return None;
         }
-        let mut rows = Vec::new();
-        for (index, cells) in expressions.chunks(headers.len()).enumerate() {
-            let mut fields = Vec::new();
-            for (column, cell) in cells.iter().enumerate() {
-                let cell = (*cell)?;
-                let separator = text(quasis[index * headers.len() + column + 1]?)?;
-                let last = column + 1 == headers.len();
-                if (!last && separator.trim() != "|") || (last && !separator.trim().is_empty()) {
-                    return None;
-                }
-                if last
-                    && index * headers.len() + column + 1 < expressions.len()
-                    && !separator.contains('\n')
-                {
-                    return None;
-                }
-                fields.push((headers[column].to_owned(), cell));
+        let count = expressions.len() / headers.len();
+        let cells = expressions.len();
+        // Validate every cell and separator before any row payload is allocated.
+        for (index, (cell, separator)) in expressions.zip(quasis).enumerate() {
+            cell?;
+            let separator = text(separator?)?;
+            let last = (index + 1).is_multiple_of(headers.len());
+            if (!last && separator.trim() != "|") || (last && !separator.trim().is_empty()) {
+                return None;
             }
-            rows.push(TableRow {
-                index,
-                value: Row::Fields(fields),
-            });
+            if last && index + 1 < cells && !separator.contains('\n') {
+                return None;
+            }
         }
-        Some(rows)
+        if count > max_rows {
+            return Some((
+                TableRead::OverLimit(count),
+                true,
+                headers.into_iter().map(str::to_owned).collect(),
+            ));
+        }
+        #[cfg(test)]
+        self.materialized_table_rows
+            .set(self.materialized_table_rows.get() + count);
+        let mut expressions = tree.list_entries(quasi, "expressions").flatten();
+        let rows = (0..count)
+            .map(|index| TableRow {
+                index,
+                value: Row::Fields(
+                    headers
+                        .iter()
+                        .map(|header| {
+                            (
+                                (*header).to_owned(),
+                                expressions.next().expect("validated tagged cell"),
+                            )
+                        })
+                        .collect(),
+                ),
+            })
+            .collect();
+        Some((
+            TableRead::Rows(rows),
+            true,
+            headers.into_iter().map(str::to_owned).collect(),
+        ))
     }
 
     /// Binds a callback's parameters to one row's cells, with whether every parameter is bound;
@@ -614,29 +734,18 @@ impl Normalizer<'_> {
                 {
                     return None;
                 }
-                let Some(&parameter) = parameters.first() else {
-                    return Some((bound, true));
-                };
-                if tree.kind(parameter) != "ObjectPattern" {
-                    return None;
-                }
-                for property in tree.list(parameter, "properties").into_iter().flatten() {
-                    if tree.kind(property) != "Property" || tree.flag(property, "computed") {
-                        return None;
-                    }
-                    let binding = tree.child(property, "value")?;
-                    if tree.kind(binding) != "Identifier" {
-                        return None;
-                    }
-                    let key = property_name(tree, property)?;
-                    let symbol = self.immutable_parameter(binding)?;
-                    let value = match properties.iter().find(|(name, _)| name == key) {
-                        Some((_, node)) => self.cell(symbol, *node, structural)?,
-                        None if OBJECT_PROTOTYPE.contains(&key) => return None,
-                        None => undefined(),
-                    };
-                    bound.insert(symbol, value);
-                }
+                self.tagged_bindings(
+                    parameters,
+                    |key| properties.iter().any(|(name, _)| name == key),
+                    |normalizer, key, symbol| {
+                        let value = match properties.iter().find(|(name, _)| name == key) {
+                            Some((_, node)) => normalizer.cell(symbol, *node, structural)?,
+                            None => undefined(),
+                        };
+                        bound.insert(symbol, value);
+                        Some(())
+                    },
+                )?;
             }
             Row::Spread(cells) => {
                 for (index, &parameter) in parameters.iter().enumerate() {
@@ -685,6 +794,51 @@ impl Normalizer<'_> {
         }
         let every = matches!(row, Row::Spread(_)) || parameters.len() <= 1;
         Some((bound, every))
+    }
+
+    /// Check a tagged callback before its table cells have been materialized.
+    pub(crate) fn accepts_tagged_parameters(
+        &mut self,
+        parameters: &[NodeId],
+        headers: &[String],
+    ) -> bool {
+        self.tagged_bindings(
+            parameters,
+            |key| headers.iter().any(|name| name == key),
+            |_, _, _| Some(()),
+        )
+        .is_some()
+    }
+
+    /// Visit the callback's field bindings using only its owned parameter pattern.
+    fn tagged_bindings(
+        &mut self,
+        parameters: &[NodeId],
+        owns: impl Fn(&str) -> bool,
+        mut visit: impl FnMut(&mut Self, &str, SymbolId) -> Option<()>,
+    ) -> Option<()> {
+        let tree = self.tree;
+        let Some(&parameter) = parameters.first() else {
+            return Some(());
+        };
+        if tree.kind(parameter) != "ObjectPattern" {
+            return None;
+        }
+        for property in tree.list_entries(parameter, "properties").flatten() {
+            if tree.kind(property) != "Property" || tree.flag(property, "computed") {
+                return None;
+            }
+            let binding = tree.child(property, "value")?;
+            if tree.kind(binding) != "Identifier" {
+                return None;
+            }
+            let key = property_name(tree, property)?;
+            if OBJECT_PROTOTYPE.contains(&key) && !owns(key) {
+                return None;
+            }
+            visit(self, key, self.immutable_parameter(binding)?)?;
+        }
+        Some(())
     }
 
     /// The parameter's symbol when it is [`proof::Immutable`], so every read sees the row's value.

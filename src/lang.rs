@@ -23,7 +23,7 @@ pub mod text;
 mod tree;
 
 pub use completion::completes_inertly;
-pub(crate) use completion::{primitive, selected_module_expression};
+pub(crate) use completion::{fresh_loop_binding, primitive, selected_module_expression};
 pub use resolve::{
     classify_tsconfig_gap, confinement_refusals, manifest_refusals, resolve, resolve_file,
     take_confinement_refusal, take_manifest_refusal, take_package_gaps, take_tsconfig_gaps,

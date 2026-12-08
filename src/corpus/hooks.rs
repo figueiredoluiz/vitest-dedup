@@ -71,12 +71,13 @@ fn table_rows(
         .filter(|site| site.kind == SiteKind::Registers(Registers::Suite))
         .filter_map(|site| Some((site, tree.child(site.node, "callee")?)))
     {
-        let modifiers = normalizer.modifiers(callee, members.get(&site.node).copied());
+        let (modifiers, count) =
+            normalizer.modifiers_with_row_limit(callee, members.get(&site.node).copied(), 0);
         // `untabled` holds every chain step outside the table; a bare table leaves only the
         // registration's root, and an inert member (`skip`, `todo`) never runs.
-        let proof = match modifiers.rows {
-            Some(rows) if !modifiers.inert && modifiers.untabled.split('.').count() <= 1 => {
-                if rows.is_empty() {
+        let proof = match count.or_else(|| modifiers.rows.as_ref().map(Vec::len)) {
+            Some(count) if !modifiers.inert && modifiers.untabled.split('.').count() <= 1 => {
+                if count == 0 {
                     TableRows::Empty
                 } else {
                     TableRows::Populated
@@ -407,4 +408,64 @@ fn inert_registration_arguments(
                     && normalizer.hook_registration_inert(arg)
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hook population proofs never allocate rows, including repeated reads of large tables.
+    #[test]
+    fn hook_population_reads_do_not_materialize_table_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hooks.test.ts");
+        let owned = include_str!("../../fixtures/oracle/table-cutoff-registration/hooks.test.ts");
+        for count in [0, 1, 128] {
+            let rows = std::iter::repeat_n("1", count)
+                .collect::<Vec<_>>()
+                .join(",");
+            let source = owned.replace("[1, 2]", &format!("[{rows}]"));
+            let parsed = crate::lang::parse(&path, &source).unwrap();
+            let dialect = &crate::framework::vitest::DIALECT;
+            let found = crate::inventory::inventory(
+                &path,
+                &source,
+                &parsed,
+                crate::inventory::Setting {
+                    dialect,
+                    globals: false,
+                    root: root.path(),
+                    major: crate::framework::Formatting::Vitest5,
+                },
+                &mut crate::inventory::Modules::default(),
+            );
+            let structure = Structure::of(&parsed, &found);
+            let exports = crate::normal::Exports::default();
+            let mut normalizer = Normalizer::new(
+                &path,
+                &parsed,
+                crate::normal::Setting {
+                    dialect,
+                    root: root.path(),
+                    exports: &exports,
+                    formatting: crate::framework::Formatting::Vitest5,
+                },
+                &structure,
+            );
+            for _ in 0..2 {
+                let (tables, dead) = table_rows(&found, &structure, &parsed, &mut normalizer);
+                assert_eq!(tables.len(), 1);
+                assert_eq!(dead.len(), usize::from(count == 0));
+                assert_eq!(
+                    *tables.values().next().unwrap(),
+                    if count == 0 {
+                        TableRows::Empty
+                    } else {
+                        TableRows::Populated
+                    }
+                );
+                assert_eq!(normalizer.materialized_table_rows.get(), 0, "{count}");
+            }
+        }
+    }
 }

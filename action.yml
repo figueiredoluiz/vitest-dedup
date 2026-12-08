@@ -52,7 +52,8 @@ inputs:
     description: >-
       Fail when the analysis could not fully cover the discovered corpus. "true" (or "any")
       counts every cause; "reads" only causes meaning the analyzed project could not be fully
-      read; "limits" only the analyzer's own bounded work being capped.
+      read; "limits" only the analyzer's own bounded work being capped. Unverified rows skipped
+      by a table expansion allowance count for both "reads" and "limits".
     default: "false"
   baseline:
     description: >-

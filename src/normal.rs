@@ -12,6 +12,8 @@ mod hooks;
 pub(crate) use form::{MAX_CLASS_RENDER_BYTES, UNSCOPED_PRIVATE};
 mod identity;
 mod population;
+#[cfg(test)]
+pub(crate) use population::JUMP_SCANS;
 pub(crate) mod row_identity;
 mod row_values;
 mod rows;
@@ -452,8 +454,13 @@ impl InvocationValue {
 
 /// Normalizes the nodes of one module.
 pub struct Normalizer<'s> {
+    /// Actual row materialization, observed independently of count-only reads in resource tests.
+    #[cfg(test)]
+    pub(crate) materialized_table_rows: std::cell::Cell<usize>,
     /// Proven enclosing suite-row inputs, keyed only by this module's symbols.
     row_values: HashMap<SymbolId, crate::lang::Scalar>,
+    /// Immutable parent table parameters eligible for later frame substitution.
+    potential_row_bindings: HashSet<SymbolId>,
     /// Import setup safety is independent of which scalar or suite row is read first.
     scalar_imports_safe: Option<bool>,
     path: &'s Path,
@@ -508,7 +515,10 @@ impl<'s> Normalizer<'s> {
         structure: &'s Structure,
     ) -> Self {
         Self {
+            #[cfg(test)]
+            materialized_table_rows: std::cell::Cell::new(0),
             row_values: HashMap::new(),
+            potential_row_bindings: HashSet::new(),
             scalar_imports_safe: None,
             path,
             tree: &parsed.tree,
