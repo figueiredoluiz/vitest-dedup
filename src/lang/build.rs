@@ -14,8 +14,14 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// The early-error checker walks ancestors, so only run it on small module-load candidates.
-const MAX_MODULE_SYNTAX_NODES: usize = 1024;
+/// Preserve the original admission for small module-syntax candidates.
+const SMALL_MODULE_SYNTAX_NODES: usize = 1024;
+/// Bound width-dependent checker work independently of ancestor walks.
+const MAX_MODULE_SYNTAX_NODES: usize = 4096;
+/// Larger candidates must fit node, ancestor and repeated-list visits before syntax checking.
+const MAX_MODULE_SYNTAX_WORK: usize = 65_536;
+/// Pairwise name diagnostics cost at most the square of this total UTF-8 byte allowance.
+const MAX_MODULE_SYNTAX_NAME_BYTES: usize = 1024;
 
 /// Parses `source` and builds its owned tree and scopes.
 pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
@@ -40,7 +46,7 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
     // Vite's default transform skips .cts. The default parse leaves regex patterns unchecked.
     let check_module_syntax = parsed.diagnostics.is_empty()
         && path.extension().and_then(|extension| extension.to_str()) != Some("cts")
-        && tree.nodes().nth(MAX_MODULE_SYNTAX_NODES).is_none()
+        && module_syntax_within_budget(&tree, program.source_type)
         && tree.nodes().all(|node| match tree.kind(node) {
             "ImportDeclaration"
             | "ExportAllDeclaration"
@@ -63,6 +69,7 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
     let mut bare_imports = Vec::new();
     let module_syntax_proved = check_module_syntax
         && checked.diagnostics.is_empty()
+        && module_syntax_scopes_proved(&tree, &checked.semantic)
         && program.body.iter().all(|statement| match statement {
             Statement::ImportDeclaration(import) => {
                 if import.specifiers.is_none() {
@@ -91,7 +98,82 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         jsx_imports,
         parse_errors: parsed.diagnostics.len(),
         module_syntax_proved,
+        #[cfg(test)]
+        syntax_check_attempted: check_module_syntax,
         bare_imports,
+    })
+}
+
+/// Wider syntax evidence needs module grammar without TypeScript declaration merging.
+fn module_syntax_scopes_proved(tree: &Tree, semantic: &Semantic<'_>) -> bool {
+    if tree.nodes().nth(SMALL_MODULE_SYNTAX_NODES).is_none() {
+        return true;
+    }
+    let scoping = semantic.scoping();
+    semantic.source_type().is_module()
+        && scoping
+            .symbol_ids()
+            .all(|symbol| scoping.symbol_redeclarations(symbol).is_empty())
+}
+
+/// Bound the early-error checker's input without refusing shallow modules solely for width.
+/// The preflight stops when its allowance runs out and retains no per-node state.
+fn module_syntax_within_budget(tree: &Tree, source_type: SourceType) -> bool {
+    if tree.nodes().nth(SMALL_MODULE_SYNTAX_NODES).is_none() {
+        return true;
+    }
+    let width = tree.nodes().take(MAX_MODULE_SYNTAX_NODES + 1).count();
+    if width > MAX_MODULE_SYNTAX_NODES || !source_type.is_module() {
+        return false;
+    }
+    let mut work = MAX_MODULE_SYNTAX_WORK;
+    let mut names = MAX_MODULE_SYNTAX_NAME_BYTES;
+    tree.nodes().all(|node| {
+        // TypeScript's semantic checks do not validate runtime export uniqueness.
+        if source_type.is_typescript()
+            && matches!(
+                tree.kind(node),
+                "ExportNamedDeclaration"
+                    | "ExportDefaultDeclaration"
+                    | "ExportAllDeclaration"
+                    | "TSExportAssignment"
+            )
+            && !tree.erased_declaration(node)
+        {
+            return false;
+        }
+        // Each site can rescan parameters, statements or class elements; width bounds each.
+        if tree.text(node, "directive").is_some()
+            || matches!(
+                tree.kind(node),
+                "TSModuleDeclaration" | "TSQualifiedName" | "PrivateIdentifier"
+            )
+        {
+            let Some(left) = work.checked_sub(width) else {
+                return false;
+            };
+            work = left;
+        }
+        // These unsupported modifiers can copy their type's source into each diagnostic.
+        if matches!(
+            tree.kind(node),
+            "TSJSDocNullableType" | "TSJSDocNonNullableType" | "TSJSDocUnknownType"
+        ) {
+            return false;
+        }
+        if let Some(name) = tree.text(node, "name") {
+            let Some(left) = names.checked_sub(name.len()) else {
+                return false;
+            };
+            names = left;
+        }
+        std::iter::once(node).chain(tree.ancestors(node)).all(|_| {
+            if work == 0 {
+                return false;
+            }
+            work -= 1;
+            true
+        })
     })
 }
 
