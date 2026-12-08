@@ -237,16 +237,22 @@ fn operand_completion_keeps_unchecked_regexes_uncertain() {
 #[test]
 fn operand_completion_supports_bounded_shallow_modules() {
     for count in [512, 1024] {
-        let source = format!(
-            "import {{}} from 'vitest';{}const value=1",
-            "0;".repeat(count)
-        );
-        let parsed = parse_clean("proof.js", &source);
-        assert!(parsed.module_syntax_proved);
-        assert_eq!(
-            OperandProof::new(&parsed, usize::MAX).value(initializer(&parsed, "value"), &mut 4096),
-            OperandCompletion::Proved
-        );
+        for (path, tail) in [
+            ("proof.js", "const value=1"),
+            (
+                "proof.ts",
+                "interface Item{};declare const erased:number;const value=1",
+            ),
+        ] {
+            let source = format!("import {{}} from 'vitest';{}{tail}", "0;".repeat(count));
+            let parsed = parse_clean(path, &source);
+            assert!(parsed.module_syntax_proved);
+            assert_eq!(
+                OperandProof::new(&parsed, usize::MAX)
+                    .value(initializer(&parsed, "value"), &mut 4096),
+                OperandCompletion::Proved
+            );
+        }
     }
 }
 
@@ -483,14 +489,6 @@ fn larger_module_syntax_keeps_binding_completion_separate() {
             OperandCompletion::Proved
         );
     }
-    let source =
-        shallow_strict_source("interface Item{};declare const erased:number;const value=1");
-    let parsed = parse_clean("proof.ts", &source);
-    assert!(parsed.module_syntax_proved);
-    assert_eq!(
-        OperandProof::new(&parsed, usize::MAX).value(initializer(&parsed, "value"), &mut 4096),
-        OperandCompletion::Proved
-    );
 }
 
 /// A wide module shared by independent syntax and resource properties.
