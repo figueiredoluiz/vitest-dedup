@@ -848,6 +848,42 @@ fn single_conditional_namespace_load_keeps_owned_duplicate() {
     );
 }
 
+/// Wider helpers use the same shared syntax evidence as skipped registration operands.
+#[test]
+fn shallow_module_syntax_supports_conditional_loads() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let owned = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for (count, loads) in [(0, 1), (512, 1), (4096, 0)] {
+        let helper = format!("{}{owned}", "0;".repeat(count));
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", barrel),
+                ("helper.ts", &helper),
+            ],
+            loads,
+        );
+    }
+    for invalid in [
+        include_str!("../../tests/fixtures/conditional-namespace-load/semantic-early-error.txt"),
+        include_str!("../../tests/fixtures/conditional-namespace-load/invalid-regex.txt"),
+        include_str!("../../tests/fixtures/conditional-namespace-load/nested-static-import.txt"),
+    ] {
+        assert_conditional_namespace_helper_unproved(&format!("{}{invalid}", "0;".repeat(512)));
+    }
+    for exports in [
+        "export default 1;export default 2;",
+        "const item=1;export {item};export {item};",
+        include_str!("../../tests/fixtures/conditional-namespace-load/sloppy-block-functions.txt"),
+    ] {
+        assert_conditional_namespace_helper_unproved(&format!(
+            "{}{exports}{owned}",
+            "0;".repeat(512)
+        ));
+    }
+}
+
 /// Owned static dependency fixtures preserve the direct duplicate while refusing mocked routes.
 #[test]
 fn single_conditional_namespace_load_allows_safe_static_dependencies() {

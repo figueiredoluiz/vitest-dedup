@@ -875,7 +875,12 @@ fn concise_suite_comparisons_do_not_report_limits() {
     let (suites, controls) = registrations.split_once("test('independent'").unwrap();
     for (source, frames) in [
         (source.to_owned(), 6),
-        (format!("{imports}describe.each([1])('wrapper %i', () => {{ describe.each{suites} }})\ntest('independent'{controls}"), 7),
+        (
+            format!(
+                "{imports}describe.each([1])('wrapper %i', () => {{ describe.each{suites} }})\ntest('independent'{controls}"
+            ),
+            7,
+        ),
     ] {
         let (corpus, _) = read_with_allowances(&path, &source, 16, frames);
         assert_record_counts(&corpus, 6, 0);
@@ -1462,6 +1467,83 @@ fn disabled_row_rule_preserves_comparison_allowance() {
     }
 }
 
+/// A shallow module above the former syntax cutoff retains exact skipped-row weights.
+#[test]
+fn shallow_module_syntax_retains_skipped_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let source = include_str!("../../../fixtures/oracle/module-syntax-width/case.test.ts");
+    let (corpus, _) = read_with_allowances(&path, source, 0, 16);
+    assert_eq!(corpus.tests.len(), 3);
+    assert_record_counts(&corpus, 3, 1);
+    assert_independent_names("case.test.ts", corpus.clone());
+    let (engine, _) = record_table_fixture(&path, corpus);
+    assert_eq!(engine.eligible, 4);
+}
+
+/// Name-diagnostic exhaustion preserves one uncertain marker and independent findings.
+#[test]
+fn shallow_module_syntax_bounds_diagnostic_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let owned = include_str!("../../../fixtures/oracle/module-syntax-width/case.test.ts");
+    let cases = [4, 128, 1024].map(|width| {
+        let name = "n".repeat(width);
+        (
+            format!("const {name}=1;{owned}"),
+            if width < 1024 { 4 } else { 3 },
+        )
+    });
+    for (source, eligible) in cases
+        .into_iter()
+        .chain([(format!("type Item=!string;{owned}"), 3)])
+    {
+        let (corpus, _) = read_with_allowances(&path, &source, 0, 16);
+        assert_record_counts(&corpus, 3, 1);
+        assert_independent_names("case.test.ts", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert_eq!(engine.eligible, eligible);
+    }
+}
+
+/// Global test scripts keep uncertain populations unless their strict mode is established.
+#[test]
+fn shallow_module_syntax_bounds_globals_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.js");
+    let owned = include_str!("../../../fixtures/oracle/module-syntax-width/case.test.ts")
+        .replace("import { expect, test } from 'vitest'", "")
+        .replace("test.each([1, 2])!", "test.each([1, 2])");
+    let invalid =
+        include_str!("../../../tests/fixtures/conditional-namespace-load/sloppy-only-with.txt");
+    let await_binding =
+        include_str!("../../../tests/fixtures/conditional-namespace-load/sloppy-await-binding.txt")
+            .trim();
+    for (prefix, suffix, eligible) in [
+        ("'use strict';", await_binding, 3),
+        ("", invalid, 3),
+        ("'use strict';", "", 3),
+        ("", "", 3),
+        ("import {} from 'vitest';", "", 4),
+    ] {
+        let source = format!("{prefix}{owned}{suffix}");
+        fs::write(&path, &source).unwrap();
+        let mut run = Run::default();
+        run.tables.cases_used = crate::corpus::MAX_TABLE_CASES_PER_FILE;
+        let parsed = crate::lang::parse_project(&path, &source, &run.sources, root.path()).unwrap();
+        let setting = Setting {
+            globals: true,
+            ..Setting::vitest5(root.path())
+        };
+        let corpus =
+            super::super::read_parsed(&path, &source, setting, &mut run, &parsed, None).unwrap();
+        assert_record_counts(&corpus, 3, 1);
+        assert_independent_names("case.test.js", corpus.clone());
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert_eq!(engine.eligible, eligible);
+    }
+}
+
 /// Erased wrappers retain weights; unproved module syntax retains a conservative marker.
 #[test]
 fn transparent_callees_share_cutoff_completion() {
@@ -1479,7 +1561,11 @@ fn transparent_callees_share_cutoff_completion() {
         "test.for([1, 2])!",
     ] {
         let source = owned.replace("test.each([1, 2])!", callee);
-        for (prefix, eligible) in [(String::new(), 4), ("0;\n".repeat(512), 3)] {
+        for (prefix, eligible) in [
+            (String::new(), 4),
+            ("0;\n".repeat(512), 4),
+            ("0;\n".repeat(4096), 3),
+        ] {
             let (corpus, _) = read_with_allowances(&path, &format!("{prefix}{source}"), 0, 16);
             assert_eq!(
                 corpus.tests.len(),
@@ -1622,9 +1708,15 @@ fn capped_populations_require_a_proved_registration_path() {
         format!("try {{ {registration} }} catch (error) {{}}"),
         format!("function unused() {{ {registration} }}"),
         format!("for (const item of globalThis.rows) {{ {registration} }}"),
-        format!("outer: for (const item of [1, 2]) {{ for (const nested of [1]) {{ break outer; }} {registration} }}"),
-        format!("describe.each([1,2,3])('suite', () => {{ if (globalThis.enabled) {{ {registration} }} }})"),
-        format!("describe.each([1,2,3])('suite', () => {{ if (globalThis.enabled) return; {registration} }})"),
+        format!(
+            "outer: for (const item of [1, 2]) {{ for (const nested of [1]) {{ break outer; }} {registration} }}"
+        ),
+        format!(
+            "describe.each([1,2,3])('suite', () => {{ if (globalThis.enabled) {{ {registration} }} }})"
+        ),
+        format!(
+            "describe.each([1,2,3])('suite', () => {{ if (globalThis.enabled) return; {registration} }})"
+        ),
     ];
     let sources = std::iter::once(owned.to_owned()).chain(variants.map(|body| {
         format!("import {{ describe, test, expect }} from 'vitest'; {body}; test('independent', () => expect(1).toBe(1)); test('independent', () => expect(2).toBe(2));")

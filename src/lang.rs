@@ -67,6 +67,9 @@ pub struct Parsed {
     pub parse_errors: usize,
     /// Whether the bounded syntax checks support the isolated module evaluation proof.
     pub(crate) module_syntax_proved: bool,
+    /// Whether this parse actually enabled the semantic early-error checker.
+    #[cfg(test)]
+    pub(crate) syntax_check_attempted: bool,
     /// Sorted start offsets of bare side-effect imports in a module with proved syntax.
     pub(crate) bare_imports: Vec<u32>,
 }

@@ -233,6 +233,23 @@ fn operand_completion_keeps_unchecked_regexes_uncertain() {
     }
 }
 
+/// Shallow source width does not replace the operand's own completion proof.
+#[test]
+fn operand_completion_supports_bounded_shallow_modules() {
+    for count in [512, 1024] {
+        let source = format!(
+            "import {{}} from 'vitest';{}const value=1",
+            "0;".repeat(count)
+        );
+        let parsed = parse_clean("proof.js", &source);
+        assert!(parsed.module_syntax_proved);
+        assert_eq!(
+            OperandProof::new(&parsed, usize::MAX).value(initializer(&parsed, "value"), &mut 4096),
+            OperandCompletion::Proved
+        );
+    }
+}
+
 /// Unchecked syntax elsewhere can reject the source before a supported operand is evaluated.
 #[test]
 fn operand_completion_requires_recorded_source_syntax() {
@@ -246,10 +263,239 @@ fn operand_completion_requires_recorded_source_syntax() {
     }
     for (path, source) in [
         ("proof.cts", "const value=1".to_owned()),
-        ("proof.js", format!("{}const value=1", "0;".repeat(1024))),
+        (
+            "proof.js",
+            format!(
+                "import {{}} from 'vitest';{}const value=1",
+                "0;".repeat(4096)
+            ),
+        ),
     ] {
         assert_unproved_construction(&parse_clean(path, &source));
     }
+}
+
+/// Name-comparison diagnostics must fit a separate bound even in shallow modules.
+#[test]
+fn larger_module_syntax_bounds_identifier_work() {
+    for width in [4, 128, 1024] {
+        let name = "n".repeat(width);
+        for (tail, typescript_proved) in [
+            (
+                format!("const {name}=1;export {{{name}}};const value=1"),
+                false,
+            ),
+            (
+                format!("class Box{{#{name}=1;read(){{return this.#{name}}}}};const value=1"),
+                true,
+            ),
+        ] {
+            for extension in ["js", "ts"] {
+                let source = shallow_strict_source(&tail);
+                let parsed = parse_clean(&format!("proof.{extension}"), &source);
+                assert_eq!(
+                    parsed.module_syntax_proved,
+                    width < 1024 && (extension == "js" || typescript_proved)
+                );
+            }
+        }
+    }
+}
+
+/// Unsupported JSDoc type modifiers must not allocate repeated early-error help text.
+#[test]
+fn larger_module_syntax_skips_jsdoc_diagnostics() {
+    for annotation in ["?string", "string?", "!string", "string!", "(?)"] {
+        let source = shallow_strict_source(&format!("type Item={annotation};const value=1"));
+        let parsed = parse_clean("proof.ts", &source);
+        assert!(!parsed.module_syntax_proved);
+        assert!(!parsed.syntax_check_attempted, "{annotation}");
+    }
+    let source = shallow_strict_source("type Item='ordinary';const value=1");
+    let parsed = parse_clean("proof.ts", &source);
+    assert!(parsed.module_syntax_proved && parsed.syntax_check_attempted);
+}
+
+/// TypeScript runtime exports need export-validation evidence beyond this syntax slice.
+#[test]
+fn larger_module_syntax_keeps_typescript_runtime_exports_uncertain() {
+    for tail in [
+        "export default 1;const value=1",
+        "const item=1;export {item};const value=1",
+        "export const item=1;const value=1",
+        "export * from './helper';const value=1",
+    ] {
+        let source = shallow_strict_source(tail);
+        assert!(parse_clean("proof.js", &source).module_syntax_proved);
+        assert!(!parse_clean("proof.ts", &source).module_syntax_proved);
+    }
+    let source =
+        shallow_strict_source("export type Item=number;export interface Shape{};const value=1");
+    assert!(parse_clean("proof.ts", &source).module_syntax_proved);
+}
+
+/// Repeated checker list scans consume work even when the lists are siblings in the AST.
+#[test]
+fn larger_module_syntax_bounds_repeated_list_work() {
+    let prefix = shallow_strict_source("");
+    for (count, proved) in [(1, true), (128, false)] {
+        let source = format!(
+            "{prefix}function unused(a){{{}}}const value=1",
+            "'use strict';".repeat(count)
+        );
+        assert_eq!(
+            parse_clean("proof.js", &source).module_syntax_proved,
+            proved
+        );
+    }
+    for (count, proved) in [(1, true), (64, false)] {
+        let source = format!(
+            "{prefix}namespace {}{{{}}}const value=1",
+            vec!["N"; count].join("."),
+            "0;".repeat(128)
+        );
+        assert_eq!(
+            parse_clean("proof.ts", &source).module_syntax_proved,
+            proved
+        );
+    }
+}
+
+/// Private-name resolution rescans class elements, including keys without identifier names.
+#[test]
+fn larger_module_syntax_bounds_private_element_work() {
+    for (count, attempted) in [(1, true), (128, false)] {
+        let source = shallow_strict_source(&format!(
+            "class Box{{{}#p=1;read(){{{}}}}};const value=1",
+            "'field';".repeat(count),
+            "this.#p;".repeat(count)
+        ));
+        for extension in ["js", "ts"] {
+            let parsed = parse_clean(&format!("proof.{extension}"), &source);
+            assert_eq!(parsed.syntax_check_attempted, attempted);
+            assert_eq!(parsed.module_syntax_proved, attempted);
+        }
+    }
+}
+
+/// A strict script is not proof of the module grammar used for test files.
+#[test]
+fn larger_module_syntax_requires_module_mode() {
+    let padding = "0;".repeat(512);
+    for extension in ["js", "ts"] {
+        for suffix in [
+            include_str!("../../../tests/fixtures/conditional-namespace-load/sloppy-only-with.txt"),
+            include_str!(
+                "../../../tests/fixtures/conditional-namespace-load/sloppy-block-functions.txt"
+            ),
+        ] {
+            let source = format!("{padding}{suffix}const value=1");
+            let parsed = parse_clean(&format!("proof.{extension}"), &source);
+            assert!(!parsed.syntax_check_attempted);
+            assert!(!parsed.module_syntax_proved);
+        }
+    }
+    let source = format!("'use strict';{padding}const value=1");
+    assert!(!parse_clean("proof.js", &source).module_syntax_proved);
+    let suffix =
+        include_str!("../../../tests/fixtures/conditional-namespace-load/sloppy-await-binding.txt")
+            .trim();
+    let source = format!("{source};{suffix}");
+    assert!(!parse_clean("proof.js", &source).module_syntax_proved);
+    let source = format!("import {{}} from 'vitest';{padding}const value=1");
+    assert!(parse_clean("proof.js", &source).module_syntax_proved);
+}
+
+/// Recorded declaration merging cannot establish runtime implementation uniqueness.
+#[test]
+fn larger_module_syntax_requires_unique_declarations() {
+    let functions = include_str!(
+        "../../../tests/fixtures/conditional-namespace-load/sloppy-block-functions.txt"
+    );
+    for suffix in [
+        functions,
+        "class Item{};class Item{};",
+        "function item(){};var item;",
+        "import {test as item} from 'vitest';const item=1;",
+        "var item=1;var item=2;",
+    ] {
+        let source = format!(
+            "import {{test}} from 'vitest';{}{suffix}const value=1",
+            "0;".repeat(512)
+        );
+        assert!(!parse_clean("proof.ts", &source).module_syntax_proved);
+    }
+    assert!(
+        parse_clean(
+            "proof.ts",
+            &shallow_strict_source("function item(){};const value=1")
+        )
+        .module_syntax_proved
+    );
+}
+
+/// Wider syntax evidence preserves whole-source early errors and unsupported transforms.
+#[test]
+fn larger_module_syntax_preserves_refusals() {
+    for tail in [
+        "const unused=/(/;const value=1",
+        "function unused(){return /(/;}const value=1",
+        "const duplicate=0;const duplicate=1;const value=1",
+        "function unused(){break;}const value=1",
+        "if(false){import {test} from 'vitest';}const value=1",
+        "using resource=null;const value=1",
+        "class Inherited extends Object{};const value=1",
+        "import('./unknown');const value=1",
+        "@decorate class Decorated{};const value=1",
+    ] {
+        let source = shallow_strict_source(tail);
+        let parsed = super::super::parse(Path::new("proof.ts"), &source).unwrap();
+        assert_unproved_construction(&parsed);
+    }
+}
+
+/// Depth and width are independently bounded while the former small admission is retained.
+#[test]
+fn larger_module_syntax_bounds_ancestry_work() {
+    for (depth, proved) in [(128, true), (1024, false), (10_000, false)] {
+        let source = format!(
+            "import {{}} from 'vitest';{}0;const value=1",
+            "await ".repeat(depth)
+        );
+        let parsed = parse_clean("proof.js", &source);
+        assert_eq!(parsed.module_syntax_proved, proved, "depth={depth}");
+    }
+}
+
+/// Syntax evidence cannot replace the operand's own initialization or read facts.
+#[test]
+fn larger_module_syntax_keeps_binding_completion_separate() {
+    for tail in [
+        "const value=missing",
+        "const value=later;const later=1",
+        "const value=invoke()",
+    ] {
+        let source = shallow_strict_source(tail);
+        let parsed = parse_clean("proof.ts", &source);
+        assert!(parsed.module_syntax_proved);
+        assert_ne!(
+            OperandProof::new(&parsed, usize::MAX).value(initializer(&parsed, "value"), &mut 4096),
+            OperandCompletion::Proved
+        );
+    }
+    let source =
+        shallow_strict_source("interface Item{};declare const erased:number;const value=1");
+    let parsed = parse_clean("proof.ts", &source);
+    assert!(parsed.module_syntax_proved);
+    assert_eq!(
+        OperandProof::new(&parsed, usize::MAX).value(initializer(&parsed, "value"), &mut 4096),
+        OperandCompletion::Proved
+    );
+}
+
+/// A wide module shared by independent syntax and resource properties.
+fn shallow_strict_source(tail: &str) -> String {
+    format!("import {{}} from 'vitest';{}{tail}", "0;".repeat(512))
 }
 
 /// Vary binding names, values and carried shapes while retaining the same read invariant.
