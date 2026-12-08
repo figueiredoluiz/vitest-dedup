@@ -2733,4 +2733,10 @@ fn a_demoted_builder_called_inside_a_test_callback_is_no_escape() {
         escapes("test.concurrent('outer', () => { run('inner', () => {}) })"),
         1
     );
+    assert_eq!(
+        escapes(
+            "const register = test.concurrent\nregister('outer', () => { run('inner', () => {}) })"
+        ),
+        1
+    );
 }

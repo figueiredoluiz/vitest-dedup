@@ -1073,6 +1073,31 @@ impl<'s> Module<'s> {
                 .is_some_and(|source| self.setting.dialect.is_api_module(source))
     }
 
+    /// Whether `call` calls a registration function the framework itself binds: a runtime import
+    /// of it from an API module, or, under globals, the free name no global-object write replaced.
+    /// A local copy of a receiver member (`const register = test.concurrent`) is neither.
+    fn framework_registration_callee(&self, call: NodeId) -> bool {
+        let tree = self.tree;
+        let callee = tree.inner(self.callee(call));
+        if tree.kind(callee) != "Identifier" {
+            return false;
+        }
+        let dialect = self.setting.dialect;
+        let Some(symbol) = self.read(callee) else {
+            return self.setting.globals
+                && self.parsed.scopes.is_global_at(tree.span(callee).start)
+                && tree.text(callee, "name").is_some_and(|name| {
+                    dialect.registration(name).is_some() && !self.global_was_rewritten(name)
+                });
+        };
+        matches!(
+            &self.parsed.scopes.symbol(symbol).declaration,
+            Declaration::Import { import, specifier, imported: Imported::Named(name) }
+                if self.runtime_api_import(*import, *specifier)
+                    && dialect.registration(name).is_some()
+        )
+    }
+
     /// Whether a named runtime import is the framework's mocking namespace.
     fn runtime_mocking_import(&self, import: NodeId, specifier: NodeId, name: &str) -> bool {
         self.runtime_api_import(import, specifier)
@@ -3728,17 +3753,16 @@ impl<'s> Module<'s> {
         // A demoted builder may hold anything: each read of one that runs while the file is
         // collected may register tests. One that runs only inside a test or hook callback
         // registers nothing Vitest keeps, as `scan` already holds for sites. Demotion means a
-        // receiver member may be replaced, so only a call of the bare function, which no member
-        // write replaces, is trusted to defer its callback.
+        // receiver member may be replaced, so only a call of the framework's own registration
+        // function, which no member write replaces, is trusted to defer its callback.
         let scopes = &self.parsed.scopes;
-        let tree = self.tree;
         let tasks: HashSet<NodeId> = calls
             .iter()
             .filter(|&(&call, kind)| {
                 matches!(
                     kind,
                     SiteKind::Registers(Registers::Test | Registers::Bench | Registers::Hook(_))
-                ) && tree.kind(tree.inner(self.callee(call))) == "Identifier"
+                ) && self.framework_registration_callee(call)
             })
             .map(|(&call, _)| call)
             .collect();
