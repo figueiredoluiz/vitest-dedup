@@ -16,7 +16,6 @@ updates:
           - oxc_parser
           - oxc_semantic
           - oxc_span
-          - oxc_syntax
       oxc-compiler-security:
         applies-to: security-updates
         patterns:
@@ -26,7 +25,6 @@ updates:
           - oxc_parser
           - oxc_semantic
           - oxc_span
-          - oxc_syntax
     labels:
       - dependencies
     commit-message:
