@@ -277,49 +277,63 @@ pub(super) fn analyse(
         && exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
         && selected_tests == Some(true);
     let transform_needed = provider
-        || (module.root_conditional
-            == (ConditionalLoad::One {
-                through_namespace: true,
-            })
+        || (module
+            .root_conditional
+            .is_single_provider_through_namespace()
             && module.selected_namespace_import.is_some());
-    let transform_known = !transform_needed || modules.sources.transform_config_known(path);
-    let safe_dependency = selected_tests.is_some() && transform_known;
+    let mut transform_known = !transform_needed || modules.sources.transform_config_known(path);
+    let mut safe_dependency = selected_tests.is_some() && transform_known;
     if depth > 0 && safe_dependency {
-        conditional = conditional.merge(module.conditional_dependency);
+        conditional.absorb(&module.conditional_dependency);
         if exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
             && selected_tests == Some(true)
         {
-            conditional = conditional.merge(ConditionalLoad::One {
+            conditional.absorb(&ConditionalLoad::One {
                 through_namespace: false,
+                provider: crate::normal::digest(&path.display().to_string()),
             });
         }
     } else {
         if depth == 0 {
             // Providers reached only through admitted root-level star re-exports count toward
             // the single-provider check even though no import statement records them.
-            module.root_conditional = module.root_conditional.merge(conditional);
-            if module.root_conditional == ConditionalLoad::Multiple {
+            // A re-export the test file declares records no load of its own either, so what it
+            // reaches still stands behind none.
+            module
+                .root_conditional
+                .absorb(&conditional.through_namespace());
+            if module.root_conditional.is_multiple() {
                 module.selected_namespace_import = None;
             }
         }
         conditional = ConditionalLoad::None;
+        // A root that reports several providers proves its own transform config as one that
+        // records a load does: a configuration local to the test file can stop collection before
+        // any helper runs. What the file's own re-exports reach is counted only here, and no
+        // earlier check covers a route that withholds from the first import on.
+        if depth == 0 && !transform_needed && module.root_conditional.withholds_unrecorded() {
+            transform_known = modules.sources.transform_config_known(path);
+            safe_dependency = selected_tests.is_some() && transform_known;
+        }
     }
-    if depth == 0
+    // The project's configuration gates the namespace route, the report of what it withholds
+    // included: where it does not prove a module registry per test file, a setup file can mock
+    // the helper there, and nothing is claimed about the tests that did not run. It is read only
+    // where its answer can stand in one: a file that proves no dependency records and reports
+    // nothing, helpers whose loads are all recorded withhold nothing, a single provider with no
+    // import to select records none, and a read that fails refuses a committed baseline.
+    let records_namespace_load = module
+        .root_conditional
+        .is_single_provider_through_namespace()
+        && module.selected_namespace_import.is_some();
+    let reports_withheld = module.root_conditional.withholds_unrecorded();
+    let collected = depth == 0
         && safe_dependency
-        && module.root_conditional
-            == (ConditionalLoad::One {
-                through_namespace: true,
-            })
-    {
+        && (records_namespace_load || reports_withheld)
+        && modules.default_module_collection(path, setting.root, source);
+    if collected && records_namespace_load {
         if let Some(import) = module.selected_namespace_import {
-            if crate::framework::vitest::config::default_module_collection(
-                path,
-                setting.root,
-                source,
-                &modules.sources,
-            ) {
-                module.loads.push(module.tree.span(import).start);
-            }
+            module.loads.push(module.tree.span(import).start);
         }
     }
     let calls: HashMap<NodeId, SiteKind> = found
@@ -368,6 +382,10 @@ pub(super) fn analyse(
     let unreadable_fixture = direct_unreadable_fixture || module.imported_unreadable_fixture;
     let fixture_export_names = module.fixture_export_names(&unreadable_fixture_exports);
     let inventory = Inventory {
+        // Every provider the file's imports and re-exports reach is evaluated, but how many
+        // tests several distinct helpers register together is not read, so a file that reaches
+        // several reports that the tests behind them are not counted.
+        multiple_conditional_loads: collected && reports_withheld,
         imports_limited: modules.work.refusal.is_some(),
         import_limit: modules.work.refusal.clone(),
         direct_eval: module.evaluates,
@@ -1587,8 +1605,7 @@ impl<'s> Module<'s> {
                 let empty_named = specifiers.is_empty() && !self.parsed.is_bare_import(offset);
                 // A cached summary computed before this module was a candidate re-checks its
                 // transform config here, where the link finally depends on it. Only a fully
-                // admitted edge may carry the dependency's conditional into this module's own:
-                // an edge that cannot be proved says nothing about who registers behind it.
+                // admitted edge may carry the dependency's conditional into this module's own.
                 let admitted = imports.last_unique_relative
                     && proof.safe_dependency
                     && imports.last_resolved.as_deref().is_some_and(|dependency| {
@@ -1598,8 +1615,7 @@ impl<'s> Module<'s> {
                 if admitted {
                     self.safe_links.insert(statement);
                 }
-                let conditional = proof.conditional;
-                (Some(proof.names), conditional)
+                (Some(proof.names), proof.conditional)
             } else {
                 (None, ConditionalLoad::None)
             };
@@ -1608,20 +1624,21 @@ impl<'s> Module<'s> {
                 .and_then(|exports| exports.get(ON_LOAD).copied());
             if depth == 0 {
                 if conditional != ConditionalLoad::None {
-                    self.root_conditional = self.root_conditional.merge(conditional);
-                    if load.is_none()
-                        && self.root_conditional
-                            == (ConditionalLoad::One {
-                                through_namespace: true,
-                            })
-                    {
-                        self.selected_namespace_import = Some(statement);
-                    } else if self.root_conditional == ConditionalLoad::Multiple {
+                    self.root_conditional.absorb(&conditional);
+                    if self.root_conditional.is_multiple() {
                         self.selected_namespace_import = None;
+                    } else if self.selected_namespace_import.is_none()
+                        && conditional.is_single_provider_through_namespace()
+                    {
+                        // The first import whose evaluation loads the provider: every later one
+                        // finds the module already in the registry's cache. An import that also
+                        // forwards an eager load keeps both, since that load is the dependency's
+                        // own registration and the namespace star still evaluates the provider.
+                        self.selected_namespace_import = Some(statement);
                     }
                 }
             } else {
-                self.conditional_dependency = self.conditional_dependency.merge(conditional);
+                self.conditional_dependency.absorb(&conditional);
             }
             if !api && wrapper_exports.as_ref().is_none_or(HashMap::is_empty) {
                 continue;
@@ -3450,7 +3467,7 @@ impl<'s> Module<'s> {
                         }
                         // Providers behind an edge this proof cannot admit stay uncounted.
                         if admitted_edge {
-                            conditional = conditional.merge(theirs.conditional);
+                            conditional.absorb(&theirs.conditional);
                         }
                         for (local, exported) in named {
                             let local = export_name(tree, local);
@@ -3565,12 +3582,22 @@ impl<'s> Module<'s> {
                                 if admitted_edge {
                                     safe_export_links.push(statement);
                                 }
-                                // Namespace members still need their own callability proof.
-                                if theirs.names.get(ON_LOAD) == Some(&Export::EagerLoad) {
+                                // A namespace member still needs its own callability proof, so
+                                // only an eager load crosses. The forwarded load is the
+                                // dependency's own registration: a provider it reaches through a
+                                // namespace re-export stays uncounted, and one its own imports
+                                // already load stays covered.
+                                let eager = theirs.names.get(ON_LOAD) == Some(&Export::EagerLoad);
+                                if eager {
                                     add(ON_LOAD.to_owned(), Export::EagerLoad);
-                                } else if admitted_edge {
-                                    conditional =
-                                        conditional.merge(theirs.conditional.through_namespace());
+                                }
+                                if admitted_edge {
+                                    let forwarded = if eager {
+                                        theirs.conditional
+                                    } else {
+                                        theirs.conditional.through_namespace()
+                                    };
+                                    conditional.absorb(&forwarded);
                                 }
                             }
                         }
@@ -3607,7 +3634,7 @@ impl<'s> Module<'s> {
                                 }
                                 // Providers behind an unproved star edge stay uncounted.
                                 if admitted_edge {
-                                    conditional = conditional.merge(proof.conditional);
+                                    conditional.absorb(&proof.conditional);
                                 }
                                 proof.names
                             })

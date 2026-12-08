@@ -10,6 +10,11 @@
       "wrapperSites": [],
       "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
+    "shared-helper.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
     "dependency.test.ts": {
       "tasks": 3,
       "wrapperSites": [],

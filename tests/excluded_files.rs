@@ -310,6 +310,72 @@ fn file_level_refusals_are_listed_with_their_own_code() {
     }
 }
 
+/// A file whose imports reach two distinct helpers through namespace re-exports has no load
+/// counted for either, and is listed under the code of a helper whose exports could not be read.
+/// Its own tests are still compared, so the listing excludes none of them. One helper behind one
+/// route is loaded instead: its registration is left out as every module load's is, and the
+/// entry of a withheld load is absent.
+#[test]
+fn two_helpers_behind_namespace_reexports_are_listed_without_excluding_a_test() {
+    // The clean control sits beside the case, so a listing of the wrong file fails.
+    fn project(files: &[(&str, &str)]) -> Run {
+        let directory = tempfile::tempdir().unwrap();
+        write(directory.path(), "clean.test.ts", CLEAN);
+        for (name, contents) in files {
+            write(directory.path(), name, *contents);
+        }
+        analyze(directory.path(), &[])
+    }
+    let helper = include_str!("../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let helper2 = helper.replace("selected helper case", "selected helper2 case");
+    let case = |routes: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest';\n{routes}\ntest('a', () => expect(1).toBe(1));\n"
+        )
+    };
+    let both = case("import './barrel'\nimport './other-barrel'");
+    let run = project(&[
+        ("barrel.ts", "export * as helper from './helper';"),
+        ("other-barrel.ts", "export * as helper2 from './helper2';"),
+        ("helper.ts", helper),
+        ("helper2.ts", helper2.as_str()),
+        ("case.test.ts", both.as_str()),
+    ]);
+    assert_listed(
+        &run,
+        &[Expect {
+            path: "case.test.ts",
+            reason: "helper-export-unreadable",
+            others: &[],
+            excluded: 0,
+            total: 1,
+        }],
+    );
+    assert_eq!(
+        run.json["excludedFiles"][0]["detail"],
+        "a file reaches more than one conditional registration helper and at least one of them only through a re-export that records no load, so the registrations the analyzer could not establish are not counted"
+    );
+
+    // One helper behind one route is loaded, so its registration is left out as a module load's,
+    // under that code alone, while the file's own test is compared.
+    let one = case("import './barrel'");
+    let run = project(&[
+        ("barrel.ts", "export * as helper from './helper';"),
+        ("helper.ts", helper),
+        ("case.test.ts", one.as_str()),
+    ]);
+    assert_listed(
+        &run,
+        &[Expect {
+            path: "case.test.ts",
+            reason: "registered-elsewhere",
+            others: &[],
+            excluded: 1,
+            total: 2,
+        }],
+    );
+}
+
 /// A test can have an unreadable mock factory and an unreadable fixture at once: both are listed.
 #[test]
 fn independent_context_reasons_are_both_listed() {

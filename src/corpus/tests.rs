@@ -979,17 +979,13 @@ fn single_conditional_namespace_load_refuses_unsafe_dependencies_and_escaped_moc
             loads,
         );
     }
-    // Multiple distinct conditional helpers, repeated barrel imports, and root namespace
-    // re-exports stay outside this slice.
+    // Distinct conditional helpers stay unproved, and so does a namespace re-export declared in
+    // the test file itself, which forwards no load of its own. A helper two barrels share is one
+    // provider, counted once where the first import that reaches it stands.
     for (test_src, barrel_src) in [
         (
             root,
             "export * as a from './helper'; export * as b from './helper2';",
-        ),
-        (
-            "import { expect, test } from 'vitest'; import './barrel'; import './barrel2';\n\
-             test('left', () => expect(11).toBe(11)); test('right', () => expect(11).toBe(11));",
-            "export * as helper from './helper';",
         ),
         (
             "import { expect, test } from 'vitest'; export * as setup from './safe'; import './barrel';\n\
@@ -1172,6 +1168,689 @@ fn two_providers_through_root_star_withhold_the_load() {
     ];
     let [corpus] = corpora(&one, &["conditional.test.ts"]).try_into().unwrap();
     assert_conditional_namespace_corpus("conditional.test.ts", corpus, 1);
+}
+
+/// The source of the two-case conditional namespace test file, with `statements` between its
+/// import of the API and its two tests.
+fn conditional_root(statements: &str) -> String {
+    format!(
+        "import {{ expect, test }} from 'vitest';\n{statements}\n\
+         test('conditional namespace left', () => expect(11).toBe(11));\n\
+         test('conditional namespace right', () => expect(11).toBe(11));"
+    )
+}
+
+/// The corpus of the two-case conditional namespace test file `root`, read over `files`.
+fn conditional_route(root: String, files: Vec<(&str, String)>) -> FileCorpus {
+    let mut sources = vec![("conditional.test.ts", root)];
+    sources.extend(files);
+    let sources = sources
+        .iter()
+        .map(|(path, source)| (*path, source.as_str()));
+    let [corpus] = corpora(&sources.collect::<Vec<_>>(), &["conditional.test.ts"])
+        .try_into()
+        .unwrap();
+    corpus
+}
+
+/// A helper that several imports reach is one provider: a registry evaluates a module once, so
+/// the load is recorded at the first import that evaluates it and nowhere else.
+#[test]
+fn provider_identity_counts_a_shared_helper_once() {
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let helper2 = helper.replace("selected helper case", "selected helper2 case");
+    let barrel = "export * as helper from './helper';";
+    for (imports, files, lines) in [
+        // Two barrels namespace-re-export the same helper: the load stands at the first.
+        (
+            "import './barrel'\nimport './other-barrel'",
+            vec![("other-barrel.ts", barrel)],
+            vec![2],
+        ),
+        // The same barrel is imported twice.
+        ("import './barrel'\nimport './barrel'", vec![], vec![2]),
+        // A direct import records the helper's load where it stands, so the namespace route adds
+        // none, before or after it.
+        ("import './helper'\nimport './barrel'", vec![], vec![2]),
+        ("import './barrel'\nimport './helper'", vec![], vec![3]),
+        // A star the test file declares reaches the same helper and records no load of its own,
+        // so the barrel's load stands.
+        (
+            "import './barrel'\nexport * from './helper'",
+            vec![],
+            vec![2],
+        ),
+        // Two direct imports record both helpers, distinct or not; nothing is withheld.
+        (
+            "import './helper'\nimport './helper2'",
+            vec![("helper2.ts", helper2.as_str())],
+            vec![2, 3],
+        ),
+        // A direct import records the helper's load wherever it stands among the statements
+        // that reach it, so a namespace route never leaves the helper unrecorded.
+        (
+            "import './barrel'\nimport './helper2'\nimport './helper'",
+            vec![("helper2.ts", helper2.as_str())],
+            vec![3, 4],
+        ),
+        (
+            "import './helper2'\nimport './barrel'\nimport './helper'",
+            vec![("helper2.ts", helper2.as_str())],
+            vec![2, 4],
+        ),
+        // A different helper behind the second barrel is a second provider.
+        (
+            "import './barrel'\nimport './other-barrel'",
+            vec![
+                ("other-barrel.ts", "export * as other from './helper2';"),
+                ("helper2.ts", helper),
+            ],
+            vec![],
+        ),
+    ] {
+        let mut project = vec![
+            ("barrel.ts", barrel.to_owned()),
+            ("helper.ts", helper.to_owned()),
+        ];
+        project.extend(
+            files
+                .into_iter()
+                .map(|(path, source)| (path, source.to_owned())),
+        );
+        let corpus = conditional_route(conditional_root(imports), project);
+        let module_loads = corpus
+            .sites
+            .iter()
+            .filter(|site| site.kind == "module-load")
+            .map(|site| site.line)
+            .collect::<Vec<_>>();
+        let refused = corpus.context_refusals.clone();
+        let loads = lines.len();
+        assert_conditional_namespace_corpus("conditional.test.ts", corpus, loads);
+        assert_eq!(module_loads, lines, "{imports}");
+        assert_eq!(
+            refused,
+            if lines.is_empty() {
+                vec![Exclusion::MultipleConditionalLoads]
+            } else {
+                Vec::new()
+            },
+            "{imports}"
+        );
+    }
+
+    // An import the analyzer cannot prove unique says nothing about who registers behind it.
+    // The unproved import withholds the route as every unproved import does, and the report
+    // does not count the helper the analyzer's own resolution would reach through it.
+    let [corpus] = corpora(
+        &[
+            (
+                "conditional.test.ts",
+                "import { expect, test } from 'vitest';\n\
+                 import './barrel'\nimport './ambiguous'\n\
+                 test('conditional namespace left', () => expect(11).toBe(11));\n\
+                 test('conditional namespace right', () => expect(11).toBe(11));",
+            ),
+            ("barrel.ts", barrel),
+            ("helper.ts", helper),
+            ("ambiguous.ts", "export * as other from './helper2';"),
+            ("ambiguous.js", "export const inert = 1;"),
+            ("helper2.ts", helper2.as_str()),
+        ],
+        &["conditional.test.ts"],
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(corpus.context_refusals, Vec::<Exclusion>::new());
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 0);
+}
+
+/// A relay that registers its own test and namespace-re-exports a conditional helper forwards
+/// both: its eager load, and the helper behind the namespace star.
+#[test]
+fn relay_forwards_its_eager_load_and_its_conditional_provider() {
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let route = |imports: &str, files: &[(&str, &str)]| {
+        let mut project = vec![
+            ("top.ts", "export * as relay from './relay';".to_owned()),
+            (
+                "relay.ts",
+                "import { test } from 'vitest';\n\
+                 test('relay direct case', () => {});\n\
+                 export * as helper from './helper';"
+                    .to_owned(),
+            ),
+            ("helper.ts", helper.to_owned()),
+        ];
+        project.extend(
+            files
+                .iter()
+                .map(|(path, source)| (*path, source.to_string())),
+        );
+        conditional_route(conditional_root(imports), project)
+    };
+
+    // The relay's own registration and the helper it reaches through a namespace star are two
+    // loads at one import.
+    let corpus = route("import './top'", &[]);
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 2);
+
+    // A different helper behind a second namespace route withholds the conditional load and
+    // says so, instead of admitting the one provider the relay's eager load hid.
+    let corpus = route(
+        "import './top'\nimport './other-barrel'",
+        &[
+            ("other-barrel.ts", "export * as other from './helper2';"),
+            ("helper2.ts", helper),
+        ],
+    );
+    assert_eq!(
+        corpus.context_refusals,
+        [Exclusion::MultipleConditionalLoads]
+    );
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 1);
+
+    // The same helper behind the second route stays the relay's one provider.
+    let corpus = route(
+        "import './top'\nimport './other-barrel'",
+        &[("other-barrel.ts", "export * as helper from './helper';")],
+    );
+    assert!(corpus.context_refusals.is_empty());
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, 2);
+}
+
+/// Distinct helpers behind namespace routes withhold the load and report what they did not read.
+#[test]
+fn multiple_conditional_providers_withhold_the_load_and_are_reported() {
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let helper2 = helper.replace("selected helper case", "selected helper2 case");
+    const BARREL: &str = "export * as helper from './helper';";
+    const SECOND: &str = "export * as other from './helper2';";
+    // A barrel that namespace-re-exports the first helper, a second one for the other, the helpers.
+    let reach: [(&str, &str); 4] = [
+        ("barrel.ts", BARREL),
+        ("second.ts", SECOND),
+        ("helper.ts", helper),
+        ("helper2.ts", helper2.as_str()),
+    ];
+    // The first file is the test file: its two direct tests, `loads` more, and the report
+    // only when `reported`.
+    let check = |files: &[(&str, &str)], loads: usize, reported: bool| {
+        let test = files[0].0;
+        let [corpus] = corpora(files, &[test]).try_into().unwrap();
+        assert_eq!(
+            corpus.context_refusals,
+            if reported {
+                vec![Exclusion::MultipleConditionalLoads]
+            } else {
+                Vec::new()
+            },
+            "{test}"
+        );
+        assert_conditional_namespace_corpus(test, corpus, loads);
+    };
+    // One barrel with two namespace stars, two imports, or a star the test file declares.
+    for (barrel, tail) in [
+        (
+            "export * as a from './helper'; export * as b from './helper2';",
+            "",
+        ),
+        (BARREL, "import './second'"),
+        (BARREL, "export * from './second'"),
+    ] {
+        let root = conditional_root(&format!("import './barrel'\n{tail}"));
+        let files = [
+            ("conditional.test.ts", root.as_str()),
+            ("barrel.ts", barrel),
+            ("second.ts", SECOND),
+            ("helper.ts", helper),
+            ("helper2.ts", helper2.as_str()),
+        ];
+        check(&files, 0, true);
+    }
+
+    // A dependency that reaches one helper by a direct import and the other by a namespace
+    // star brings both: the load of its own import stands, and the helper behind the star is
+    // reported.
+    let dep = conditional_root("import './barrel'\nimport './dep'");
+    check(
+        &[
+            ("conditional.test.ts", dep.as_str()),
+            ("barrel.ts", BARREL),
+            (
+                "dep.ts",
+                "import './helper2'; export * as helper from './helper';",
+            ),
+            ("helper.ts", helper),
+            ("helper2.ts", helper2.as_str()),
+        ],
+        1,
+        true,
+    );
+    // An import the analyzer cannot prove withholds the whole route, as every unproved import
+    // does: nothing is loaded, and what that dependency reaches behind a namespace star counts
+    // toward nothing, so nothing is reported either.
+    let unsafe_dep = conditional_root("import './barrel'\nimport './unsafe'");
+    check(
+        &[
+            ("conditional.test.ts", unsafe_dep.as_str()),
+            ("barrel.ts", BARREL),
+            (
+                "unsafe.ts",
+                "import { vi } from 'vitest';\n\
+                 export function later() { vi.mock('./x', () => ({})); }\n\
+                 export * as other from './helper2';",
+            ),
+            ("helper.ts", helper),
+            ("helper2.ts", helper2.as_str()),
+        ],
+        0,
+        false,
+    );
+
+    // The report needs the test file's own transform proved, as the load does: a broken
+    // configuration local to the test file can stop collection before either helper runs, and
+    // a nearer configuration of the test file's own does not hide a broken ancestor.
+    let broken = r#"{"extends":"./missing.json"}"#;
+    let nested = conditional_root("import '../barrel'\nimport '../second'");
+    for configs in [
+        &[("tests/tsconfig.json", broken)][..],
+        &[("tsconfig.json", broken), ("tests/tsconfig.json", "{}")][..],
+    ] {
+        let mut files = vec![("tests/conditional.test.ts", nested.as_str())];
+        files.extend(reach);
+        files.extend(configs.iter().copied());
+        check(&files, 0, false);
+    }
+
+    // A route made only of stars the test file declares needs the same proof.
+    let stars = conditional_root("export * from '../helper'\nexport * from '../second'");
+    for (config, reported) in [(Some(broken), false), (Some("{}"), true), (None, true)] {
+        let mut files = vec![("tests/conditional.test.ts", stars.as_str())];
+        files.extend(reach[1..].iter().copied());
+        files.extend(config.map(|text| ("tests/tsconfig.json", text)));
+        check(&files, 0, reported);
+    }
+
+    // A file that mocks a module does not report: whether the mocked import still evaluates
+    // the module it names is not read, so the tests that did not run are not established.
+    let mocked = "import { expect, test, vi } from 'vitest';\n\
+                  vi.mock('./barrel', () => ({}));\n\
+                  vi.mock('./second', () => ({}));\n\
+                  import './barrel'\nimport './second'\n\
+                  test('conditional namespace left', () => expect(11).toBe(11));\n\
+                  test('conditional namespace right', () => expect(11).toBe(11));";
+    let mut files = vec![("conditional.test.ts", mocked)];
+    files.extend(reach);
+    check(&files, 0, false);
+    // A file with a mock where it is written proves no dependency, so it reports nothing
+    // either, whatever its imports reach.
+    let in_place = "import { expect, test, vi } from 'vitest';\n\
+                    function later() { vi.mock('./x', () => ({})); }\n\
+                    import './barrel'\nimport './second'\n\
+                    test('conditional namespace left', () => expect(11).toBe(11));\n\
+                    test('conditional namespace right', () => expect(11).toBe(11));";
+    let mut files = vec![("conditional.test.ts", in_place)];
+    files.extend(reach);
+    let [corpus] = corpora(&files, &["conditional.test.ts"])
+        .try_into()
+        .unwrap();
+    assert!(
+        !corpus
+            .context_refusals
+            .contains(&Exclusion::MultipleConditionalLoads),
+        "{:?}",
+        corpus.context_refusals
+    );
+
+    // The project's configuration gates the report as it gates the load: where it proves no
+    // module registry per test file, a setup file can mock both helpers and nothing is claimed.
+    let two = conditional_root("import './barrel'\nimport './second'");
+    for (config, reported) in [
+        ("export default {}", true),
+        (
+            "export default { test: { setupFiles: ['./setup.ts'] } }",
+            false,
+        ),
+        ("export default { test: { isolate: false } }", false),
+    ] {
+        let mut files = vec![("conditional.test.ts", two.as_str())];
+        files.extend(reach);
+        files.push(("vitest.config.ts", config));
+        check(&files, 0, reported);
+    }
+
+    // The report needs the test file's own transform proved, as a recorded load does. A symbolic
+    // link of that configuration's name resolves for imports and is no regular file: both routes
+    // are admitted, so only the root's own check withholds the report here.
+    let dir = tempfile::tempdir().unwrap();
+    let nested = conditional_root("import '../barrel'\nimport '../second'");
+    for (path, source) in [
+        ("tests/conditional.test.ts", nested.as_str()),
+        ("barrel.ts", BARREL),
+        ("second.ts", SECOND),
+        ("helper.ts", helper),
+        ("helper2.ts", helper2.as_str()),
+        ("shared.json", "{}"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    if !crate::confine::try_symlink(
+        &dir.path().join("shared.json"),
+        &dir.path().join("tests/tsconfig.json"),
+    ) {
+        return;
+    }
+    let path = dir.path().join("tests/conditional.test.ts");
+    let corpus = file(
+        &path,
+        &fs::read_to_string(&path).unwrap(),
+        Setting::vitest5(dir.path()),
+        &mut Run::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        corpus.context_refusals,
+        Vec::<Exclusion>::new(),
+        "{:?}",
+        corpus.context_refusals
+    );
+    assert_conditional_namespace_corpus("tests/conditional.test.ts", corpus, 0);
+}
+
+/// A project configuration admits the namespace load only when it proves that every test file
+/// evaluates its imports in a module registry of its own.
+#[test]
+fn configured_isolation_gates_the_conditional_namespace_load() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for (config, loads) in [
+        // Vitest's default is a registry per test file.
+        ("export default { test: { environment: 'node' } }", 1),
+        ("export default {}", 1),
+        (
+            "import { defineConfig } from 'vitest/config'\n\
+             export default defineConfig({ test: { isolate: true } })",
+            1,
+        ),
+        // A type specifier beside the wrapper binds nothing of the wrapper's own.
+        (
+            "import { defineConfig, type UserConfig } from 'vitest/config'\n\
+             export default defineConfig({ test: { isolate: true } })",
+            1,
+        ),
+        ("export default { isolate: true }", 1),
+        ("export default { test: { isolate: false } }", 0),
+        ("export default { isolate: false }", 0),
+        (
+            "export default { isolate: true, test: { isolate: false } }",
+            0,
+        ),
+        ("export default { test: { isolate: process.env.CI } }", 0),
+        ("export default { test: { isolate: true && false } }", 0),
+        (
+            "export default { test: { isolate: true ? false : true } }",
+            0,
+        ),
+        ("export default { test: { isolate: true as boolean } }", 0),
+        (
+            "const isolate = false;\nexport default { test: { isolate } }",
+            0,
+        ),
+        ("export default { test: { 'isolate': false } }", 0),
+        (
+            "const base = { isolate: false };\nexport default { test: { ...base } }",
+            0,
+        ),
+        (
+            "export default { test: { get isolate() { return false } } }",
+            0,
+        ),
+        ("export default { test: { pool: 'vmThreads' } }", 0),
+        ("export default { test: { pool } }", 0),
+        ("export default { test: { pool: 'forks' } }", 1),
+        ("export default { test: { browser: { enabled: true } } }", 0),
+        ("export default { test: { extends: './base.ts' } }", 0),
+        ("export default { extends: './base.ts' }", 0),
+        ("export default { test: { projects: ['packages/*'] } }", 0),
+        // A plugin, an alias or a resolve option can redirect what an import evaluates to.
+        ("export default { plugins: [react()], test: {} }", 0),
+        (
+            "export default { test: { alias: { './helper': './empty' } } }",
+            0,
+        ),
+        (
+            "export default { resolve: { extensions: ['.js'] }, test: {} }",
+            0,
+        ),
+        (
+            "export default { test: { poolOptions: { threads: { isolate: false } } } }",
+            0,
+        ),
+        // The default export is the file's last statement, and one object literal.
+        (
+            "export default mergeConfig({ test: {} }, { test: { isolate: false } })",
+            0,
+        ),
+        (
+            "export default { test: {} } && { test: { isolate: false } }",
+            0,
+        ),
+        (
+            "export default { test: { pool: 'forks' && 'vmThreads' } }",
+            0,
+        ),
+        (
+            "export default { test: { isolate: true } }\nexport const later = 1;",
+            0,
+        ),
+        // A setup file runs in the test file's registry before it, and can mock the helper.
+        ("export default { test: { setupFiles: ['./setup.ts'] } }", 0),
+        ("export default { test: { setupFiles: [] } }", 1),
+        (
+            "export default { test: { experimental: { vmThreads: true } } }",
+            0,
+        ),
+        (
+            "export default { test: { poolMatchGlobs: [['**/*.test.ts', 'vmThreads']] } }",
+            0,
+        ),
+        // A custom runner collects a file its own way.
+        ("export default { test: { runner: './custom.ts' } }", 0),
+        ("export default { test: { typecheck: { only: true } } }", 0),
+        ("export default { then: (done) => done({}) }", 0),
+        // The configuration object holds nothing but the framework's own object: an asset
+        // rule would serve the helper as a file.
+        (
+            "export default { assetsInclude: ['**/helper.ts'], test: {} }",
+            0,
+        ),
+        // One of the project's own environments runs its setup before the test file.
+        (
+            "export default { test: { environment: './custom-env.ts' } }",
+            0,
+        ),
+        ("export default { test: { environment: 'happy-dom' } }", 1),
+        // A dependency option can hand the helper to the runtime's own loader, which resolves
+        // the helper's own imports its own way.
+        (
+            "export default { test: { deps: { moduleDirectories: ['src'] } } }",
+            0,
+        ),
+        (
+            "export default { test: { server: { deps: { external: ['./helper'] } } } }",
+            0,
+        ),
+        // Another line terminator ends a comment the mask reads to its line feed.
+        (
+            "export default { test: { // note\r isolate: false,\n } }",
+            0,
+        ),
+        ("export default ({ mode }) => ({ test: {} })", 0),
+        ("export default { test: { testNamePattern: /a/ } }", 0),
+        ("module.exports = { test: { isolate: false } }", 0),
+        ("export default { test: { isolate: false", 0),
+        ("export default { test: 1 }", 0),
+    ] {
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", "export * as helper from './helper';"),
+                ("helper.ts", helper),
+                ("vitest.config.ts", config),
+            ],
+            loads,
+        );
+    }
+    // A configuration above the test file governs it as well, and a workspace resolves
+    // isolation per member.
+    let nested = "import { expect, test } from 'vitest';\n\
+                  import '../barrel'\n\
+                  test('conditional namespace left', () => expect(11).toBe(11));\n\
+                  test('conditional namespace right', () => expect(11).toBe(11));";
+    let governed = |config: (&str, &str)| {
+        let files = [
+            ("tests/conditional.test.ts", nested),
+            ("barrel.ts", "export * as helper from './helper';"),
+            ("helper.ts", helper),
+            config,
+        ];
+        let [corpus] = corpora(&files, &["tests/conditional.test.ts"])
+            .try_into()
+            .unwrap();
+        assert_conditional_namespace_corpus("tests/conditional.test.ts", corpus, 0);
+    };
+    governed((
+        "vitest.config.ts",
+        "export default { test: { isolate: false } }",
+    ));
+    governed(("vitest.workspace.ts", "[]"));
+    governed(("vitest.projects.json", "[]"));
+    // A configuration above the test file that proves isolation admits the load.
+    let files = [
+        ("tests/conditional.test.ts", nested),
+        ("barrel.ts", "export * as helper from './helper';"),
+        ("helper.ts", helper),
+        ("vitest.config.ts", "export default {}"),
+    ];
+    let [corpus] = corpora(&files, &["tests/conditional.test.ts"])
+        .try_into()
+        .unwrap();
+    assert_conditional_namespace_corpus("tests/conditional.test.ts", corpus, 1);
+
+    // A configuration above the analysis root is not this analysis's to read: one there
+    // withholds the proof, though the same file inside the root proves it.
+    let local = "import { expect, test } from 'vitest';\n\
+                 import './barrel'\n\
+                 test('conditional namespace left', () => expect(11).toBe(11));\n\
+                 test('conditional namespace right', () => expect(11).toBe(11));";
+    for (config, loads) in [("vitest.config.ts", 0), ("tests/vitest.config.ts", 1)] {
+        let [corpus] = runs_under(
+            "tests",
+            &[
+                ("tests/conditional.test.ts", local),
+                ("tests/barrel.ts", "export * as helper from './helper';"),
+                ("tests/helper.ts", helper),
+                (config, "export default {}"),
+            ],
+            &[&["conditional.test.ts"]],
+        )
+        .remove(0)
+        .try_into()
+        .unwrap();
+        assert_conditional_namespace_corpus("conditional.test.ts", corpus, loads);
+    }
+
+    // Nothing but a regular file is a configuration: a symbolic link of that name, even to a
+    // file of the project that proves isolation, proves nothing.
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in [
+        ("tests/conditional.test.ts", nested),
+        ("barrel.ts", "export * as helper from './helper';"),
+        ("helper.ts", helper),
+        ("shared.ts", "export default {}"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    if !crate::confine::try_symlink(
+        &dir.path().join("shared.ts"),
+        &dir.path().join("vitest.config.ts"),
+    ) {
+        return;
+    }
+    let path = dir.path().join("tests/conditional.test.ts");
+    let corpus = file(
+        &path,
+        &fs::read_to_string(&path).unwrap(),
+        Setting::vitest5(dir.path()),
+        &mut Run::default(),
+    )
+    .unwrap();
+    assert_conditional_namespace_corpus("tests/conditional.test.ts", corpus, 0);
+}
+
+/// Vitest loads the first configuration a directory holds in its own order, `vitest.config`
+/// before `vite.config`, so the one it passes over is not read for isolation.
+#[test]
+fn shadowed_configuration_is_not_read_for_isolation() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    for (configs, loads) in [
+        // The Vitest configuration governs; the Vite one beside it is never loaded.
+        (
+            vec![
+                ("vitest.config.ts", "export default {}"),
+                (
+                    "vite.config.ts",
+                    "export default { plugins: [react()], test: {} }",
+                ),
+            ],
+            1,
+        ),
+        (
+            vec![
+                (
+                    "vitest.config.ts",
+                    "export default { test: { isolate: false } }",
+                ),
+                ("vite.config.ts", "export default {}"),
+            ],
+            0,
+        ),
+        // Without a Vitest configuration the Vite one is the configuration.
+        (vec![("vite.config.ts", "export default {}")], 1),
+        (
+            vec![(
+                "vite.config.ts",
+                "export default { plugins: [react()], test: {} }",
+            )],
+            0,
+        ),
+        // The same order holds among one name's extensions.
+        (
+            vec![
+                ("vitest.config.ts", "export default {}"),
+                (
+                    "vitest.config.mts",
+                    "export default { test: { isolate: false } }",
+                ),
+            ],
+            1,
+        ),
+    ] {
+        let mut files = vec![
+            ("conditional.test.ts", root),
+            ("barrel.ts", barrel),
+            ("helper.ts", helper),
+        ];
+        files.extend(configs);
+        assert_owned_conditional_namespace_route(&files, loads);
+    }
 }
 
 /// An inert ?raw dependency never reads its transform config, even with a broken ancestor.
@@ -1708,6 +2387,192 @@ fn single_conditional_namespace_load_follows_the_transform_config_discovery() {
         if let Some(loads) = committed {
             assert_eq!(engine.tests, 2 + loads, "{label}");
             assert_eq!(engine.eligible, 2, "{label}");
+        }
+    }
+}
+
+/// The project's configuration is read only where its answer can stand in one. A file whose
+/// helpers all stand behind recorded loads withholds nothing, a file that proves no dependency
+/// records and reports nothing, and a single provider with no import to select records none, so
+/// none of them reads it; none is read until every ancestor has proved free of a workspace file
+/// and every governing configuration has proved inside the analysis root and a regular file; and a
+/// configuration the framework passes over is never read. In a committed view a read that fails
+/// refuses the baseline, so a configuration the view cannot decode refuses none for them and
+/// changes no answer. A load that does depend on the configuration still reads it.
+#[test]
+fn recorded_conditional_loads_read_no_project_configuration() {
+    use crate::lang::Sources;
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let helper2 = helper.replace("selected helper case", "selected helper2 case");
+    let barrel = include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts");
+    let test_source = |statements: &str| {
+        format!(
+            "{statements}\n\
+             test('conditional namespace left', () => expect(11).toBe(11));\n\
+             test('conditional namespace right', () => expect(11).toBe(11));"
+        )
+    };
+    // A configuration the committed view cannot decode: the working tree reads none of it and
+    // withholds the load, and a committed view refuses the baseline for reading it.
+    let undecodable: &[u8] = b"export default { test: {} } // \xff\n";
+    // The analysis root inside the repository, the test file, its statements, what else the
+    // project holds, the loads the working tree records, and whether the committed view stays
+    // readable. The mocking namespace is imported only by the file that calls it: an import of it
+    // that is never called keeps a file off the namespace route.
+    for (analysis_root, test, statements, others, loads, readable) in [
+        // Two helpers by direct imports: both loads are recorded, so nothing is withheld.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport './helper'\nimport './helper2'",
+            vec![
+                ("helper.ts", helper.as_bytes()),
+                ("helper2.ts", helper2.as_bytes()),
+                ("vitest.config.ts", undecodable),
+            ],
+            2,
+            true,
+        ),
+        // A mock Vitest hoists above the imports: the file proves no dependency.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test, vi } from 'vitest';\nvi.mock('./barrel', () => ({}))\n\
+             import './barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", undecodable),
+            ],
+            0,
+            true,
+        ),
+        // One helper behind a namespace re-export: whether its load is recorded is the
+        // configuration's answer, so it is read.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport './barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", undecodable),
+            ],
+            0,
+            false,
+        ),
+        // One helper behind a star the file declares: no import selects it, so nothing is
+        // recorded whatever the configuration says.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nexport * from './helper'",
+            vec![
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", undecodable),
+            ],
+            0,
+            true,
+        ),
+        // A workspace file withholds the proof by itself: the nearer configuration is not read
+        // for a decision the root already made.
+        (
+            "",
+            "tests/conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport '../barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("tests/vitest.config.ts", undecodable),
+                ("vitest.workspace.ts", b"export default []\n"),
+            ],
+            0,
+            true,
+        ),
+        // A non-regular ancestor configuration withholds the proof by itself: the nearer
+        // configuration is not read for a decision the root already made.
+        (
+            "",
+            "tests/conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport '../barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("tests/vitest.config.ts", undecodable),
+                ("vitest.config.ts/marker.txt", b"not a file\n"),
+            ],
+            0,
+            true,
+        ),
+        // A configuration above the analysis root withholds the proof by itself: the nearer
+        // configuration inside the root is not read.
+        (
+            "pkg",
+            "pkg/tests/conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport '../barrel'",
+            vec![
+                ("pkg/barrel.ts", barrel.as_bytes()),
+                ("pkg/helper.ts", helper.as_bytes()),
+                ("pkg/tests/vitest.config.ts", undecodable),
+                ("vitest.config.ts", b"export default {}\n"),
+            ],
+            0,
+            true,
+        ),
+        // A configuration Vitest passes over is not read: the governing one admits the load.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport './barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", b"export default {}\n"),
+                ("vite.config.ts", undecodable),
+            ],
+            1,
+            true,
+        ),
+    ] {
+        let source = test_source(statements);
+        let mut files: Vec<(&str, &[u8])> = vec![(test, source.as_bytes())];
+        files.extend(others);
+        let dir = crate::modes::tests::repository_with(&files);
+        let project = dir.path().canonicalize().unwrap();
+        let root = if analysis_root.is_empty() {
+            project.clone()
+        } else {
+            project.join(analysis_root)
+        };
+        let path = project.join(test);
+        let relative = path.strip_prefix(&root).unwrap();
+        let mut working = Engine::default();
+        working.read(
+            &path,
+            relative,
+            &source,
+            Setting::vitest5(&root),
+            false,
+            Vec::new(),
+        );
+        assert_eq!(working.tests, 2 + loads, "{statements}");
+        let view =
+            std::sync::Arc::new(crate::modes::RevisionFiles::load(&project, "HEAD", None).unwrap());
+        let mut committed = Engine::with_sources(Sources::committed(view.clone()));
+        committed.read(
+            &path,
+            relative,
+            &source,
+            Setting::vitest5(&root),
+            false,
+            Vec::new(),
+        );
+        assert_eq!(committed.tests, working.tests, "{statements}");
+        assert_eq!(committed.eligible, working.eligible, "{statements}");
+        let read = view.ensure_readable();
+        assert_eq!(read.is_ok(), readable, "{statements}: {read:?}");
+        if let Err(error) = read {
+            assert!(error.to_string().contains("not valid UTF-8"), "{error}");
         }
     }
 }

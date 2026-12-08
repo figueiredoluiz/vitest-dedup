@@ -171,6 +171,14 @@ impl Sources {
         matches!(self.entry_kind(path), Ok(None))
     }
 
+    /// Whether the current source view establishes that the path is a regular file and not a
+    /// symbolic link. A read right after it follows no link out of the tree and waits on no pipe;
+    /// the read does not repeat the check, so an entry replaced in between is read as whatever
+    /// it then is.
+    pub(crate) fn entry_is_regular_file(&self, path: &Path) -> bool {
+        matches!(self.entry_kind(path), Ok(Some(SourceKind::File)))
+    }
+
     /// Whether the configuration a default script transform reads for `from` resolves. Each
     /// ancestor `tsconfig.json` must be a regular file, since a transform reads it and fails
     /// otherwise. The working tree then requires every one to resolve. A committed view follows
