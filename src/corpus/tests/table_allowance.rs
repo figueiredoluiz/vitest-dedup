@@ -1487,6 +1487,9 @@ fn shallow_module_syntax_bounds_diagnostic_weights() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("case.test.ts");
     let owned = include_str!("../../../fixtures/oracle/module-syntax-width/case.test.ts");
+    let assignment = include_str!(
+        "../../../tests/fixtures/conditional-namespace-load/typescript-export-assignment.txt"
+    );
     let cases = [4, 128, 1024].map(|width| {
         let name = "n".repeat(width);
         (
@@ -1494,10 +1497,13 @@ fn shallow_module_syntax_bounds_diagnostic_weights() {
             if width < 1024 { 4 } else { 3 },
         )
     });
-    for (source, eligible) in cases
-        .into_iter()
-        .chain([(format!("type Item=!string;{owned}"), 3)])
-    {
+    for (source, eligible) in cases.into_iter().chain([
+        (format!("type Item=!string;{owned}"), 3),
+        (format!("import {{}} from 'vitest';{assignment}{owned}"), 3),
+        (format!("export type Item=number;{owned}"), 4),
+    ]) {
+        let parsed = crate::lang::parse(&path, &source).unwrap();
+        assert_eq!(parsed.module_syntax_proved, eligible == 4);
         let (corpus, _) = read_with_allowances(&path, &source, 0, 16);
         assert_record_counts(&corpus, 3, 1);
         assert_independent_names("case.test.ts", corpus.clone());

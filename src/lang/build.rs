@@ -133,7 +133,10 @@ fn module_syntax_within_budget(tree: &Tree, source_type: SourceType) -> bool {
         if source_type.is_typescript()
             && matches!(
                 tree.kind(node),
-                "ExportNamedDeclaration" | "ExportDefaultDeclaration" | "ExportAllDeclaration"
+                "ExportNamedDeclaration"
+                    | "ExportDefaultDeclaration"
+                    | "ExportAllDeclaration"
+                    | "TSExportAssignment"
             )
             && !tree.erased_declaration(node)
         {

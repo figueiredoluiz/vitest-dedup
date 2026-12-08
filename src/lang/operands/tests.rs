@@ -330,6 +330,7 @@ fn larger_module_syntax_keeps_typescript_runtime_exports_uncertain() {
         "const item=1;export {item};const value=1",
         "export const item=1;const value=1",
         "export * from './helper';const value=1",
+        "export {item} from './helper';const value=1",
     ] {
         let source = shallow_strict_source(tail);
         assert!(parse_clean("proof.js", &source).module_syntax_proved);
@@ -338,6 +339,13 @@ fn larger_module_syntax_keeps_typescript_runtime_exports_uncertain() {
     let source =
         shallow_strict_source("export type Item=number;export interface Shape{};const value=1");
     assert!(parse_clean("proof.ts", &source).module_syntax_proved);
+    let assignment = include_str!(
+        "../../../tests/fixtures/conditional-namespace-load/typescript-export-assignment.txt"
+    );
+    let source = shallow_strict_source(&format!("{assignment}const value=1"));
+    for path in ["proof.ts", "proof.mts"] {
+        assert_unproved_construction(&parse_clean(path, &source));
+    }
 }
 
 /// Repeated checker list scans consume work even when the lists are siblings in the AST.
