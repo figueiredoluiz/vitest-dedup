@@ -1,5 +1,10 @@
 {
   "files": {
+    "oracle/table-data-tagged-title/case.test.ts": {
+      "reason": "unresolved-context",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
     "oracle/table-cutoff-registration/tagged-inherited.test.ts": {
       "reason": "unresolved-context",
       "otherReasons": [],

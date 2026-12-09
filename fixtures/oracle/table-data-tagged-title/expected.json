@@ -1,0 +1,8 @@
+{
+  "files": {
+    "case.test.ts": {
+      "oracle": "collection-error",
+      "next": { "reasons": ["unresolved-context"], "testsExcluded": 2 }
+    }
+  }
+}

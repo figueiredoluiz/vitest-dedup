@@ -1,6 +1,7 @@
 //! How many times a collection-scope registration runs, as enclosing loops and iteration
 //! callbacks decide it.
 use super::Normalizer;
+use crate::framework::{Chain, Dialect};
 use crate::lang::operands::{OperandCompletion, OperandProof};
 use crate::lang::{proof, Declaration, Field, NodeId, SymbolId, Tree};
 use serde_json::Value;
@@ -109,7 +110,7 @@ impl Normalizer<'_> {
                 if let Some(&known) = completed.get(&call) {
                     return known;
                 }
-                let known = registration_inputs_complete(proof, call);
+                let known = registration_inputs_complete(proof, call, self.setting.dialect);
                 completed.insert(call, known);
                 known
             })
@@ -372,7 +373,11 @@ impl Normalizer<'_> {
 }
 
 /// Evaluation is necessary but not sufficient: retain the supported string/callback overload.
-fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> bool {
+fn registration_inputs_complete(
+    proof: &mut OperandProof<'_>,
+    call: NodeId,
+    dialect: &Dialect,
+) -> bool {
     let parsed = proof.parsed();
     let tree = &parsed.tree;
     let mut arguments = tree.list_entries(call, "arguments");
@@ -402,6 +407,8 @@ fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> b
     let Some(mut callee) = tree.child(call, "callee") else {
         return false;
     };
+    let mut invoked = false;
+    let mut used_data = false;
     loop {
         let Some(inner) = proof.inner(callee) else {
             return false;
@@ -419,6 +426,10 @@ fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> b
                 callee = object;
             }
             "CallExpression" | "TaggedTemplateExpression" => {
+                // Data construction does not prove an additional receiver invocation completes.
+                if used_data {
+                    return false;
+                }
                 let tagged = tree.kind(callee) == "TaggedTemplateExpression";
                 let input = if tagged {
                     tree.child(callee, "quasi")
@@ -429,11 +440,24 @@ fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> b
                 if !tree
                     .list_entries(input, if tagged { "expressions" } else { "arguments" })
                     .all(|argument| {
-                        argument.is_some_and(|argument| table_input_completes(proof, argument))
+                        argument.is_some_and(|argument| {
+                            if tagged || invoked {
+                                table_value_completes(proof, argument)
+                            } else {
+                                table_input_completes(
+                                    proof,
+                                    argument,
+                                    callee,
+                                    dialect,
+                                    &mut used_data,
+                                )
+                            }
+                        })
                     })
                 {
                     return false;
                 }
+                invoked = true;
                 let Some(next) = tree.child(callee, if tagged { "tag" } else { "callee" }) else {
                     return false;
                 };
@@ -444,8 +468,45 @@ fn registration_inputs_complete(proof: &mut OperandProof<'_>, call: NodeId) -> b
     }
 }
 
-/// The existing bounded value reader must rule out executable cells and custom coercion.
-fn table_input_completes(proof: &mut OperandProof<'_>, input: NodeId) -> bool {
+/// Preserve established value proofs before the shared AST fact admits wider table data.
+fn table_input_completes(
+    proof: &mut OperandProof<'_>,
+    input: NodeId,
+    factory: NodeId,
+    dialect: &Dialect,
+    used_data: &mut bool,
+) -> bool {
+    if table_value_completes(proof, input) {
+        return true;
+    }
+    let tree = &proof.parsed().tree;
+    let Some(callee) = tree
+        .child(factory, "callee")
+        .and_then(|callee| proof.inner(callee))
+    else {
+        return false;
+    };
+    if tree.list_entries(factory, "arguments").len() != 1
+        || tree.kind(callee) != "MemberExpression"
+        || tree.flag(callee, "computed")
+        || tree.flag(callee, "optional")
+        || !matches!(
+            tree.child(callee, "property")
+                .and_then(|property| tree.text(property, "name"))
+                .and_then(|name| dialect.chain_member(name)),
+            Some(Chain::Table(_))
+        )
+    {
+        return false;
+    }
+    let complete =
+        !proof.limited() && proof.primitive_data(input, &mut 4096) == OperandCompletion::Proved;
+    *used_data |= complete;
+    complete
+}
+
+/// Keep the existing bounded reader's complete route and work allowance ahead of new admissions.
+fn table_value_completes(proof: &mut OperandProof<'_>, input: NodeId) -> bool {
     if proof.value(input, &mut 4096) != OperandCompletion::Proved || !proof.spend(256) {
         return false;
     }

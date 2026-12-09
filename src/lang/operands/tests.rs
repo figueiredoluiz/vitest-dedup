@@ -5,7 +5,8 @@ use std::path::Path;
 
 /// Parse a source without letting recovered syntax satisfy a proof assertion.
 fn parse_clean(path: &str, source: &str) -> Parsed {
-    let parsed = super::super::parse(Path::new(path), source).unwrap();
+    let parsed = super::super::parse(Path::new(path), source)
+        .unwrap_or_else(|error| panic!("{error:?}: {source}"));
     assert_eq!(parsed.parse_errors, 0, "{source}");
     parsed
 }
@@ -17,6 +18,181 @@ fn assert_unproved_construction(parsed: &Parsed) {
     let mut proof = OperandProof::new(parsed, usize::MAX);
     assert!(proof.construction(value, &mut 4096));
     assert_eq!(proof.value(value, &mut 4096), OperandCompletion::Inert);
+    assert_eq!(
+        proof.primitive_data(value, &mut 4096),
+        OperandCompletion::Unknown
+    );
+}
+
+/// Data kinds reuse binding/read proofs and never admit executable or aliased composites.
+#[test]
+fn primitive_data_uses_existing_source_facts() {
+    for (source, supported) in [
+        ("const value = [1, 'x', true, null, [2]];", true),
+        ("const value = ([1] as const)!;", true),
+        (
+            "const scalar=1; const alias=scalar; const value=[alias,scalar];",
+            true,
+        ),
+        ("export const scalar=1; const value=[scalar];", true),
+        (
+            "type T=number; const scalar=1 as T; const value=[scalar];",
+            true,
+        ),
+        (
+            "const scalar=[]; { const scalar=1; const value=[scalar]; }",
+            true,
+        ),
+        ("const value = [1,,2];", false),
+        ("const value = [...[1]];", false),
+        ("const value = [{x:1}];", false),
+        ("const value = [() => 1];", false),
+        ("const value = [1n];", false),
+        ("const value = [-1];", false),
+        ("const value = [`text`];", false),
+        ("const value = [undefined];", false),
+        ("const value = [read()];", false),
+        ("const scalar=[1]; const value=[scalar];", false),
+        ("const scalar={x:1}; const value=[scalar];", false),
+        ("const scalar=()=>1; const value=[scalar];", false),
+        ("let scalar=1; const value=[scalar];", false),
+        ("const value=[scalar]; const scalar=1;", false),
+        ("const {scalar}=1; const value=[scalar];", false),
+        ("declare const scalar: number; const value=[scalar];", false),
+        (
+            "import type {scalar} from './source'; const value=[scalar];",
+            false,
+        ),
+        (
+            "const scalar=1; { const scalar=[]; const value=[scalar]; }",
+            false,
+        ),
+        (
+            "const scalar=1; function write(){scalar=2} const value=[scalar];",
+            false,
+        ),
+        (
+            "const scalar=1; function dynamic(){eval('')} const value=[scalar];",
+            false,
+        ),
+    ] {
+        let parsed = parse_clean("proof.ts", source);
+        assert!(parsed.module_syntax_proved, "{source}");
+        let mut proof = OperandProof::new(&parsed, 65_536);
+        assert_eq!(
+            proof.primitive_data(initializer(&parsed, "value"), &mut 4096),
+            if supported {
+                OperandCompletion::Proved
+            } else {
+                OperandCompletion::Unknown
+            },
+            "{source}"
+        );
+    }
+}
+
+/// Slots and wrapper/node visits are charged on cold and repeated data proofs before allocation.
+#[test]
+fn primitive_data_bounds_each_traversal() {
+    let count = 512;
+    let source = format!("const value=[{}];", vec!["0"; count].join(","));
+    let parsed = parse_clean("proof.ts", &source);
+    assert!(parsed.module_syntax_proved);
+    let value = initializer(&parsed, "value");
+    let leaf = parsed
+        .tree
+        .list_entries(value, "elements")
+        .next()
+        .unwrap()
+        .unwrap();
+    let work = 3 * count + 3;
+    let mut proof = OperandProof::new(&parsed, work * 2);
+    for remaining in [work, 0] {
+        assert_eq!(
+            proof.primitive_data(value, &mut (count + 1)),
+            OperandCompletion::Proved
+        );
+        assert_eq!(proof.remaining(), remaining);
+    }
+    let mut local = OperandProof::new(&parsed, work);
+    let mut visits = count;
+    assert_eq!(
+        local.primitive_data(value, &mut visits),
+        OperandCompletion::Limit
+    );
+    assert_eq!(local.remaining(), work - 3);
+    assert!(!local.limited());
+    assert_eq!(
+        local.primitive_data(leaf, &mut 1),
+        OperandCompletion::Proved
+    );
+    let mut global = OperandProof::new(&parsed, work - 1);
+    assert_eq!(
+        global.primitive_data(value, &mut (count + 1)),
+        OperandCompletion::Limit
+    );
+    assert!(global.limited());
+    assert_eq!(
+        global.primitive_data(leaf, &mut 1),
+        OperandCompletion::Limit
+    );
+}
+
+/// Repeated text is bounded even through cached scalar aliases and transparent wrappers.
+#[test]
+fn table_data_text_bound_counts_repeated_leaves() {
+    let text = "é".repeat(16);
+    for cell in [format!("'{text}'"), "scalar".into(), "alias".into()] {
+        for count in [128, 129] {
+            let source = format!(
+                "const scalar='{text}'; const alias=scalar; const value=([[{}]] as const)!;",
+                vec![cell.as_str(); count].join(",")
+            );
+            let parsed = parse_clean("proof.ts", &source);
+            assert!(parsed.module_syntax_proved);
+            let mut proof = OperandProof::new(&parsed, 65_536);
+            for _ in 0..2 {
+                assert_eq!(
+                    proof.primitive_data(initializer(&parsed, "value"), &mut 4096),
+                    if count == 128 {
+                        OperandCompletion::Proved
+                    } else {
+                        OperandCompletion::Limit
+                    },
+                    "{cell}/{count}"
+                );
+                assert!(!proof.limited());
+            }
+            assert_eq!(
+                proof.primitive_data(initializer(&parsed, "scalar"), &mut 4096),
+                OperandCompletion::Proved
+            );
+        }
+    }
+}
+
+/// An early hole charges inspected slots only, even on a repeated structural proof.
+#[test]
+fn sparse_data_slots_stop_at_first_hole() {
+    for width in [8, 512] {
+        for prefix in [0, 1, 3] {
+            let mut cells = vec![""; width];
+            cells[..prefix].fill("1");
+            let source = format!("const value=[{},];", cells.join(","));
+            let parsed = parse_clean("proof.ts", &source);
+            assert!(parsed.module_syntax_proved);
+            let mut proof = OperandProof::new(&parsed, 65_536);
+            for _ in 0..2 {
+                let before = proof.remaining();
+                assert_eq!(
+                    proof.primitive_data(initializer(&parsed, "value"), &mut 4096),
+                    OperandCompletion::Unknown
+                );
+                assert_eq!(before - proof.remaining(), prefix + 4, "{width}/{prefix}");
+                assert!(!proof.limited());
+            }
+        }
+    }
 }
 
 /// Locate the initializer of one uniquely named proof binding.

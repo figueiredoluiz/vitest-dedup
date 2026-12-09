@@ -136,8 +136,16 @@ an already-proved registration weight.
 Full loop or suite multipliers also require the remainder of each repeated collection body to
 complete.
 The completion check has a module-size bound; beyond it, skipped weights remain unproved.
-Input-value proofs also have local node and copied-data bounds; exhausting either keeps
-one placeholder even if the file has proof work remaining.
+For array tables, primitive literal cells, initialized immutable scalar constants and dense
+inline array trees share a bounded AST data proof without materializing their values. The existing bounded value
+reader runs first; the data proof adds evidence only while shared work remains.
+Tagged-table cells keep the existing bounded reader because data construction alone does not
+prove completion of named-field title traversal.
+Repeated string leaves share the existing text-byte allowance, including reads through scalar
+constants. If neither bounded path proves completion, one placeholder remains.
+The wider data proof requires a single-argument array-table call identified by the dialect, without
+another receiver invocation. Fixture builders and other executable receiver chains retain the
+existing bounded reader.
 A skipped suite-row comparison marks the run incomplete when `duplicate-each-row` is enabled.
 An unresolved enclosing title pattern rules out that comparison before allowance is reserved.
 Skipped rows retain unverified inputs: both strict reads and strict
