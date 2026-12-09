@@ -2754,6 +2754,52 @@ fn assert_conditional_namespace_corpus(path: &str, corpus: FileCorpus, loads: us
     assert_eq!(outcome.findings[0].rule, crate::model::Rule::DuplicateTest);
 }
 
+/// Provider tracking overflow reports its own cause even when each direct import records a load.
+#[test]
+fn conditional_provider_limit_reports_its_actual_cause() {
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let mut sources = Vec::new();
+    let imports: Vec<_> = (0..=256)
+        .map(|index| {
+            sources.push((format!("helper{index}.ts"), helper.to_owned()));
+            format!("import './helper{index}';")
+        })
+        .collect();
+    // Read small groups first so the root reuses the provider summaries within its import budget.
+    let mut roots = Vec::new();
+    for (index, group) in imports.chunks(32).enumerate() {
+        let path = format!("warm{index}.test.ts");
+        sources.push((path.clone(), conditional_root(&group.join("\n"))));
+        roots.push(path);
+    }
+    for (path, count) in [("at.test.ts", 256), ("past.test.ts", 257)] {
+        sources.push((
+            path.to_owned(),
+            conditional_root(&imports[..count].join("\n")),
+        ));
+        roots.push(path.to_owned());
+    }
+    let files: Vec<_> = sources
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let roots: Vec<_> = roots.iter().map(String::as_str).collect();
+    let mut corpora = corpora(&files, &roots);
+    let past = corpora.pop().unwrap();
+    let at = corpora.pop().unwrap();
+    assert!(at.context_refusals.is_empty(), "{:?}", at.context_refusals);
+    assert_conditional_namespace_corpus("at.test.ts", at, 256);
+    assert_eq!(past.context_refusals.len(), 1);
+    assert_eq!(
+        past.context_refusals[0].reason(),
+        Some((
+            crate::model::ExclusionReason::HelperExportUnreadable,
+            "conditional registration helper tracking exceeded its limit, so the number of registrations that could not be established is unknown",
+        ))
+    );
+    assert_conditional_namespace_corpus("past.test.ts", past, 257);
+}
+
 /// A quoted registration export still crosses an ordinary star with either internal spelling.
 #[test]
 fn single_conditional_namespace_load_retains_quoted_star_bindings() {

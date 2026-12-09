@@ -447,6 +447,14 @@ pub(super) fn analyse(
         // tests several distinct helpers register together is not read, so a file that reaches
         // several reports that the tests behind them are not counted.
         multiple_conditional_loads: collected && reports_withheld,
+        conditional_provider_limit: collected
+            && matches!(
+                module.root_conditional,
+                ConditionalLoad::Multiple {
+                    overflowing: true,
+                    ..
+                }
+            ),
         imports_limited: modules.work.refusal.is_some(),
         import_limit: modules.work.refusal.clone(),
         direct_eval: module.evaluates,
