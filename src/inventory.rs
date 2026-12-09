@@ -371,11 +371,14 @@ pub struct InPlaceMock {
 /// What one module registers.
 #[derive(Clone, Debug, Default)]
 pub struct Inventory {
-    /// The file reaches distinct conditional registration providers, no load records what at
-    /// least one of them registers, the project's configuration admits the namespace route,
-    /// and the file calls no mocking member Vitest hoists above its imports: whether a mocked
-    /// import still evaluates the module it names is not read.
+    /// The file reaches distinct conditional registration providers and either no load records
+    /// what at least one of them registers or provider tracking exceeded its limit, the project's
+    /// configuration admits the namespace route, and the file calls no mocking member Vitest
+    /// hoists above its imports: whether a mocked import still evaluates the module it names is
+    /// not read.
     pub multiple_conditional_loads: bool,
+    /// Provider tracking overflow was the cause of the reported conditional-load refusal.
+    pub(crate) conditional_provider_limit: bool,
     /// Import analysis reached a depth or aggregate work bound; its ambient effects are unknown.
     pub imports_limited: bool,
     /// The first import analysis bound reached, retained for internal diagnostics.

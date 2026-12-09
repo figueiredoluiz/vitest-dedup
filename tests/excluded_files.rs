@@ -376,6 +376,44 @@ fn two_helpers_behind_namespace_reexports_are_listed_without_excluding_a_test() 
     );
 }
 
+/// The public report distinguishes a tracking overflow from a missing namespace load.
+#[test]
+fn conditional_provider_overflow_is_reported_by_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let helper = include_str!("../fixtures/oracle/conditional-namespace-load/helper.ts");
+    let imports: Vec<_> = (0..257)
+        .map(|index| {
+            write(root, &format!("helper{index}.ts"), helper);
+            format!("import './helper{index}';")
+        })
+        .collect();
+    // Discovery reads the warm files first. Each group fits within the cold import budget.
+    for (index, group) in imports.chunks(32).enumerate() {
+        write(root, &format!("warm{index}.test.ts"), group.join("\n"));
+    }
+    write(
+        root,
+        "z-overflow.test.ts",
+        format!("{CLEAN}\n{}", imports.join("\n")),
+    );
+
+    let report: Value = serde_json::from_str(&json_report(root, &[])).unwrap();
+    let entry = report["excludedFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "z-overflow.test.ts")
+        .expect("the overflow file is listed");
+    assert_eq!(entry["testsTotal"], 258);
+    assert_eq!(entry["testsExcluded"], 257);
+    assert_eq!(entry["reason"], "helper-export-unreadable");
+    assert_eq!(
+        entry["detail"],
+        "conditional registration helper tracking exceeded its limit, so the number of registrations that could not be established is unknown"
+    );
+}
+
 /// A test can have an unreadable mock factory and an unreadable fixture at once: both are listed.
 #[test]
 fn independent_context_reasons_are_both_listed() {
