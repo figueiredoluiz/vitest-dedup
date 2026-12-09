@@ -4,6 +4,16 @@
     "call-sequence.test.ts"
   ],
   "files": {
+    "barrel-sequence.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "registered-elsewhere"
+        ],
+        "testsExcluded": 1
+      }
+    },
     "call-plain.test.ts": {
       "tasks": 3,
       "wrapperSites": [

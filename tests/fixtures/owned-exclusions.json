@@ -2453,6 +2453,16 @@
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
+    },
+    "oracle/stored-builder-producer-load/barrel-sequence.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/stored-builder-receiver-proof/callback-call.test.ts": {
+      "reason": "incomplete-trace",
+      "otherReasons": [],
+      "testsExcluded": 0
     }
   }
 }

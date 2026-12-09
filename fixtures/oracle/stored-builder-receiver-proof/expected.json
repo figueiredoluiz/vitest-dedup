@@ -1,0 +1,19 @@
+{
+  "files": {
+    "callback-call.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {
+        "reasons": [
+          "incomplete-trace"
+        ],
+        "testsExcluded": 0
+      }
+    },
+    "type-query.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {}
+    }
+  }
+}
