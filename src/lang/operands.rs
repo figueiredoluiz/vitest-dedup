@@ -1,6 +1,7 @@
 //! Source-local operand construction and completion over the owned syntax and binding facts.
 
 use super::{proof, Declaration, Field, NodeId, Parsed, SymbolId};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// What the bounded construction proof establishes about evaluating one expression.
@@ -12,7 +13,7 @@ pub(crate) enum OperandCompletion {
     Inert,
     /// The expression is outside the supported construction proof.
     Unknown,
-    /// The logical-expression or source-work allowance was exhausted.
+    /// The expression, data or shared source-work allowance was exhausted.
     Limit,
 }
 
@@ -179,6 +180,91 @@ impl<'a> OperandProof<'a> {
             });
         self.reads.insert(read, known);
         known
+    }
+
+    /// Prove primitive scalar data and dense inline arrays without constructing their values.
+    /// Const initializers stay scalar: immutable bindings do not prove an aliased array unwritten.
+    /// Every string occurrence shares the existing text bound, including cached const reads.
+    pub(crate) fn primitive_data(&mut self, node: NodeId, left: &mut usize) -> OperandCompletion {
+        use OperandCompletion::{Limit, Proved, Unknown};
+        if !self.spend(1) {
+            return Limit;
+        }
+        let parsed = self.parsed;
+        if parsed.parse_errors != 0 || !parsed.module_syntax_proved {
+            return Unknown;
+        }
+        let tree = &parsed.tree;
+        let mut pending = vec![(node, true)];
+        let mut text_left = super::limits::MAX_TEXT_BYTES;
+        while let Some((node, arrays)) = pending.pop() {
+            if !self.spend(1) || *left == 0 {
+                return Limit;
+            }
+            *left -= 1;
+            let Some(node) = self.inner(node) else {
+                return Limit;
+            };
+            match tree.kind(node) {
+                "Literal" => match tree.field_of(node, "value") {
+                    Field::Value(Value::String(text)) => {
+                        let Some(remaining) = text_left.checked_sub(text.len()) else {
+                            return Limit;
+                        };
+                        text_left = remaining;
+                    }
+                    Field::Value(Value::Bool(_) | Value::Number(_)) => {}
+                    Field::Value(Value::Null) if tree.text(node, "raw") == Some("null") => {}
+                    _ => return Unknown,
+                },
+                "ArrayExpression" if arrays => {
+                    let mut items = tree.list_entries(node, "elements");
+                    // Bound pending work, then charge each slot before inspecting it.
+                    if items.len() > left.saturating_sub(pending.len()) {
+                        return Limit;
+                    }
+                    for _ in 0..items.len() {
+                        if !self.spend(1) {
+                            return Limit;
+                        }
+                        let Some(item) = items.next().flatten() else {
+                            return Unknown;
+                        };
+                        pending.push((item, true));
+                    }
+                }
+                "Identifier" => {
+                    let Some(symbol) = parsed.scopes.symbol_at(tree.span(node).start) else {
+                        return Unknown;
+                    };
+                    let Declaration::Variable(declaration) =
+                        parsed.scopes.symbol(symbol).declaration
+                    else {
+                        return Unknown;
+                    };
+                    if tree
+                        .parent(declaration)
+                        .and_then(|parent| tree.text(parent, "kind"))
+                        != Some("const")
+                        || tree.span(declaration).end >= tree.span(node).start
+                        || tree
+                            .child(declaration, "id")
+                            .is_none_or(|id| tree.kind(id) != "Identifier")
+                    {
+                        return Unknown;
+                    }
+                    if !self.immutable(symbol) || !self.read_completes(node, Some(declaration)) {
+                        return if self.limited { Limit } else { Unknown };
+                    }
+                    let Some(init) = tree.child(declaration, "init") else {
+                        return Unknown;
+                    };
+                    pending.push((init, false));
+                }
+                _ => return Unknown,
+            }
+        }
+        Proved
     }
 
     /// Keep the logical expression allowance at every visit, including cached binding reads.

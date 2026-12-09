@@ -1048,7 +1048,7 @@ fn sparse_suite_comparisons_do_not_report_limits() {
     }
 }
 
-/// Missing bounded data facts preserve one marker even with source work remaining.
+/// Wide data weights are shared; missing module syntax still preserves one marker.
 #[test]
 fn large_table_weights_keep_bounded_data_fallback() {
     let root = tempfile::tempdir().unwrap();
@@ -1056,14 +1056,14 @@ fn large_table_weights_keep_bounded_data_fallback() {
     let source = include_str!(
         "../../../fixtures/oracle/table-cutoff-registration/transparent-callee.test.ts"
     );
-    for count in [255, 256] {
+    for count in [255, 256, 512, 4096] {
         let rows = vec!["1"; count].join(",");
         let source = source.replace("[1, 2]", &format!("[{rows}]"));
         let (corpus, run) = read_with_allowances(&path, &source, 0, 16);
         assert_record_counts(&corpus, 3, 1);
         assert_independent_names("large-table.test.ts", corpus.clone());
         let (engine, _) = record_table_fixture(&path, corpus);
-        assert_eq!(engine.eligible, if count == 255 { 257 } else { 3 });
+        assert_eq!(engine.eligible, if count < 4096 { count + 2 } else { 3 });
         assert!(run.tables.operand_work_left > 0);
         assert!(table_causes(&engine).failed_reads() && table_causes(&engine).hit_limits());
     }
@@ -1479,6 +1479,266 @@ fn shallow_module_syntax_retains_skipped_weights() {
     assert_independent_names("case.test.ts", corpus.clone());
     let (engine, _) = record_table_fixture(&path, corpus);
     assert_eq!(engine.eligible, 4);
+}
+
+/// Skipped table populations depend on shared data facts, not materialized scalar values.
+#[test]
+fn wide_table_data_retains_skipped_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let source = include_str!("../../../fixtures/oracle/table-data-width/case.test.ts");
+    assert_eq!(skipped_data_population(&path, source), 258);
+}
+
+/// Repeated scalar text keeps skipped registration uncertain without losing independent findings.
+#[test]
+fn table_data_text_bound_preserves_uncertainty() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("text.test.ts");
+    let source = include_str!("../../../fixtures/oracle/table-data-width/text.test.ts");
+    assert_eq!(skipped_data_population(&path, source), 3);
+}
+
+/// A local dense-data refusal must not hide previously proved sparse registration weights.
+#[test]
+fn table_data_sparse_fallback_retains_weights() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for slots in [4095, 4096, 8192] {
+        let source = wide_data_source(&format!("[1,{}2]", ",".repeat(slots - 2)), "");
+        assert_eq!(skipped_data_population(&path, &source), 4, "{slots}");
+    }
+}
+
+/// Early holes leave source work for the unchanged sparse-row value proof.
+#[test]
+fn table_data_sparse_slot_work_preserves_population() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for (rows, slots) in [(6, 3400), (6, 3450), (3, 6900)] {
+        let row = format!("[1,{}2]", ",".repeat(slots - 2));
+        let source = wide_data_source(&format!("[{}]", vec![row; rows].join(",")), "")
+            .replace("test.each(", "test.for(");
+        assert_eq!(
+            skipped_data_population(&path, &source),
+            rows + 2,
+            "{rows}/{slots}"
+        );
+    }
+}
+
+/// Existing sparse proofs retain the complete source allowance before a new admission runs.
+#[test]
+fn table_data_legacy_route_retains_work_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for prefix in [0, 100, 200] {
+        let mut rows = Vec::new();
+        for row in 0..6 {
+            let mut cells = vec![""; if row == 5 { 3580 } else { 3578 }];
+            if row == 5 {
+                cells[..prefix].fill("1");
+            }
+            rows.push(format!("[{},]", cells.join(",")));
+        }
+        let source = wide_data_source(&format!("[{}]", rows.join(",")), "")
+            .replace("test.each(", "test.for(");
+        assert_eq!(skipped_data_population(&path, &source), 8, "{prefix}");
+    }
+}
+
+/// Wide tagged cells do not prove title traversal; narrow supported cells retain their reader.
+#[test]
+fn table_data_tagged_title_keeps_uncertainty() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let owned = include_str!("../../../fixtures/oracle/table-data-tagged-title/case.test.ts");
+    for title in [
+        "$value.map.caller",
+        "$value.constructor.arguments",
+        "$value",
+    ] {
+        let source = owned.replace("$value.map.caller", title);
+        assert_eq!(skipped_data_population(&path, &source), 3, "{title}");
+    }
+    let start = owned.find("${[").unwrap() + 2;
+    let end = start + owned[start..].find("]}").unwrap() + 1;
+    let source = owned
+        .replace(&owned[start..end], "[1]")
+        .replace("$value.map.caller", "$value");
+    assert_eq!(skipped_data_population(&path, &source), 4);
+}
+
+/// An unproved executable fixture receiver prevents an exact skipped registration population.
+#[test]
+fn table_data_fixture_refusal_keeps_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for outer in [2, 257] {
+        let source = fixture_data_source(outer);
+        let (corpus, _) = read_with_allowances(&path, &source, 0, 16);
+        assert_record_counts(&corpus, 3, 3);
+        assert!(corpus
+            .tests
+            .iter()
+            .all(|case| case.exclusion == Some(Exclusion::UnreadableFixture)));
+        let (engine, _) = record_table_fixture(&path, corpus);
+        assert_eq!(engine.eligible, 3, "{outer}");
+        assert!(table_causes(&engine).hit_limits() && table_causes(&engine).failed_reads());
+    }
+}
+
+/// The same owned fixture without the unproved builder retains the new data admission.
+#[test]
+fn table_data_fixture_control_retains_population() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for outer in [2, 257] {
+        let source = fixture_data_source(outer).replace("test.extend(null)", "test");
+        assert_eq!(skipped_data_population(&path, &source), outer * 256 + 2);
+    }
+}
+
+/// A literal overload is not proof that an executable fixture receiver completes.
+#[test]
+fn table_data_fixture_overload_keeps_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let source = fixture_data_source(2).replace("test.extend(null)", "test.extend(null, 0)");
+    assert_eq!(skipped_data_population(&path, &source), 3);
+}
+
+/// A sole builder invocation is still not an array-table factory in a capped suite.
+#[test]
+fn table_data_fixture_single_builder_keeps_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let source = fixture_data_source(2).replace("test.extend(null).each(", "test.extend(null,");
+    let (corpus, _) = read_with_allowances(&path, &source, 0, 0);
+    assert_record_counts(&corpus, 3, 1);
+    assert_independent_names("case.test.ts", corpus.clone());
+    let (engine, _) = record_table_fixture(&path, corpus);
+    assert_eq!(engine.eligible, 3);
+    assert!(table_causes(&engine).hit_limits() && table_causes(&engine).failed_reads());
+}
+
+/// Fixture operations in deferred test bodies do not alter completed registration counts.
+#[test]
+fn table_data_fixture_test_time_retains_population() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let source = wide_data_source("[1,2]", "").replace("expect(1).toBe(1)", "test.extend(null)");
+    let (corpus, _) = read_with_allowances(&path, &source, 0, 16);
+    assert_record_counts(&corpus, 3, 3);
+    let (engine, _) = record_table_fixture(&path, corpus);
+    assert_eq!(engine.eligible, 4);
+    assert!(table_causes(&engine).hit_limits() && table_causes(&engine).failed_reads());
+}
+
+/// Nest the permanent numeric table behind a builder without changing its body or controls.
+fn fixture_data_source(outer: usize) -> String {
+    let owned = include_str!("../../../fixtures/oracle/table-data-width/case.test.ts");
+    let start = owned.find("test.each(").unwrap();
+    let end = owned.find("test('independent'").unwrap();
+    let rows = vec!["1"; outer].join(",");
+    format!(
+        "{}describe.each([{rows}])('outer %i',()=>{{{}}})\n{}",
+        owned[..start].replace("expect, test", "describe, expect, test"),
+        owned[start..end].replace("test.each(", "test.extend(null).each("),
+        &owned[end..]
+    )
+}
+
+/// Check capped record counts, independent findings and uncertainty before returning population.
+fn skipped_data_population(path: &std::path::Path, source: &str) -> usize {
+    let (corpus, _) = read_with_allowances(path, source, 0, 16);
+    assert_record_counts(&corpus, 3, 1);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert_independent_names(name, corpus.clone());
+    let (engine, _) = record_table_fixture(path, corpus);
+    assert!(table_causes(&engine).hit_limits() && table_causes(&engine).failed_reads());
+    engine.eligible
+}
+
+/// Vary table data while keeping the owned registration and independent controls identical.
+fn wide_data_source(input: &str, setup: &str) -> String {
+    let owned = include_str!("../../../fixtures/oracle/table-data-width/case.test.ts");
+    let start = owned.find("test.each([").unwrap();
+    let end = owned.find("])('row %i'").unwrap() + 2;
+    format!(
+        "{}{setup}test.each({input}){}",
+        &owned[..start],
+        &owned[end..]
+    )
+}
+
+/// Data width, scalar bindings and nested arrays retain weights; opaque cells retain uncertainty.
+#[test]
+fn wide_table_data_varies_cells_and_registration_forms() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    for width in [255, 256, 512] {
+        for (cell, setup, supported) in [
+            ("1", "", true),
+            ("'text'", "", true),
+            ("null", "", true),
+            ("[1]", "", true),
+            ("scalar", "const scalar=1;", true),
+            ("alias", "const scalar=1; const alias=scalar;", true),
+            ("scalar", "const scalar=[1];", false),
+            ("scalar", "let scalar=1;", false),
+            ("{}", "", false),
+            ("()=>1", "", false),
+            ("read()", "function read(){return 1}", false),
+        ] {
+            let input = format!("[{}]", vec![cell; width].join(","));
+            let source = wide_data_source(&input, setup);
+            for method in ["each", "for"] {
+                let source = source.replace("test.each(", &format!("test.{method}("));
+                assert_eq!(
+                    skipped_data_population(&path, &source),
+                    if supported { width + 2 } else { 3 },
+                    "{width}/{cell}/{method}"
+                );
+            }
+        }
+    }
+}
+
+/// Wrappers and enclosing suite frames consume the same data fact; exhaustion stays conservative.
+#[test]
+fn wide_table_data_shares_suite_and_work_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("case.test.ts");
+    let rows = format!("[{}]", vec!["1"; 256].join(","));
+    let owned = wide_data_source(&format!("({rows} as const)!"), "export type Row=number;");
+    let suite = owned
+        .replace("expect, test", "describe, expect, test")
+        .replace("test.each(", "describe.each(")
+        .replace(
+            "value => expect(value).toBe(value)",
+            "value => { test('child', () => expect(value).toBe(value)) }",
+        );
+    for (source, frames) in [(owned, 16), (suite, 0)] {
+        for work in [0, 65_536] {
+            fs::write(&path, &source).unwrap();
+            let mut run = Run::default();
+            run.tables.cases_used = crate::corpus::MAX_TABLE_CASES_PER_FILE;
+            run.tables.suite_rows_used =
+                crate::corpus::table_frames::MAX_FILE_SUITE_FRAMES - frames;
+            run.tables.operand_work_left = work;
+            let corpus = read_table_fixture(&path, &source, &mut run);
+            assert_record_counts(&corpus, 3, 1);
+            assert_independent_names("case.test.ts", corpus.clone());
+            let (engine, _) = record_table_fixture(&path, corpus);
+            assert_eq!(
+                engine.eligible,
+                if work == 0 { 3 } else { 258 },
+                "work={work}/frames={frames}"
+            );
+            assert!(table_causes(&engine).failed_reads() && table_causes(&engine).hit_limits());
+        }
+    }
 }
 
 /// Name-diagnostic exhaustion preserves one uncertain marker and independent findings.
