@@ -561,11 +561,8 @@ const UNREAD_CONFIGURATION: [&str; 18] = [
 /// a member whose value this scan cannot read to its end. A command-line override is not in any
 /// file, so this is the configuration's answer alone.
 pub(crate) fn fresh_isolation(path: &Path, sources: &crate::lang::Sources) -> Option<bool> {
-    let source = sources.read(path)?;
+    let source = sources.read_bounded(path, MAX_CONFIG_SOURCE_BYTES)?;
     let bytes = source.as_bytes();
-    if source.len() > MAX_CONFIG_SOURCE_BYTES as usize {
-        return None;
-    }
     // A line comment ends at any line terminator, but the mask ends one at a line feed alone,
     // so the rest of that line could be hidden from the scan.
     if source.chars().any(|c| matches!(c, '\u{2028}' | '\u{2029}'))

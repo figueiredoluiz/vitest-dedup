@@ -2451,6 +2451,13 @@ fn recorded_conditional_loads_read_no_project_configuration() {
     // A configuration the committed view cannot decode: the working tree reads none of it and
     // withholds the load, and a committed view refuses the baseline for reading it.
     let undecodable: &[u8] = b"export default { test: {} } // \xff\n";
+    let mut at_limit = b"export default {}\n".to_vec();
+    at_limit.resize(
+        crate::framework::vitest::config::MAX_CONFIG_SOURCE_BYTES as usize,
+        b' ',
+    );
+    let mut past_limit = at_limit.clone();
+    past_limit.push(0xff);
     // The analysis root inside the repository, the test file, its statements, what else the
     // project holds, the loads the working tree records, and whether the committed view stays
     // readable. The mocking namespace is imported only by the file that calls it: an import of it
@@ -2496,6 +2503,31 @@ fn recorded_conditional_loads_read_no_project_configuration() {
             ],
             0,
             false,
+        ),
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport './barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", at_limit.as_slice()),
+            ],
+            1,
+            true,
+        ),
+        // A byte beyond the limit cannot cause a committed UTF-8 read failure.
+        (
+            "",
+            "conditional.test.ts",
+            "import { expect, test } from 'vitest';\nimport './barrel'",
+            vec![
+                ("barrel.ts", barrel.as_bytes()),
+                ("helper.ts", helper.as_bytes()),
+                ("vitest.config.ts", past_limit.as_slice()),
+            ],
+            0,
+            true,
         ),
         // One helper behind a star the file declares: no import selects it, so nothing is
         // recorded whatever the configuration says.
@@ -2592,6 +2624,7 @@ fn recorded_conditional_loads_read_no_project_configuration() {
             Vec::new(),
         );
         assert_eq!(working.tests, 2 + loads, "{statements}");
+        assert_eq!(working.eligible, 2, "{statements}");
         let view =
             std::sync::Arc::new(crate::modes::RevisionFiles::load(&project, "HEAD", None).unwrap());
         let mut committed = Engine::with_sources(Sources::committed(view.clone()));

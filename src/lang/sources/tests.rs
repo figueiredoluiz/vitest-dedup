@@ -199,6 +199,11 @@ fn factories_and_reads_preserve_the_source_authority() {
     });
     let sources = Sources::committed(tree.clone());
     assert_eq!(sources.read(&path).as_deref(), Some("committed"));
+    assert_eq!(sources.read_bounded(&path, 9).as_deref(), Some("committed"));
+    assert!(sources.read_bounded(&path, 8).is_none());
+    assert!(sources
+        .read_bounded(&dir.path().join("missing"), 9)
+        .is_none());
     assert!(sources.read(&dir.path().join("missing")).is_none());
     assert_eq!(crate::memory::HeapBytes::heap_bytes(&sources), 12345);
     let fs = CommittedFs::of(tree);
@@ -226,6 +231,10 @@ fn invalid_text_and_nonregular_metadata_are_recorded() {
         });
         let fs = CommittedFs::of(tree.clone());
         assert!(fs.read_to_string(&tree.path).is_err());
+        assert_eq!(tree.errors.lock().unwrap().len(), 1);
+        assert!(Sources::committed(tree.clone())
+            .read_bounded(&tree.path, 0)
+            .is_none());
         assert_eq!(tree.errors.lock().unwrap().len(), 1);
         assert_eq!(
             fs.metadata(&tree.path).is_ok(),

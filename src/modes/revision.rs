@@ -420,6 +420,14 @@ impl SourceTree for RevisionFiles {
         self.blob(entry).map_err(|error| self.failed(path, error))
     }
 
+    /// Use the pinned catalog's blob size without starting a content read.
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.files
+            .get(&self.path(path)?)
+            .filter(|entry| entry.kind == SourceKind::File)?
+            .size
+    }
+
     /// Tree entries and synthesized ancestor directories are the only existing paths.
     fn kind(&self, path: &Path) -> Option<SourceKind> {
         let path = self.path(path)?;

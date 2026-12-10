@@ -144,6 +144,24 @@ fn catalog_rejects_nonregular_and_oversized_dependencies() {
     }
 }
 
+/// A narrower limit refuses a known blob before starting the content process.
+#[test]
+fn a_bounded_read_checks_the_recorded_size_before_fetching() {
+    let dir = repository_with(&[("vitest.config.ts", b"export default {}")]);
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("vitest.config.ts");
+    let files = Arc::new(RevisionFiles::load(&root, "HEAD", None).unwrap());
+    let sources = crate::lang::Sources::committed(files.clone());
+    let limit = b"export default {}".len() as u64;
+    assert!(sources.read_bounded(&path, limit - 1).is_none());
+    assert!(files.reader.lock().unwrap().is_none());
+    files.ensure_readable().unwrap();
+    assert_eq!(
+        sources.read_bounded(&path, limit).as_deref(),
+        Some("export default {}")
+    );
+}
+
 /// An absent immutable object is a recorded operational failure, never empty helper source.
 #[test]
 fn unavailable_objects_do_not_turn_into_empty_source() {
