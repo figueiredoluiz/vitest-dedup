@@ -27,6 +27,10 @@ pub enum SourceKind {
 pub trait SourceTree: Debug + Send + Sync {
     /// Read committed bytes, enforcing the source-size limit before allocation.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// The recorded size of a regular file, if the catalog can provide it without fetching content.
+    fn file_size(&self, _path: &Path) -> Option<u64> {
+        None
+    }
     /// Classify a path without consulting the host filesystem.
     fn kind(&self, path: &Path) -> Option<SourceKind>;
     /// Normalize an existing virtual path without following a host symlink.
@@ -77,6 +81,22 @@ impl Sources {
                 .flatten(),
             Some(tree) => text(tree, path).ok(),
         }
+    }
+
+    /// Read text within a caller's limit, checking the catalog's size before requesting bytes.
+    /// Oversized input is a refusal to inspect, independent of whether it would decode.
+    pub(crate) fn read_bounded(&self, path: &Path, limit: u64) -> Option<String> {
+        let Some(tree) = &self.0 else {
+            return crate::discovery::read_bounded(path, limit).ok().flatten();
+        };
+        if tree.file_size(path).is_some_and(|size| size > limit) {
+            return None;
+        }
+        let bytes = tree
+            .read(path)
+            .ok()
+            .filter(|bytes| bytes.len() as u64 <= limit)?;
+        decode_text(tree.as_ref(), path, bytes).ok()
     }
 
     /// A project JavaScript/TypeScript import, under the same policy in either view.
@@ -395,7 +415,11 @@ impl crate::memory::HeapBytes for Sources {
 
 /// Decode source/config text and record invalid committed UTF-8 as an actual failed read.
 fn text(tree: &Arc<dyn SourceTree>, path: &Path) -> io::Result<String> {
-    let bytes = tree.read(path)?;
+    decode_text(tree.as_ref(), path, tree.read(path)?)
+}
+
+/// Decode committed bytes and retain a failed UTF-8 read in the selected catalog.
+fn decode_text(tree: &dyn SourceTree, path: &Path, bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| {
         let message = format!(
             "historical dependency {} is not valid UTF-8",
