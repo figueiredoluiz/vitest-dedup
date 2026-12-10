@@ -131,6 +131,27 @@ impl SourceTree for Tree {
     }
 }
 
+/// Invalid dependency entries withhold this optional proof and leave the source view usable.
+#[test]
+fn package_directory_proof_uses_the_selected_source_view() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let modules = root.join("node_modules");
+    std::fs::write(&modules, "").unwrap();
+    assert!(!Sources::default().package_directory_confined(root, &modules, "vite"));
+
+    let tree = Arc::new(Tree {
+        path: modules.join("vite"),
+        bytes: Vec::new(),
+        kind: SourceKind::File,
+        errors: Mutex::new(Vec::new()),
+    });
+    let sources = Sources::committed(tree.clone());
+    assert!(!sources.package_directory_confined(root, &modules, "vite"));
+    assert!(sources.package_directory_confined(root, &modules, "vitest"));
+    assert!(tree.errors.lock().unwrap().is_empty());
+}
+
 /// Declaration ownership uses one authority for both paths, including missing virtual identities.
 #[test]
 fn relative_identities_cannot_borrow_a_host_file_or_a_host_root() {

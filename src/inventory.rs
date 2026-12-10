@@ -651,8 +651,8 @@ impl Default for ImportWork {
 pub struct Modules {
     sources: crate::lang::Sources,
     cache: crate::memory::RetainedMap<(PathBuf, (bool, Formatting)), ModuleExports>,
-    /// Whether each project configuration read proved a fresh module registry per test file.
-    isolation: crate::memory::RetainedMap<PathBuf, Option<bool>>,
+    /// Each config's isolation proof and the analysis root used for its package scope.
+    isolation: crate::memory::RetainedMap<PathBuf, (PathBuf, Option<bool>)>,
     /// Advances only when a new complete module proof enters `cache`.
     cache_generation: usize,
     active: HashSet<PathBuf>,
@@ -689,16 +689,18 @@ impl Modules {
         }
     }
 
-    /// Whether ordinary discovery leaves `path` on Vitest's default module collection. Each
-    /// project configuration is read once per run.
+    /// Whether ordinary discovery leaves `path` on Vitest's default module collection. Reuses
+    /// a configuration's proof while its analysis root is the same.
     fn default_module_collection(&mut self, path: &Path, root: &Path, source: &str) -> bool {
         let sources = self.sources.clone();
         crate::framework::vitest::config::default_module_collection(path, root, source, &sources, {
-            |config| match self.isolation.get(config) {
-                Some(fresh) => *fresh,
-                None => {
-                    let fresh = crate::framework::vitest::config::fresh_isolation(config, &sources);
-                    self.isolation.insert(config.to_path_buf(), fresh);
+            |config, root| match self.isolation.get(config) {
+                Some((proved_in, fresh)) if proved_in == root => *fresh,
+                _ => {
+                    let fresh =
+                        crate::framework::vitest::config::fresh_isolation(config, root, &sources);
+                    self.isolation
+                        .insert(config.to_path_buf(), (root.to_path_buf(), fresh));
                     fresh
                 }
             }

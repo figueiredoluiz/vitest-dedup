@@ -114,7 +114,12 @@ pub enum Refusal {
 
 /// Parses `source`, read from `path`, whose extension decides the language.
 pub fn parse(path: &Path, source: &str) -> Result<Parsed, Refusal> {
-    parse_with_emit(path, source, &EmitOptions::default())
+    parse_with_emit(path, source, &EmitOptions::default(), false)
+}
+
+/// Parses a bundled configuration, whose loader transforms `.cts` before evaluating it.
+pub(crate) fn parse_bundled_config(path: &Path, source: &str) -> Result<Parsed, Refusal> {
+    parse_with_emit(path, source, &EmitOptions::default(), true)
 }
 
 /// Parses a project module with JSX options selected from the same view as its imports.
@@ -129,18 +134,23 @@ pub(crate) fn parse_project(
     } else {
         EmitOptions::default()
     };
-    parse_with_emit(path, source, &emit)
+    parse_with_emit(path, source, &emit, false)
 }
 
 /// Builds the parser's owned output on its dedicated, bounded stack.
-fn parse_with_emit(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
+fn parse_with_emit(
+    path: &Path,
+    source: &str,
+    emit: &EmitOptions,
+    bundled_config: bool,
+) -> Result<Parsed, Refusal> {
     // Parsing, serialization and tree building recurse with the source's nesting: see
     // [`limits::PARSE_STACK_BYTES`].
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("vitest-dedup-parse".to_owned())
             .stack_size(limits::PARSE_STACK_BYTES)
-            .spawn_scoped(scope, || build::parse(path, source, emit))
+            .spawn_scoped(scope, || build::parse(path, source, emit, bundled_config))
             .map_err(|_| Refusal::Fatal)?
             .join()
             .unwrap_or(Err(Refusal::Fatal))

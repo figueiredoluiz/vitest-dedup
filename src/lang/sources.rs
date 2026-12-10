@@ -199,6 +199,36 @@ impl Sources {
         matches!(self.entry_kind(path), Ok(Some(SourceKind::File)))
     }
 
+    /// Whether an absent package or a confined package with a regular manifest can be assumed.
+    /// Working-tree links may point under an ancestor's dependency directory inside the canonical
+    /// analysis root. Committed links give no location proof and leave the source state intact.
+    pub(crate) fn package_directory_confined(
+        &self,
+        root: &Path,
+        modules: &Path,
+        name: &str,
+    ) -> bool {
+        match self.entry_kind(modules) {
+            Ok(None) => return true,
+            Ok(Some(SourceKind::Directory)) => {}
+            _ => return false,
+        }
+        let package = modules.join(name);
+        let package = match self.entry_kind(&package) {
+            Ok(None) => return true,
+            Ok(Some(SourceKind::Directory)) => Some(package),
+            Ok(Some(SourceKind::Symlink)) if self.0.is_none() => self
+                .canonicalize(modules)
+                .ok()
+                .zip(self.canonicalize(&package).ok())
+                .and_then(|(modules, target)| {
+                    in_ancestor_dependency_store(root, modules.parent()?, &target).then_some(target)
+                }),
+            _ => None,
+        };
+        package.is_some_and(|package| self.entry_is_regular_file(&package.join("package.json")))
+    }
+
     /// Whether the configuration a default script transform reads for `from` resolves. Each
     /// ancestor `tsconfig.json` must be a regular file, since a transform reads it and fails
     /// otherwise. The working tree then requires every one to resolve. A committed view follows
@@ -322,6 +352,18 @@ impl Sources {
         };
         resolve::project_file(file, root, |path| tree.canonicalize(path))
     }
+}
+
+/// Whether the canonical target lies below an ancestor's `node_modules` within the analysis root.
+fn in_ancestor_dependency_store(root: &Path, owner: &Path, target: &Path) -> bool {
+    let (Ok(owner), Ok(target)) = (owner.strip_prefix(root), target.strip_prefix(root)) else {
+        return false;
+    };
+    let mut ancestors = owner.components();
+    let mut target = target.components();
+    target
+        .find(|part| part.as_os_str() == "node_modules" || ancestors.next() != Some(*part))
+        .is_some_and(|part| part.as_os_str() == "node_modules" && target.next().is_some())
 }
 
 /// The `?query` or `#fragment` ending `specifier`, which the resolver drops and Vite loads as a
