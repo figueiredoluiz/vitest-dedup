@@ -1,8 +1,15 @@
 # VitestDedup
 
-[![npm version](https://img.shields.io/npm/v/vitest-dedup)](https://www.npmjs.com/package/vitest-dedup)
-[![crates.io version](https://img.shields.io/crates/v/vitest-dedup)](https://crates.io/crates/vitest-dedup)
-[![License](https://img.shields.io/github/license/figueiredoluiz/vitest-dedup)](LICENSE)
+[![CI](https://github.com/figueiredoluiz/vitest-dedup/actions/workflows/ci.yml/badge.svg)](https://github.com/figueiredoluiz/vitest-dedup/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/codecov/c/github/figueiredoluiz/vitest-dedup/main)](https://app.codecov.io/gh/figueiredoluiz/vitest-dedup)
+[![crates.io](https://img.shields.io/crates/v/vitest-dedup)](https://crates.io/crates/vitest-dedup)
+[![Crate downloads](https://img.shields.io/crates/d/vitest-dedup?label=crate%20downloads)](https://crates.io/crates/vitest-dedup)
+[![npm](https://img.shields.io/npm/v/vitest-dedup)](https://www.npmjs.com/package/vitest-dedup)
+[![npm downloads](https://img.shields.io/npm/d18m/vitest-dedup?label=npm%20downloads)](https://www.npmjs.com/package/vitest-dedup)
+[![MSRV](https://img.shields.io/crates/msrv/vitest-dedup)](https://crates.io/crates/vitest-dedup)
+[![SLSA Build L2](https://slsa.dev/images/gh-badge-level2.svg)](https://github.com/figueiredoluiz/vitest-dedup/releases)
+[![Website](https://img.shields.io/badge/website-vitestdedup.dev-2EA44F)](https://vitestdedup.dev)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A static analyzer that finds duplicate and near-duplicate Vitest tests.
 
