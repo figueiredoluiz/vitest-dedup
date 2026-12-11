@@ -198,6 +198,25 @@ test('snapshot checks the staged bytes and excludes dirty and untracked inputs',
   assert.match(git(root, 'diff', '--cached'), /staged/)
 }))
 
+test('the snapshot preserves its launcher directory and refuses an existing export', () => fixture(root => {
+  const work = join(root, 'launcher')
+  const driver = join(work, 'verify.mjs')
+  const source = join(work, 'source')
+  mkdirSync(work)
+  writeFileSync(driver, 'export {}\n')
+  const options = { work, launcherOwned: true }
+  withSnapshot(root, null, snapshot => {
+    assert.equal(snapshot, source)
+    assert.equal(readFileSync(join(snapshot, 'source.txt'), 'utf8'), 'committed\n')
+  }, process.env, options)
+  assert.equal(existsSync(source), false)
+  assert.equal(readFileSync(driver, 'utf8'), 'export {}\n')
+  mkdirSync(source)
+  writeFileSync(join(source, 'owned.txt'), 'keep\n')
+  assert.throws(() => withSnapshot(root, null, () => assert.fail(), process.env, options), { code: 'EEXIST' })
+  assert.equal(readFileSync(join(source, 'owned.txt'), 'utf8'), 'keep\n')
+}))
+
 test('snapshot exports skip-worktree entries without changing the original index', () => fixture(root => {
   writeFileSync(join(root, 'omitted.txt'), 'indexed bytes\n')
   git(root, 'add', 'omitted.txt')
@@ -314,7 +333,7 @@ test('the default pause blocks for the time it is given', () => {
   assert.ok(performance.now() - start >= 15)
 })
 
-test('a second hook run gets its own export and cache, and a manual run never takes lane 1', () => fixture(root => {
+test('a second push gets its own export and cache, and a manual run never takes lane 1', () => fixture(root => {
   const common = join(root, '.git')
   const env = { ...process.env }
   delete env.CARGO_TARGET_DIR
@@ -322,9 +341,10 @@ test('a second hook run gets its own export and cache, and a manual run never ta
   const key = repositoryKey(common)
   const seen = []
   const check = (snapshot, _steps, options) => { seen.push([snapshot, options.env.CARGO_TARGET_DIR, options.env.CARGO_BUILD_BUILD_DIR]) }
-  writeFileSync(join(root, 'test.rs'), 'fn main() {}\n'); git(root, 'add', 'test.rs')
-  main(['pre-commit'], { root, env, check, print: () => {} })
-  withLock(common, () => main(['pre-commit'], { root, env, check, print: () => {} }))
+  const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
+  const push = () => main(['pre-push'], { root, env, input, check, print: () => {} })
+  push()
+  withLock(common, push)
   const [[snapshot0, cache0], [snapshot1, cache1, build1]] = seen
   assert.equal(snapshot0, join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${key}`, 'source'))
   assert.equal(snapshot1, join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${key}-1`, 'source'))
@@ -337,6 +357,42 @@ test('a second hook run gets its own export and cache, and a manual run never ta
   withLock(common, lane => lanes.push(lane))
   assert.deepEqual(lanes, [1])
   rmSync(join(common, 'delivery-check.lock'), { recursive: true })
+}))
+
+test('a staged check does not take a build lane or create a Cargo cache', () => fixture(root => {
+  const common = join(root, '.git')
+  mkdirSync(join(common, 'delivery-check.lock'))
+  writeFileSync(join(root, 'unstaged.txt'), 'working copy only\n')
+  mkdirSync(join(root, 'scripts/dev'), { recursive: true })
+  writeFileSync(join(root, 'scripts/dev/tool.mjs'), 'export {}\n')
+  git(root, 'add', 'scripts/dev/tool.mjs')
+  let checked = false
+  main(['pre-commit'], { root, print() {}, check(snapshot, steps) {
+    checked = true
+    for (let lane = 1; lane < LANES; lane++) {
+      assert.equal(existsSync(join(common, `delivery-check.lock.${lane}`)), false, `unexpected lock in lane ${lane}`)
+    }
+    assert.equal(readFileSync(join(snapshot, 'scripts/dev/tool.mjs'), 'utf8'), 'export {}\n')
+    assert.equal(existsSync(join(snapshot, 'unstaged.txt')), false)
+    assert.equal(existsSync(join(snapshot, 'target')), false)
+    assert.ok(steps.length > 0)
+    assert.equal(steps.some(step => /^test(?::|$)/.test(step.at(-1))), false)
+  } })
+  assert.ok(checked)
+  assert.equal(existsSync(join(root, 'target')), false)
+}))
+
+test('staged exports honor XDG_RUNTIME_DIR and clean up after verification', () => fixture(root => {
+  const runtime = mkdtempSync(join(tmpdir(), 'dev-check-runtime-'))
+  try {
+    let snapshot
+    main(['pre-commit'], { root, env: { ...process.env, XDG_RUNTIME_DIR: runtime }, print() {}, check(source) {
+      snapshot = source
+      assert.equal(dirname(dirname(source)), runtime)
+    } })
+    assert.ok(snapshot)
+    assert.equal(existsSync(snapshot), false)
+  } finally { rmSync(runtime, { recursive: true, force: true }) }
 }))
 
 test('a run with one lane allowed takes only lane 0', () => fixture(root => {
@@ -440,10 +496,9 @@ test('a lane gets its share of the host, never less than one', () => {
 test('hooks size jobs and test threads per lane, and keep the caller\'s values', () => fixture(root => {
   const seen = []
   const check = (_snapshot, _steps, { env }) => seen.push([env.CARGO_BUILD_JOBS, env.RUST_TEST_THREADS])
-  writeFileSync(join(root, 'README.md'), '# docs\n')
-  git(root, 'add', 'README.md')
-  main(['pre-commit'], { root, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '', RUST_TEST_THREADS: '' } })
-  main(['pre-commit'], { root, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '7', RUST_TEST_THREADS: '5' } })
+  const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
+  main(['pre-push'], { root, input, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '', RUST_TEST_THREADS: '' } })
+  main(['pre-push'], { root, input, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '7', RUST_TEST_THREADS: '5' } })
   assert.deepEqual(seen, [[String(laneShare()), String(laneShare())], ['7', '5']])
 }))
 
@@ -482,12 +537,14 @@ test('pre-commit checks staged Rust, pre-push checks the specified commit, and d
   const hookCache = join(root, 'target/hook-snapshot', repositoryKey(join(root, '.git')))
   const check = (snapshot, steps, options) => {
     snapshots.push(snapshot)
-    assert.equal(options.env.CARGO_TARGET_DIR, hookCache)
-    assert.equal(options.env.CARGO_LLVM_COV_TARGET_DIR, join(hookCache, 'llvm-cov-target'))
     // Pre-commit compiles nothing (fmt only); pre-push runs the CI-like flow with Clippy.
     assert.ok(steps.some(step => step[1] === 'fmt'))
     if (snapshots.length === 1) assert.ok(!steps.some(step => step[1] === 'clippy'))
-    else assert.ok(steps.some(step => step[1] === 'clippy'))
+    else {
+      assert.ok(steps.some(step => step[1] === 'clippy'))
+      assert.equal(options.env.CARGO_TARGET_DIR, hookCache)
+      assert.equal(options.env.CARGO_LLVM_COV_TARGET_DIR, join(hookCache, 'llvm-cov-target'))
+    }
   }
   writeFileSync(join(root, 'test.rs'), 'fn main() {}\n'); git(root, 'add', 'test.rs')
   main(['pre-commit'], { root, env, check, print: line => output.push(line) })
@@ -495,7 +552,7 @@ test('pre-commit checks staged Rust, pre-push checks the specified commit, and d
   main(['pre-push', 'origin', 'url'], { root, env, input: `ref ${revision} remote ${zero}`, check, print: line => output.push(line) })
   assert.equal(snapshots.length, 2)
   assert.ok(snapshots.every(p => !existsSync(p)))
-  assert.equal(snapshots[0], snapshots[1])
+  assert.notEqual(snapshots[0], snapshots[1])
   main(['pre-push'], { root, env, input: `ref ${zero} remote ${revision}`, check: () => assert.fail(), print: line => output.push(line) })
   assert.match(output.at(-1), /No commits/)
 }))
@@ -512,7 +569,8 @@ test('hook snapshots build beneath the configured cache in a directory the check
   const hookCache = join(root, 'cache/hook-snapshot', key)
   writeFileSync(join(root, 'test.rs'), 'fn main() {}\n'); git(root, 'add', 'test.rs')
   let checked = false
-  main(['pre-commit'], { root, env, print: () => {}, check: (snapshot, _steps, options) => {
+  const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
+  main(['pre-push'], { root, env, input, print: () => {}, check: (snapshot, _steps, options) => {
     checked = true
     // The export stays outside the checkout, where no unstaged Cargo config or ignore file of the
     // caller's is an ancestor, in the private runtime directory when the platform has one.
@@ -534,7 +592,7 @@ test('hook snapshots build beneath the configured cache in a directory the check
 
 test('one repository exports every hook snapshot to one cleared directory and one cache; another repository gets its own', () => fixture(root => fixture(other => {
   const seen = []; const caches = []
-  const run = (where) => main(['pre-commit'], { root: where, env: { ...process.env, CARGO_TARGET_DIR: join(root, 'external') }, print: () => {}, check: (snapshot, _steps, options) => {
+  const run = (where) => main(['pre-push'], { root: where, input: `ref ${git(where, 'rev-parse', 'HEAD')} remote ${zero}`, env: { ...process.env, CARGO_TARGET_DIR: join(root, 'external') }, print: () => {}, check: (snapshot, _steps, options) => {
     seen.push(snapshot); caches.push(options.env.CARGO_TARGET_DIR)
     assert.equal(existsSync(join(snapshot, 'leftover')), false, 'an interrupted run leaves nothing behind for the next export')
   } })
@@ -558,8 +616,9 @@ test('hook exports prefer the private runtime directory and fail clearly when th
   const runtime = join(root, 'runtime')
   mkdirSync(runtime)
   const env = { ...process.env, XDG_RUNTIME_DIR: runtime }
+  const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
   let snapshot
-  main(['pre-commit'], { root, env, print: () => {}, check: s => { snapshot = s } })
+  main(['pre-push'], { root, env, input, print: () => {}, check: s => { snapshot = s } })
   assert.equal(dirname(dirname(snapshot)), runtime)
   if (typeof process.getuid === 'function' && process.getuid() === 0) return
   // A directory at the fixed path that cannot be cleared stands in for one another user owns:
@@ -568,7 +627,7 @@ test('hook exports prefer the private runtime directory and fail clearly when th
   mkdirSync(join(taken, 'held'), { recursive: true })
   chmodSync(taken, 0o500)
   try {
-    assert.throws(() => main(['pre-commit'], { root, env, print: () => {}, check: () => assert.fail('exported into a directory it could not prepare') }), /Cannot prepare the hook export directory .*XDG_RUNTIME_DIR or TMPDIR/)
+    assert.throws(() => main(['pre-push'], { root, env, input, print: () => {}, check: () => assert.fail('exported into a directory it could not prepare') }), /Cannot prepare the hook export directory .*XDG_RUNTIME_DIR or TMPDIR/)
   } finally { chmodSync(taken, 0o700) }
 }))
 
@@ -718,6 +777,57 @@ for (const [from, to, rust] of [
   } })
 }))
 
+for (const settings of [['XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP'], ['TMPDIR', 'TMP', 'TEMP'], ['TMP', 'TEMP'], ['TMP'], ['TEMP']]) {
+  test(`pre-commit preserves the arguments and temp selection with ${settings.join(', ')}`, () => fixture(root => {
+    mkdirSync(join(root, 'scripts/dev'), { recursive: true })
+    writeFileSync(join(root, 'scripts/dev/verify.mjs'), [
+      "if (process.argv.slice(2).join(' ') !== 'pre-commit') { console.error('unsupported verifier arguments'); process.exit(7) }",
+      'console.log(process.argv[1])',
+    ].join('\n'))
+    git(root, 'add', 'scripts/dev/verify.mjs')
+    const run = withGitleaks(0, env => {
+      for (const key of Object.keys(env)) if (/^(XDG_RUNTIME_DIR|TMPDIR|TMP|TEMP)$/i.test(key)) delete env[key]
+      for (const key of settings) {
+        env[key] = join(root, key)
+        mkdirSync(env[key])
+      }
+      const expected = env.XDG_RUNTIME_DIR || execFileSync(process.execPath, ['-p', "require('node:os').tmpdir()"], { env, encoding: 'utf8' }).trim()
+      const result = spawnSync('sh', [resolve('.githooks/pre-commit')], { cwd: root, encoding: 'utf8', env })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(realpathSync(dirname(dirname(result.stdout.trim()))), realpathSync(expected))
+      return result
+    })
+    assert.equal(existsSync(dirname(run.stdout.trim())), false)
+  }))
+}
+
+test('pre-commit removes the staged export when the verifier is killed', {
+  skip: process.platform === 'win32' && 'requires POSIX process signals',
+}, () => fixture(root => {
+  mkdirSync(join(root, 'scripts/dev'), { recursive: true })
+  mkdirSync(join(root, 'scripts/check'), { recursive: true })
+  const runtime = join(root, 'runtime')
+  mkdirSync(runtime)
+  const record = join(runtime, 'export-path')
+  writeFileSync(join(root, 'scripts/dev/verify.mjs'), readFileSync(resolve('scripts/dev/verify.mjs')))
+  writeFileSync(join(root, 'scripts/check/check-docstrings.mjs'), [
+    "import { writeFileSync } from 'node:fs'",
+    'writeFileSync(process.env.EXPORT_PATH, process.cwd())',
+    "process.kill(process.ppid, 'SIGKILL')",
+  ].join('\n'))
+  git(root, 'add', 'scripts')
+  const hook = resolve('.githooks/pre-commit')
+  const run = withGitleaks(0, env => spawnSync('sh', [hook], {
+    cwd: root, encoding: 'utf8', env: { ...env, XDG_RUNTIME_DIR: runtime, EXPORT_PATH: record },
+  }))
+  assert.notEqual(run.status, 0, run.stderr)
+  const snapshot = readFileSync(record, 'utf8')
+  const work = dirname(snapshot)
+  assert.equal(dirname(work), runtime, 'the staged export must have one private parent below the runtime directory')
+  assert.ok(basename(work).length <= `vitest-dedup-hook-${repositoryKey(join(root, '.git'))}`.length)
+  assert.equal(existsSync(snapshot), false, 'the interrupted export was left behind')
+}))
+
 for (const mode of ['pre-commit', 'pre-push']) test(`${mode} loads the verifier from the snapshot despite unstaged replacement`, () => fixture(root => {
   mkdirSync(join(root, 'scripts/dev'), { recursive: true })
   writeFileSync(join(root, 'scripts/dev/verify.mjs'), "console.error('snapshot verifier rejected'); process.exit(7)\n")
@@ -848,7 +958,7 @@ for (const [paths, scopes, required] of [
   for (const mode of ['pre-commit', 'pre-push']) {
     const steps = hookCommands(mode, paths, 'scope.diff').map(step => step.join(' '))
     assert.equal(steps[0], 'node scripts/check/check-docstrings.mjs --diff-file scope.diff')
-    for (const step of required) assert.ok(steps.includes(step), step)
+    for (const step of required) assert.equal(steps.includes(step), mode === 'pre-push' || scopes.join('+') === 'docs', step)
     assert.equal(steps.some(step => step.startsWith('cargo ')), false)
     const quality = mode === 'pre-push' && scopes.some(scope => scope !== 'docs')
     for (const gate of ['check:duplication', 'check:coverage:js']) assert.equal(steps.includes('npm run ' + gate), quality)
@@ -962,8 +1072,8 @@ test('the npm manifests run the whole npm chain, with the oracle it pins, and no
     // The chain holds every npm gate; none runs a second time beside it.
     for (const step of ['npm test', 'npm run test:dev-checks', 'npm run check:corpus', 'npm run check:duplication', 'npm run check:coverage:js', 'npm run check:coverage:rust']) assert.equal(steps.includes(step), false, step)
     const commit = hookCommands('pre-commit', [path]).map(step => step.join(' '))
-    assert.ok(commit.includes('npm test') && commit.includes('npm run test:dev-checks'), commit.join())
-    assert.equal(commit.includes('npm run check'), false)
+    assert.ok(commit.includes('npm run check:versions'))
+    for (const step of ['npm test', 'npm run test:dev-checks', 'npm run check']) assert.equal(commit.includes(step), false, step)
   }
   // With a Rust change beside it, the Rust surface still runs its own checks.
   const mixed = prePush(['package.json', 'src/model.rs'])
@@ -1006,9 +1116,9 @@ for (const name of [' docs/guide.md', '\ndocs/guide.md', 'src/空 白.rs']) test
   mkdirSync(dirname(join(root, name)), { recursive: true })
   writeFileSync(join(root, name), 'content\n')
   git(root, 'add', '--', name)
-  const [steps] = plannedChecks(root, 'pre-commit')
-  const marker = name.endsWith('.rs') ? 'cargo fmt --all --check' : 'npm run test:dev-checks'
-  assert.ok(steps.includes(marker), 'unknown staged path cannot become docs-only')
+  const { paths } = changedPaths(root)
+  assert.deepEqual(paths, [name])
+  assert.deepEqual(hookScope(paths), name.endsWith('.rs') ? ['rust'] : ['full'])
 }))
 
 test('existing remote delta handles force updates and HEAD source refs without reading dirty HEAD', () => fixture(root => {

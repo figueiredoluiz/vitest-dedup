@@ -200,7 +200,12 @@ const RUST_COVERAGE = ['npm', 'run', 'check:coverage:rust']
  */
 export function hookCommands(mode, paths, docDiff) {
   const scopes = hookScope(paths)
-  if (scopes.includes('full')) return commands(mode === 'pre-commit' ? 'fast' : 'full', mode === 'pre-push' || rustChanged(paths ?? []), docDiff)
+  if (mode === 'pre-commit') {
+    const steps = staticCommands(docDiff)
+    if (scopes.includes('rust') || (scopes.includes('full') && rustChanged(paths ?? []))) steps.push(FORMAT)
+    return steps
+  }
+  if (scopes.includes('full')) return commands('full', true, docDiff)
   const has = scope => scopes.includes(scope)
   const push = mode === 'pre-push'
   const chain = push && has('node')
@@ -335,7 +340,7 @@ export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [],
   const scopes = hookScope(paths)
   const full = scopes.includes('full')
   const rust = full || scopes.includes('rust')
-  const steps = full ? [...staticCommands(docDiff), FORMAT, ...JS_TESTS] : hookCommands('pre-commit', paths, docDiff)
+  const steps = full ? [...staticCommands(docDiff), FORMAT, ...JS_TESTS] : hookCommands('quick', paths, docDiff)
   if (full || paths.some(path => path === RUST_INVENTORY[1] || (path.startsWith('src/') && path.endsWith('.rs')))) steps.unshift(RUST_INVENTORY)
   if (full || scopes.some(scope => scope !== 'docs')) steps.push(['npm', 'run', 'check:duplication'])
   // JavaScript coverage runs wherever the push hook runs it, on its own or inside `npm run check`;
@@ -564,12 +569,13 @@ export function repositoryKey(common) {
  * @param {string|null} revision Commit-ish, or null to export the staged index.
  * @param {(snapshot: string) => T} check Synchronous consumer of the exported source.
  * @param {NodeJS.ProcessEnv} [env] Environment used to access the source repository.
- * @param {string|null} [work] Fixed export directory, under a parent the caller owns; null
- *   creates a fresh temporary one.
+ * @param {{work?: string, launcherOwned?: boolean}} [options] Optional fixed directory. When
+ *   the launcher owns it, the verifier only creates and removes the source subdirectory.
  * @returns {T} The check's result; errors propagate after cleanup.
  */
-export function withSnapshot(root, revision, check, env = process.env, work = null) {
-  if (work) {
+export function withSnapshot(root, revision, check, env = process.env, { work, launcherOwned = false } = {}) {
+  const launcherOwnsWork = Boolean(work && launcherOwned)
+  if (work && !launcherOwnsWork) {
     // Private like `mkdtemp`'s directory: the export holds staged source other users cannot read.
     // The name is predictable, so the directory is created exclusively: one that appears between
     // the removal and the creation belongs to someone else and fails the run instead of receiving
@@ -580,7 +586,7 @@ export function withSnapshot(root, revision, check, env = process.env, work = nu
     } catch (error) {
       throw new Error(`Cannot prepare the hook export directory ${work}: ${error.message}. If another user owns it, point XDG_RUNTIME_DIR or TMPDIR at a private directory.`)
     }
-  } else work = mkdtempSync(join(tmpdir(), 'vitest-dedup-hook-'))
+  } else if (!work) work = mkdtempSync(join(env.XDG_RUNTIME_DIR || tmpdir(), 'vitest-dedup-hook-'))
   const snapshot = join(work, 'source')
   mkdirSync(snapshot)
   try {
@@ -597,7 +603,7 @@ export function withSnapshot(root, revision, check, env = process.env, work = nu
     git(snapshot, ['add', '--force', '--all'], isolated)
     git(snapshot, ['diff', '--cached', '--check'], isolated)
     return check(snapshot)
-  } finally { rmSync(work, { recursive: true, force: true }) }
+  } finally { rmSync(launcherOwnsWork ? snapshot : work, { recursive: true, force: true }) }
 }
 
 /**
@@ -719,10 +725,26 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
   const updates = mode === 'pre-push' ? pushUpdates(input ?? readFileSync(0, 'utf8')) : []
   if (mode === 'pre-push' && !updates.length) { print('No commits to verify (deletion or up-to-date push).'); return }
   const common = resolve(root, git(root, ['rev-parse', '--git-common-dir'], env))
-  const cache = env.CARGO_TARGET_DIR ? resolve(root, env.CARGO_TARGET_DIR) : join(dirname(common), 'target')
   const logRoot = join(common, 'delivery-check-logs')
   pruneLogs(logRoot)
   const logs = join(logRoot, `${Date.now()}-${process.pid}`)
+  if (mode === 'pre-commit') {
+    const { paths, reason } = changedPaths(root, { env })
+    const scope = hookScope(paths)
+    print(`Verifying the staged index (${scope.join(', ') || 'no changed paths'})`)
+    mkdirSync(logs, { recursive: true })
+    const docDiff = join(logs, 'docstrings-0.diff')
+    writeFileSync(docDiff, scopeDiff(root, { staged: true, env }))
+    const meta = { mode, revision: null, scope, reason, changedPaths: paths.length }
+    // Export beside the copied driver to keep the path short and let the launcher clean up.
+    const options = env.VITEST_DEDUP_STAGED_HOOK === '1' ? { work: dirname(SELF), launcherOwned: true } : undefined
+    withSnapshot(root, null, snapshot => {
+      withNodeModules(snapshot, root, () => check(snapshot, hookCommands(mode, paths, docDiff), { env, logRoot: join(logs, '0'), meta, print }))
+    }, env, options)
+    print(`Verification complete. Logs: ${logs}`)
+    return
+  }
+  const cache = env.CARGO_TARGET_DIR ? resolve(root, env.CARGO_TARGET_DIR) : join(dirname(common), 'target')
   // Each lane gets its share of the host, so lanes running at once do not oversubscribe it.
   const share = String(laneShare())
   const runEnv = { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS || share, RUST_TEST_THREADS: env.RUST_TEST_THREADS || share, CARGO_TARGET_DIR: cache, CARGO_LLVM_COV_TARGET_DIR: env.CARGO_LLVM_COV_TARGET_DIR ? resolve(root, env.CARGO_LLVM_COV_TARGET_DIR) : join(cache, 'llvm-cov-target') }
@@ -744,7 +766,6 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
       withTargetCache(root, cache, () => check(root, commands(mode), { env: runEnv, logRoot: logs, meta: { mode, scope: ['manual'], reason: 'manual profile' }, print }))
       return
     }
-    const revisions = mode === 'pre-commit' ? [{ revision: null }] : updates
     // Snapshots never build in the checkout's cache: a test binary bakes its export's
     // `CARGO_MANIFEST_DIR`, and Cargo would hand it to the checkout once the export is gone. The
     // cache is keyed by repository so two clones sharing one external cache cannot trade binaries
@@ -771,19 +792,19 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
     const coverage = join(hookCache, 'llvm-cov-target')
     const hookEnv = { ...runEnv, CARGO_TARGET_DIR: hookCache, CARGO_BUILD_BUILD_DIR: hookCache, CARGO_LLVM_COV_TARGET_DIR: coverage, CARGO_LLVM_COV_BUILD_DIR: coverage }
     const work = join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${slot}`)
-    for (const [i, update] of revisions.entries()) {
+    for (const [i, update] of updates.entries()) {
       const { revision } = update
-      print(revision ? `Verifying proposed commit ${revision}` : 'Verifying the staged index')
+      print(`Verifying proposed commit ${revision}`)
       mkdirSync(logs, { recursive: true })
       const docDiff = join(logs, `docstrings-${i}.diff`)
-      writeFileSync(docDiff, scopeDiff(root, { revision: revision ?? undefined, staged: !revision, env }))
-      const { paths, reason } = changedPaths(root, { update: revision ? update : undefined, env })
+      writeFileSync(docDiff, scopeDiff(root, { revision, env }))
+      const { paths, reason } = changedPaths(root, { update, env })
       const scope = hookScope(paths)
       print(`Local check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
       const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null }
       withSnapshot(root, revision, snapshot => {
         withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, hookCommands(mode, paths, docDiff), { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
-      }, env, work)
+      }, env, { work })
     }
   }, { lanes: manual ? 1 : LANES, waitMs: QUEUE_MS, print })
   print(`Verification complete. Logs: ${logs}`)
