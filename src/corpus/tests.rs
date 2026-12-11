@@ -1607,6 +1607,87 @@ fn configured_isolation_gates_the_conditional_namespace_load() {
         ("export default { test: { environment: 'node' } }", 1),
         ("export default {}", 1),
         (
+            "export default { test: { testTimeout: 10000, hookTimeout: 0 } };",
+            1,
+        ),
+        ("export default { test: { testTimeout: 10000 * 2 } };", 0),
+        ("export default { test: { silent: true } };", 1),
+        ("export default { test: { silent: false } };", 1),
+        ("export default { test: { silent: !missing() } };", 0),
+        (
+            "import { /* config */ defineConfig } from 'vitest/config';\n\
+             export default defineConfig({ test: { isolate: true } });",
+            0,
+        ),
+        (
+            "import { defineConfig as defineConfig } from 'vite';\n\
+             export default defineConfig({});",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'v\\u0069te';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport default defineConfig<{}>({});",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport default defineConfig({},);",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport default defineConfig({} /* , */);",
+            1,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});\nexport {};",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport {};\nexport default defineConfig({});",
+            1,
+        ),
+        (
+            "import { defineConfig } from 'vite';\nexport default defineConfig(/* config */ {});",
+            1,
+        ),
+        (
+            "import { defineConfig } from 'vite';\n\
+             export default defineConfig({ test: { setupFiles: [/* none */] } });",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\n\
+             export default defineConfig({ test: { environment: /* default */ 'node' } });",
+            0,
+        ),
+        (
+            "import { defineConfig } from 'vite';\n\
+             export default defineConfig({ test: { setupFiles: [], environment: 'node' } });",
+            1,
+        ),
+        (
+            "export default { test: { setupFiles: [/* none */], environment: /* default */ 'node' } };",
+            1,
+        ),
+        (
+            "import { defineConfig as config } from 'vite';\n\
+             export default config({ test: { isolate: true } });",
+            0,
+        ),
+        (
+            "import { defineConfig as __vite_injected_original_dirname } from 'vite';\n\
+             export default __vite_injected_original_dirname({});",
+            0,
+        ),
+        ("throw new Error('config failed');\nexport default {}", 0),
+        ("export default { test: { retry: missing() } }", 0),
+        (
+            "export default { test: { globalSetup: ['./setup.ts'] } }",
+            0,
+        ),
+        (
             "import { defineConfig } from 'vitest/config'\n\
              export default defineConfig({ test: { isolate: true } })",
             1,
@@ -1730,12 +1811,41 @@ fn configured_isolation_gates_the_conditional_namespace_load() {
         ("export default { test: { isolate: false", 0),
         ("export default { test: 1 }", 0),
     ] {
-        assert_owned_conditional_namespace_route(
+        assert_configured_conditional_namespace_route(
             &[
                 ("conditional.test.ts", root),
                 ("barrel.ts", "export * as helper from './helper';"),
                 ("helper.ts", helper),
                 ("vitest.config.ts", config),
+            ],
+            loads,
+        );
+    }
+    for (name, config, loads) in [
+        ("vitest.config.mts", "'use strict';\nexport default {};", 1),
+        (
+            "vitest.config.cts",
+            "export default { test: { isolate: true } };",
+            1,
+        ),
+        (
+            "vitest.config.cts",
+            "import { defineConfig } from 'vitest/config';\n\
+             export default defineConfig({ test: { isolate: true } });",
+            1,
+        ),
+        (
+            "vitest.config.cjs",
+            "export default { test: { isolate: true } };",
+            0,
+        ),
+    ] {
+        assert_configured_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", "export * as helper from './helper';"),
+                ("helper.ts", helper),
+                (name, config),
             ],
             loads,
         );
@@ -1827,6 +1937,412 @@ fn configured_isolation_gates_the_conditional_namespace_load() {
     )
     .unwrap();
     assert_conditional_namespace_corpus("tests/conditional.test.ts", corpus, 0);
+}
+
+/// Supported Vite config loaders can reject an injected prelude before a hashbang.
+#[test]
+fn conditional_isolation_withholds_hashbang_config() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for config in [
+        "#!/usr/bin/env node\nexport default {};",
+        "\u{feff}#!/usr/bin/env node\nexport default {};",
+    ] {
+        assert_owned_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", "export * as helper from './helper';"),
+                ("helper.ts", helper),
+                ("vitest.config.ts", config),
+            ],
+            0,
+        );
+    }
+}
+
+/// A project package or a declared replacement cannot prove wrapper identity.
+#[test]
+fn conditional_isolation_refuses_project_wrappers() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for (package, config, loads) in [
+        (
+            r#"{"name":"vite","type":"module","exports":"./wrapper.mjs"}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"vitest","type":"module","exports":{"./config":"./wrapper.mjs"}}"#,
+            "import { defineConfig } from 'vitest/config';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"owned-project","type":"module","devDependencies":{"vite":"npm:owned-wrapper@1.0.0"}}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"owned-project","type":"module","devDependencies":{"vite":"fork.tar"}}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"owned-project","type":"module","devDependencies":{"vite":"fork.TGZ"}}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"owned-project","type":"module","devDependencies":{"vite":"fork.TaR.Gz"}}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            0,
+        ),
+        (
+            r#"{"name":"owned-project","type":"module","devDependencies":{"vite":"^8.3.4"}}"#,
+            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            1,
+        ),
+    ] {
+        assert_configured_conditional_namespace_route(
+            &[
+                ("conditional.test.ts", root),
+                ("barrel.ts", "export * as helper from './helper';"),
+                ("helper.ts", helper),
+                ("vitest.config.ts", config),
+                ("package.json", package),
+                (
+                    "wrapper.mjs",
+                    "export function defineConfig() { return { test: { isolate: false } } }",
+                ),
+            ],
+            loads,
+        );
+    }
+}
+
+/// A BOM accepted by the config loader retains the named wrapper's isolation proof.
+#[test]
+fn conditional_isolation_accepts_package_manifest_bom() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    assert_configured_conditional_namespace_route(
+        &[
+            ("conditional.test.ts", root),
+            ("barrel.ts", "export * as helper from './helper';"),
+            ("helper.ts", helper),
+            (
+                "vitest.config.ts",
+                "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            ),
+            (
+                "package.json",
+                "\u{feff}{\"name\":\"owned-project\",\"type\":\"module\"}",
+            ),
+        ],
+        1,
+    );
+}
+
+/// The old wrapper layout admits comments before a string option's colon.
+#[test]
+fn conditional_isolation_retains_string_option_key_comments() {
+    for (name, value) in [("environment", "node"), ("pool", "forks")] {
+        for (option, loads) in [
+            (format!("{name} /* : explanation */: '{value}'"), 1),
+            (format!("{name}: /* explanation */ '{value}'"), 0),
+        ] {
+            let config = format!(
+                "import {{ defineConfig }} from 'vite';\n\
+                 export default defineConfig({{ test: {{ {option} }} }});"
+            );
+            assert_wrapped_conditional_namespace_route(&config, loads);
+        }
+    }
+}
+
+/// A wrapper import keeps the whitespace accepted by the previous scanner.
+#[test]
+fn conditional_isolation_preserves_wrapper_import_whitespace() {
+    for (gap, loads) in [(" ", 1), ("\t", 1), ("\u{00a0}", 0)] {
+        let config = format!(
+            "import {{ defineConfig }} from{gap}'vite';\nexport default defineConfig({{}});"
+        );
+        assert_wrapped_conditional_namespace_route(&config, loads);
+    }
+}
+
+/// Runtime wrappers retain the line endings accepted by the original proof.
+#[test]
+fn conditional_isolation_preserves_wrapper_line_endings() {
+    for (newline, loads) in [
+        ("\n", 1),
+        ("\r\n", 1),
+        ("\r", 0),
+        ("\u{2028}", 0),
+        ("\u{2029}", 0),
+    ] {
+        let config = format!(
+            "import {{ defineConfig }} from 'vite';{newline}export default defineConfig({{}});"
+        );
+        assert_wrapped_conditional_namespace_route(&config, loads);
+    }
+}
+
+/// Literal discovery filters only select the entry files whose registrations can be analyzed.
+#[test]
+fn conditional_isolation_preserves_literal_discovery_filters() {
+    for (filters, loads) in [
+        ("include: ['**/*.test.ts'], exclude: ['other/**']", 1),
+        ("exclude: []", 1),
+        ("include: [...['**/*.test.ts']]", 0),
+        ("include: ['**/*.test.ts', , 'other/**']", 0),
+        ("exclude: ['other/**', 0]", 0),
+        ("include: patterns()", 0),
+    ] {
+        let config = format!(
+            "import {{ defineConfig }} from 'vite';\n\
+             export default defineConfig({{ test: {{ {filters} }} }});"
+        );
+        assert_wrapped_conditional_namespace_route(&config, loads);
+    }
+}
+
+/// Empty wrapper execution arrays accept the original whitespace spellings.
+#[test]
+fn conditional_isolation_preserves_empty_array_whitespace() {
+    for name in ["setupFiles", "globalSetup", "execArgv"] {
+        for (contents, loads) in [("\t ", 1), ("\u{feff}", 1), ("\u{00a0}", 0), ("/* c */", 0)] {
+            let config = format!(
+                "import {{ defineConfig }} from 'vite';\n\
+                 export default defineConfig({{ test: {{ {name}: [{contents}] }} }});"
+            );
+            assert_wrapped_conditional_namespace_route(&config, loads);
+        }
+    }
+}
+
+/// Exercise the stock wrapper on the owned conditional namespace fixture.
+fn assert_wrapped_conditional_namespace_route(config: &str, loads: usize) {
+    assert_configured_conditional_namespace_route(
+        &[
+            (
+                "conditional.test.ts",
+                include_str!(
+                    "../../fixtures/oracle/conditional-namespace-load/conditional.test.ts"
+                ),
+            ),
+            (
+                "barrel.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+            ),
+            (
+                "helper.ts",
+                include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+            ),
+            ("vitest.config.ts", config),
+        ],
+        loads,
+    );
+}
+
+/// A hoisted dependency can supply the wrapper even when a nested package has a manifest.
+#[test]
+fn conditional_isolation_checks_hoisted_wrapper_declarations() {
+    let root = include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let helper = include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts");
+    for (manifest, loads) in [
+        (
+            r#"{"name":"owned-workspace","private":true,"workspaces":["packages/*"],"devDependencies":{"vite":"npm:owned-wrapper@1.0.0"}}"#,
+            0,
+        ),
+        (
+            r#"{"name":"owned-workspace","private":true,"workspaces":["packages/*"],"devDependencies":{"vite":"^8.3.4"}}"#,
+            1,
+        ),
+    ] {
+        let path = "packages/member/conditional.test.ts";
+        let files = [
+            (path, root),
+            (
+                "packages/member/barrel.ts",
+                "export * as helper from './helper';",
+            ),
+            ("packages/member/helper.ts", helper),
+            (
+                "packages/member/package.json",
+                r#"{"name":"owned-member","type":"module"}"#,
+            ),
+            (
+                "packages/member/vitest.config.ts",
+                "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            ),
+            ("package.json", manifest),
+        ];
+        let directory = config_scope_fixture();
+        let [corpus] = runs_at(directory.path(), "", &files, &[&[path]])
+            .remove(0)
+            .try_into()
+            .unwrap();
+        assert_conditional_namespace_corpus(path, corpus, loads);
+        let [narrow] = runs_at(
+            directory.path(),
+            "packages/member",
+            &files,
+            &[&["conditional.test.ts"]],
+        )
+        .remove(0)
+        .try_into()
+        .unwrap();
+        assert_conditional_namespace_corpus("conditional.test.ts", narrow, 0);
+    }
+}
+
+/// Wrapper links stay in a governing dependency directory within the selected analysis root.
+#[test]
+#[cfg_attr(windows, ignore = "requires permission to create directory symlinks")]
+fn conditional_isolation_confines_installed_wrapper_links() {
+    const STOCK: &[u8] = br#"{"name":"vite","type":"module","exports":"./index.js"}"#;
+    const REPLACEMENT: &[u8] =
+        br#"{"name":"other-wrapper","type":"module","exports":"./index.js"}"#;
+    let store = "node_modules/.pnpm/vite@8.3.4/node_modules/vite";
+    for (package_dir, link_manifest, manifest, workspace_loads, member_loads) in [
+        ("packages/vite", false, STOCK, 0, 0),
+        ("packages/app/node_modules/.store/vite", false, STOCK, 1, 1),
+        (store, false, STOCK, 1, 0),
+        (store, false, REPLACEMENT, 0, 0),
+        (store, false, b"{}", 0, 0),
+        (store, false, b"{", 0, 0),
+        (store, false, b"\xff", 0, 0),
+        ("packages/other/node_modules/vite", false, STOCK, 0, 0),
+        ("packages/vite", true, STOCK, 0, 0),
+    ] {
+        let directory = config_scope_fixture_with(|root| {
+            prepare_linked_wrapper(root, package_dir, link_manifest, manifest)
+        });
+        let root = directory.path();
+        let member = root.join("packages/app");
+        let path = member.join("conditional.test.ts");
+        let source = fs::read_to_string(&path).unwrap();
+        for (scope, relative, loads) in [
+            (root, "packages/app/conditional.test.ts", workspace_loads),
+            (member.as_path(), "conditional.test.ts", member_loads),
+        ] {
+            let corpus =
+                file(&path, &source, Setting::vitest5(scope), &mut Run::default()).unwrap();
+            assert_conditional_namespace_corpus(relative, corpus, loads);
+        }
+    }
+}
+
+/// Write the member's test inputs and create the installed wrapper link on the same filesystem.
+fn prepare_linked_wrapper(
+    root: &Path,
+    package_dir: &str,
+    link_manifest: bool,
+    manifest: &[u8],
+) -> std::io::Result<()> {
+    let member = root.join("packages/app");
+    fs::create_dir_all(&member)?;
+    for (path, content) in [
+        (
+            "conditional.test.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts"),
+        ),
+        (
+            "helper.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+        ),
+        (
+            "barrel.ts",
+            include_str!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+        ),
+        (
+            "vitest.config.ts",
+            include_str!(
+                "../../tests/fixtures/conditional-namespace-load/linked-wrapper-config.ts"
+            ),
+        ),
+        (
+            "package.json",
+            r#"{"name":"owned-member","type":"module","devDependencies":{"vite":"8.3.4"}}"#,
+        ),
+    ] {
+        fs::write(member.join(path), content)?;
+    }
+    let package = root.join(package_dir);
+    fs::create_dir_all(&package)?;
+    fs::write(package.join("package.json"), manifest)?;
+    let modules = member.join("node_modules");
+    fs::create_dir_all(&modules)?;
+    let installed = modules.join("vite");
+    let (target, link) = if link_manifest {
+        fs::create_dir(&installed)?;
+        (package.join("package.json"), installed.join("package.json"))
+    } else {
+        (package, installed)
+    };
+    if !crate::confine::try_symlink(&target, &link) {
+        return Err(std::io::Error::other(
+            "cannot create the installed wrapper symlink",
+        ));
+    }
+    Ok(())
+}
+
+/// Ancestor metadata can withhold isolation without rejecting an otherwise readable baseline.
+#[test]
+fn conditional_isolation_probes_ancestor_manifest_without_rejecting_baseline() {
+    let source =
+        include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let config =
+        include_bytes!("../../tests/fixtures/conditional-namespace-load/linked-wrapper-config.ts");
+    let limit = crate::framework::vitest::config::MAX_CONFIG_SOURCE_BYTES as usize;
+    let large = vec![b' '; limit + 1];
+    let relative = "packages/app/conditional.test.ts";
+    for (manifest, loads) in [
+        (br#"{"devDependencies":{"vite":"^8.3.4"}}"#.as_slice(), 1),
+        (
+            br#"{"devDependencies":{"vite":"npm:other-wrapper@1.0.0"}}"#.as_slice(),
+            0,
+        ),
+        (b"\xff", 0),
+        (b"{", 0),
+        (large.as_slice(), 0),
+    ] {
+        let directory = crate::modes::tests::repository_with(&[
+            ("package.json", manifest),
+            ("packages/app/package.json", b"{}"),
+            ("packages/app/vitest.config.ts", config),
+            (relative, source.as_bytes()),
+            (
+                "packages/app/barrel.ts",
+                include_bytes!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+            ),
+            (
+                "packages/app/helper.ts",
+                include_bytes!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+            ),
+        ]);
+        let root = directory.path().canonicalize().unwrap();
+        let view =
+            std::sync::Arc::new(crate::modes::RevisionFiles::load(&root, "HEAD", None).unwrap());
+        for sources in [
+            crate::lang::Sources::default(),
+            crate::lang::Sources::committed(view.clone()),
+        ] {
+            let corpus = file(
+                &root.join(relative),
+                source,
+                Setting::vitest5(&root),
+                &mut Run::with_sources(sources),
+            )
+            .unwrap();
+            assert_conditional_namespace_corpus(relative, corpus, loads);
+        }
+        assert!(
+            view.ensure_readable().is_ok(),
+            "ancestor metadata rejected the baseline"
+        );
+    }
 }
 
 /// Vitest loads the first configuration a directory holds in its own order, `vitest.config`
@@ -2771,6 +3287,131 @@ fn assert_owned_conditional_namespace_route(files: &[(&str, &str)], loads: usize
     assert_conditional_namespace_corpus("conditional.test.ts", corpus, loads);
 }
 
+/// Scope fixtures need a scratch parent free from ambient package configuration.
+fn config_scope_fixture() -> tempfile::TempDir {
+    config_scope_fixture_with(|_| Ok(()))
+}
+
+/// Select and prepare an isolation fixture under the platform's temporary parents.
+fn config_scope_fixture_with(prepare: impl Fn(&Path) -> std::io::Result<()>) -> tempfile::TempDir {
+    #[cfg(unix)]
+    let fallback = Some(std::path::PathBuf::from("/tmp"));
+    #[cfg(windows)]
+    let fallback = std::env::var_os("LOCALAPPDATA")
+        .map(|directory| std::path::PathBuf::from(directory).join("Temp"));
+    #[cfg(not(any(unix, windows)))]
+    let fallback = None;
+    config_scope_fixture_under(&std::env::temp_dir(), fallback.as_deref(), prepare)
+        .expect("a writable temporary directory for the config scope fixture")
+}
+
+/// Use the first writable scratch parent and give the fixture its own transform settings.
+fn config_scope_fixture_under(
+    preferred: &Path,
+    fallback: Option<&Path>,
+    prepare: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<tempfile::TempDir> {
+    let create = |parent: &Path| {
+        let parent = parent.canonicalize()?;
+        let sources = crate::lang::Sources::default();
+        let has_ambient_inputs = parent.ancestors().any(|directory| {
+            ["package.json", "node_modules/vite", "node_modules/vitest"]
+                .into_iter()
+                .any(|entry| !sources.entry_absent(&directory.join(entry)))
+        });
+        let test_path = parent.join("fixture.test.ts");
+        // Refuse any governing Vite or Vitest configuration without reading it.
+        if has_ambient_inputs
+            || !crate::framework::vitest::config::default_module_collection(
+                &test_path,
+                &parent,
+                "",
+                &sources,
+                |_, _| None,
+            )
+            || !sources.transform_config_known(&test_path)
+        {
+            return Err(std::io::Error::other(
+                "ambient configuration above scope fixture",
+            ));
+        }
+        let directory = tempfile::tempdir_in(parent)?;
+        fs::write(directory.path().join("tsconfig.json"), "{}")?;
+        prepare(directory.path())?;
+        Ok(directory)
+    };
+    create(preferred).or_else(|error| fallback.map_or(Err(error), create))
+}
+
+/// Use an eligible configured parent even when the fallback is unavailable.
+#[test]
+fn config_scope_fixture_prefers_clean_configured_tempdir() {
+    let scratch = config_scope_fixture();
+    let root = scratch.path().canonicalize().unwrap();
+    let preferred = root.join("preferred");
+    let fallback = root.join("fallback");
+    fs::create_dir(&preferred).unwrap();
+    let select = |preferred: &Path, fallback: Option<&Path>| {
+        config_scope_fixture_under(preferred, fallback, |_| Ok(()))
+    };
+
+    let directory = select(&preferred, None).unwrap();
+    assert_eq!(directory.path().parent(), Some(preferred.as_path()));
+
+    fs::write(
+        preferred.join("tsconfig.json"),
+        r#"{"compilerOptions":{"verbatimModuleSyntax":true}}"#,
+    )
+    .unwrap();
+    let directory = select(&preferred, Some(&preferred)).unwrap();
+    assert_eq!(directory.path().parent(), Some(preferred.as_path()));
+    assert_eq!(
+        fs::read_to_string(directory.path().join("tsconfig.json")).unwrap(),
+        "{}"
+    );
+
+    fs::create_dir(&fallback).unwrap();
+    let directory = select(&root.join("missing"), Some(&fallback)).unwrap();
+    assert_eq!(directory.path().parent(), Some(fallback.as_path()));
+
+    let directory = config_scope_fixture_under(&preferred, Some(&fallback), |fixture| {
+        if fixture.parent() == Some(preferred.as_path()) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        fs::write(fixture.join("prepared"), "")
+    })
+    .unwrap();
+    assert_eq!(directory.path().parent(), Some(fallback.as_path()));
+    assert!(directory.path().join("prepared").is_file());
+
+    let package = root.join("package");
+    let nested = package.join("scratch");
+    fs::create_dir_all(&nested).unwrap();
+    for (marker, source) in [
+        ("package.json", "{}"),
+        ("vite.config.ts", "{}"),
+        ("vitest.workspace.json", "{}"),
+        ("tsconfig.json", r#"{"extends":"./missing.json"}"#),
+    ] {
+        let marker = package.join(marker);
+        fs::write(&marker, source).unwrap();
+        let directory = select(&nested, Some(&fallback)).unwrap();
+        assert_eq!(directory.path().parent(), Some(fallback.as_path()));
+        assert!(select(&nested, None).is_err());
+        fs::remove_file(marker).unwrap();
+    }
+}
+
+/// Check configuration behavior with the package hierarchy established by the fixture.
+fn assert_configured_conditional_namespace_route(files: &[(&str, &str)], loads: usize) {
+    let directory = config_scope_fixture();
+    let [corpus] = runs_at(directory.path(), "", files, &[&["conditional.test.ts"]])
+        .remove(0)
+        .try_into()
+        .unwrap();
+    assert_conditional_namespace_corpus("conditional.test.ts", corpus, loads);
+}
+
 /// The exact load count and the independent pair hold for each test file's corpus.
 fn assert_conditional_namespace_corpus(path: &str, corpus: FileCorpus, loads: usize) {
     assert_eq!(corpus.tests.len(), 2 + loads, "{path}");
@@ -3133,12 +3774,22 @@ fn runs(files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<Vec<FileCorpus>> {
 /// Read the same corpus with discovery limited to one directory within the project.
 fn runs_under(root: &str, files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<Vec<FileCorpus>> {
     let dir = tempfile::tempdir().unwrap();
+    runs_at(dir.path(), root, files, orders)
+}
+
+/// Populate the owned fixture and read its requested test orders from the selected root.
+fn runs_at(
+    directory: &Path,
+    root: &str,
+    files: &[(&str, &str)],
+    orders: &[&[&str]],
+) -> Vec<Vec<FileCorpus>> {
     for (path, content) in files {
-        let path = dir.path().join(path);
+        let path = directory.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
-    let root = dir.path().join(root);
+    let root = directory.join(root);
     let setting = Setting::vitest5(&root);
     orders
         .iter()

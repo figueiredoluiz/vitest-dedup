@@ -6,6 +6,7 @@ use super::{EmitOptions, Parsed, Refusal};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ModuleExportName, Program, Statement};
 use oxc_ast::AstKind;
+use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
@@ -24,7 +25,12 @@ const MAX_MODULE_SYNTAX_WORK: usize = 65_536;
 const MAX_MODULE_SYNTAX_NAME_BYTES: usize = 1024;
 
 /// Parses `source` and builds its owned tree and scopes.
-pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Parsed, Refusal> {
+pub(super) fn parse(
+    path: &Path,
+    source: &str,
+    emit: &EmitOptions,
+    bundled_config: bool,
+) -> Result<Parsed, Refusal> {
     let source_type = SourceType::from_path(path).map_err(|_| Refusal::UnsupportedSource)?;
     if super::limits::parse_refusal(source).is_some() {
         return Err(Refusal::SourceLimit);
@@ -35,6 +41,9 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         return Err(Refusal::Fatal);
     }
     let program = &parsed.program;
+    if bundled_config && !config_syntax_fits(program) {
+        return Err(Refusal::SourceLimit);
+    }
     let json = program.to_estree_json(true, false);
     // The preflight above bounds how deep the tree nests, so serde's own depth limit, far below
     // what that admits, is lifted.
@@ -43,9 +52,10 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
     deserializer.disable_recursion_limit();
     let value = serde_json::Value::deserialize(&mut deserializer).map_err(|_| Refusal::Fatal)?;
     let tree = Tree::from_json(value).ok_or(Refusal::Fatal)?;
-    // Vite's default transform skips .cts. The default parse leaves regex patterns unchecked.
+    // Vite's source transform skips .cts, while its config bundler handles it. The parser
+    // leaves regex patterns unchecked.
     let check_module_syntax = parsed.diagnostics.is_empty()
-        && path.extension().and_then(|extension| extension.to_str()) != Some("cts")
+        && (bundled_config || path.extension().is_none_or(|extension| extension != "cts"))
         && module_syntax_within_budget(&tree, program.source_type)
         && tree.nodes().all(|node| match tree.kind(node) {
             "ImportDeclaration"
@@ -102,6 +112,23 @@ pub(super) fn parse(path: &Path, source: &str, emit: &EmitOptions) -> Result<Par
         syntax_check_attempted: check_module_syntax,
         bare_imports,
     })
+}
+
+/// Bound the configuration proof's owned allocation using the borrowed AST. The ordinary
+/// source and nesting limits already bound this allocation-free walk.
+fn config_syntax_fits(program: &Program<'_>) -> bool {
+    struct Count(usize);
+
+    impl<'a> Visit<'a> for Count {
+        /// Charge each visited syntax node.
+        fn enter_node(&mut self, _node: AstKind<'a>) {
+            self.0 += 1;
+        }
+    }
+
+    let mut count = Count(0);
+    count.visit_program(program);
+    count.0 <= MAX_MODULE_SYNTAX_NODES
 }
 
 /// Wider syntax evidence needs module grammar without TypeScript declaration merging.

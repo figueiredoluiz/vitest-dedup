@@ -7,6 +7,23 @@ fn parsed(source: &str) -> Parsed {
     parse(Path::new("a.test.ts"), source).expect("parses")
 }
 
+/// A flat configuration can exceed the syntax limit while fitting the source byte limit.
+#[test]
+fn bundled_configuration_refuses_width_before_owned_conversion() {
+    for source in [
+        format!("export default {{}};{}", ";".repeat(8_192)),
+        format!(
+            "export default {{ test: {{ retry: [{}] }} }};",
+            "0,".repeat(8_192)
+        ),
+    ] {
+        assert!(matches!(
+            super::parse_bundled_config(Path::new("vitest.config.ts"), &source),
+            Err(Refusal::SourceLimit)
+        ));
+    }
+}
+
 /// A JSX node creates implicit value uses only for the selected factory bindings in scope.
 #[test]
 fn jsx_imports_follow_the_selected_factory_and_scope() {
@@ -56,6 +73,7 @@ fn jsx_imports_follow_the_selected_factory_and_scope() {
             Path::new("a.test.tsx"),
             &format!("{header}\n{imports}\n{body}"),
             &settings,
+            false,
         )
         .unwrap();
         assert_eq!(parsed.parse_errors, 0);

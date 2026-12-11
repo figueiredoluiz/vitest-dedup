@@ -89,14 +89,19 @@ impl Sources {
         let Some(tree) = &self.0 else {
             return crate::discovery::read_bounded(path, limit).ok().flatten();
         };
-        if tree.file_size(path).is_some_and(|size| size > limit) {
-            return None;
-        }
-        let bytes = tree
-            .read(path)
-            .ok()
-            .filter(|bytes| bytes.len() as u64 <= limit)?;
+        let bytes = bounded_committed_bytes(tree.as_ref(), path, limit)?;
         decode_text(tree.as_ref(), path, bytes).ok()
+    }
+
+    /// Probe optional metadata within a byte limit. Undecodable bytes give no proof and leave
+    /// the historical source catalog readable.
+    pub(crate) fn probe_bounded(&self, path: &Path, limit: u64) -> Option<String> {
+        match &self.0 {
+            None => crate::discovery::read_bounded(path, limit).ok().flatten(),
+            Some(tree) => {
+                String::from_utf8(bounded_committed_bytes(tree.as_ref(), path, limit)?).ok()
+            }
+        }
     }
 
     /// A project JavaScript/TypeScript import, under the same policy in either view.
@@ -197,6 +202,42 @@ impl Sources {
     /// it then is.
     pub(crate) fn entry_is_regular_file(&self, path: &Path) -> bool {
         matches!(self.entry_kind(path), Ok(Some(SourceKind::File)))
+    }
+
+    /// Check package location and report the manifest of a confined working-tree link for the
+    /// caller to inspect. Absent packages and regular installations require no link manifest.
+    /// A committed link cannot supply location evidence.
+    pub(crate) fn linked_package_manifest(
+        &self,
+        root: &Path,
+        modules: &Path,
+        name: &str,
+    ) -> Result<Option<PathBuf>, ()> {
+        match self.entry_kind(modules) {
+            Ok(None) => return Ok(None),
+            Ok(Some(SourceKind::Directory)) => {}
+            _ => return Err(()),
+        }
+        let package = modules.join(name);
+        let (package, linked) = match self.entry_kind(&package) {
+            Ok(None) => return Ok(None),
+            Ok(Some(SourceKind::Directory)) => Some((package, false)),
+            Ok(Some(SourceKind::Symlink)) if self.0.is_none() => self
+                .canonicalize(modules)
+                .ok()
+                .zip(self.canonicalize(&package).ok())
+                .and_then(|(modules, target)| {
+                    in_ancestor_dependency_store(root, modules.parent()?, &target)
+                        .then_some((target, true))
+                }),
+            _ => None,
+        }
+        .ok_or(())?;
+        let manifest = package.join("package.json");
+        if !self.entry_is_regular_file(&manifest) {
+            return Err(());
+        }
+        Ok(linked.then_some(manifest))
     }
 
     /// Whether the configuration a default script transform reads for `from` resolves. Each
@@ -324,6 +365,18 @@ impl Sources {
     }
 }
 
+/// Whether the canonical target lies below an ancestor's `node_modules` within the analysis root.
+fn in_ancestor_dependency_store(root: &Path, owner: &Path, target: &Path) -> bool {
+    let (Ok(owner), Ok(target)) = (owner.strip_prefix(root), target.strip_prefix(root)) else {
+        return false;
+    };
+    let mut ancestors = owner.components();
+    let mut target = target.components();
+    target
+        .find(|part| part.as_os_str() == "node_modules" || ancestors.next() != Some(*part))
+        .is_some_and(|part| part.as_os_str() == "node_modules" && target.next().is_some())
+}
+
 /// The `?query` or `#fragment` ending `specifier`, which the resolver drops and Vite loads as a
 /// different module; empty when there is none. A leading `#` is a package import, not a fragment.
 pub(crate) fn query(specifier: &str) -> &str {
@@ -411,6 +464,16 @@ impl crate::memory::HeapBytes for Sources {
     fn heap_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |tree| tree.retained_bytes())
     }
+}
+
+/// Request only content within the caller's budget, using catalog metadata when available.
+fn bounded_committed_bytes(tree: &dyn SourceTree, path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if tree.file_size(path).is_some_and(|size| size > limit) {
+        return None;
+    }
+    tree.read(path)
+        .ok()
+        .filter(|bytes| bytes.len() as u64 <= limit)
 }
 
 /// Decode source/config text and record invalid committed UTF-8 as an actual failed read.

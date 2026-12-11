@@ -25,6 +25,7 @@ globset = "0.4"
 ignore = "0.4"
 oxc_allocator = "=0.161.0"
 oxc_ast = { version = "=0.161.0", features = ["serialize"] }
+oxc_ast_visit = "=0.161.0"
 oxc_parser = "=0.161.0"
 oxc_resolver = "11"
 oxc_semantic = "=0.161.0"
@@ -47,7 +48,6 @@ windows-sys = { version = "0.101.0", features = ["Win32_System_ProcessStatus", "
 
 [dev-dependencies]
 assert_cmd = "2.0"
-oxc_ast_visit = "=0.161.0"
 predicates = "3.1"
 # Without `fork` and `timeout`: properties run in-process, and failures are not persisted to files.
 proptest = { version = "1.12", default-features = false, features = ["std"] }

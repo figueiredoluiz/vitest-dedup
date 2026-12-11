@@ -1,4 +1,4 @@
-//! Static detection of Vitest's `test.globals` setting.
+//! Static detection of Vitest globals, isolation, and test configuration scope.
 //!
 //! Without knowing whether `globals: true` is in effect, a
 //! project that relies on it has its `test`/`describe`/`it` calls silently invisible to
@@ -83,18 +83,15 @@
 //! inside the resolved `test` object, both yield `Unknown` with a diagnostic explaining why, rather
 //! than a single repo-wide answer that would be wrong for at least one project.
 //!
-//! # Why this module has no dependency on the rest of the crate
+//! # Isolation proof
 //!
-//! `src/lang/` is the only module tree permitted to import an `oxc_*` crate
-//! (a test in `src/lang/tests.rs` enforces it); this module does not need one, since it never builds an
-//! AST -- a disciplined textual scan is sufficient for the narrow question it answers, and staying
-//! off `oxc_*` avoids even raising the containment question. It also does not import
-//! `crate::config` or `crate::model`: at the time this module was written it was not yet wired
-//! into `src/lib.rs`, so keeping it self-contained (`std` plus `tempfile` in tests) let it be
-//! verified in an isolated scratch crate. [`MAX_CONFIG_SOURCE_BYTES`] intentionally duplicates the
-//! value of `crate::config::MAX_CONFIG_FILE_BYTES` rather than importing it; the two are expected
-//! to be kept in sync by inspection since both encode the same "config is untrusted input" policy.
+//! The isolation check uses the owned syntax tree and scope bindings from `crate::lang` to
+//! establish when the default module registry is isolated per test file. The textual scans
+//! above describe globals detection and configuration scope.
+//! [`MAX_CONFIG_SOURCE_BYTES`] shares the untrusted-input limit of
+//! [`crate::config::MAX_CONFIG_FILE_BYTES`].
 
+use crate::lang::{Declaration, Field, NodeId, Scopes, Tree};
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
@@ -449,13 +446,14 @@ fn workspace_files<'a>(directory: &'a Path) -> impl Iterator<Item = PathBuf> + '
 /// reads a configuration only where this function calls it. No configuration is read until every
 /// ancestor has proved free of a workspace file and every governing configuration has proved inside
 /// the analysis root and a regular file: a read that fails refuses a committed baseline, and none
-/// is needed where any ancestor already withholds the proof.
+/// is needed where any ancestor already withholds the proof. The closure receives the canonical
+/// analysis root for its own reads.
 pub(crate) fn default_module_collection(
     path: &Path,
     root: &Path,
     source: &str,
     sources: &crate::lang::Sources,
-    mut isolation: impl FnMut(&PathBuf) -> Option<bool>,
+    mut isolation: impl FnMut(&PathBuf, &Path) -> Option<bool>,
 ) -> bool {
     // Vitest inspects the full source for environment directives before starting the worker.
     if source.contains("@vitest-environment") || source.contains("@jest-environment") {
@@ -494,350 +492,383 @@ pub(crate) fn default_module_collection(
             configs.push(config);
         }
     }
-    configs.iter().all(|config| isolation(config) == Some(true))
+    configs
+        .iter()
+        .all(|config| isolation(config, &root) == Some(true))
 }
 
-/// The members the configuration object itself may hold: the framework's own object, and the
-/// three members of it this scan reads in the top-level spelling older configurations use.
-/// Every other member is a bundler option (a plugin, an alias, a resolver, an asset rule), and
-/// what it does to an import is not read.
-const ROOT_CONFIGURATION: [&str; 4] = ["test", "isolate", "pool", "setupFiles"];
-
-/// The environments the framework ships with: each collects a test file as the default one
-/// does. One of the project's own runs its setup first, and can stop before the test file.
-const BUILTIN_ENVIRONMENTS: [&str; 4] = ["node", "jsdom", "happy-dom", "edge-runtime"];
-
-/// Members whose presence ends the read inside the framework's own object: each can bring in an
-/// isolation this file does not spell, run or collect the tests somewhere else, or redirect
-/// what an import evaluates to.
-const UNREAD_CONFIGURATION: [&str; 18] = [
-    "extends",
-    "projects",
-    "workspace",
-    "browser",
-    "poolOptions",
-    "experimental",
-    "poolMatchGlobs",
-    // A setup file runs in the test file's registry before it, and can mock the helper.
-    "setupFiles",
-    // A custom runner collects each file its own way.
-    "runner",
-    // A literal member of that name sets the prototype, and with it every value not spelled.
-    "__proto__",
-    // Type checking alone collects no runtime test.
-    "typecheck",
-    // The configuration is awaited: a `then` member can resolve it to something else.
-    "then",
-    // An environment of the project's own, chosen by a pattern, can stop before the test file.
-    "environmentMatchGlobs",
-    "plugins",
-    "resolve",
-    "alias",
-    // A dependency option can hand a module to the runtime's own loader, which resolves the
-    // module's own imports its own way.
-    "deps",
-    "server",
-];
-
-/// Whether the Vitest project configuration at `path`, a regular file of `sources`, proves that
-/// every test file evaluates its imports in a module registry of its own, read without executing
-/// it.
-///
-/// `Some(true)` when `isolate` is absent or exactly the word `true` wherever the configuration
-/// spells it, and nothing else can turn isolation off or redirect an import: Vitest 5.1 resolves
-/// `isolate` to `false` by itself for the `vmThreads`, `vmForks` and `typescript` pools, maps an
-/// enabled browser project's `isolate` to the top level, a workspace, an `extends` clause or a
-/// spread can bring in a value this file does not spell, a setup file can mock the helper, a
-/// custom runner can collect a file its own way, a project that only type-checks collects no
-/// runtime test, a `then` member can resolve the awaited configuration to something else, and a
-/// plugin, an alias, a resolver, an asset rule or a dependency option can change what an import
-/// evaluates to, so the
-/// configuration object holds nothing but the framework's own object and the three members of it
-/// this scan reads in the top-level spelling older configurations use. `Some(false)`
-/// for exactly the word `false`. `None` for a file that could not be read; that holds a line
-/// terminator other than a line feed or a carriage return before one, or a regular expression, a
-/// division or an escaped identifier anywhere; whose default export is not the file's last
-/// statement, an object literal or the framework's own `defineConfig` around one; or that holds
-/// a member whose value this scan cannot read to its end. A command-line override is not in any
-/// file, so this is the configuration's answer alone.
-pub(crate) fn fresh_isolation(path: &Path, sources: &crate::lang::Sources) -> Option<bool> {
+/// Whether the Vitest configuration proves a module registry per test file, without executing it.
+/// The source read and the owned module proof have independent size limits. Dynamic configuration,
+/// unsupported options, and errors in the program are unknown. A literal `false` at either level
+/// withholds isolation, including where a later duplicate property would override it.
+pub(crate) fn fresh_isolation(
+    path: &Path,
+    root: &Path,
+    sources: &crate::lang::Sources,
+) -> Option<bool> {
     let source = sources.read_bounded(path, MAX_CONFIG_SOURCE_BYTES)?;
-    let bytes = source.as_bytes();
-    // A line comment ends at any line terminator, but the mask ends one at a line feed alone,
-    // so the rest of that line could be hidden from the scan.
-    if source.chars().any(|c| matches!(c, '\u{2028}' | '\u{2029}'))
-        || bytes
-            .iter()
-            .enumerate()
-            .any(|(at, byte)| *byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
+    let (isolated, imports) = isolation_syntax(path, &source)?;
+    if isolated && !imports.is_empty() {
+        check_config_package_scope(path, root, sources, &imports)?;
+    }
+    Some(isolated)
+}
+
+/// Prove the configuration's syntax and retain imports for the separate package scope check.
+fn isolation_syntax(path: &Path, source: &str) -> Option<(bool, Vec<&'static str>)> {
+    // Older supported bundlers place their injected bindings before this header.
+    if source
+        .strip_prefix('\u{feff}')
+        .unwrap_or(source)
+        .starts_with("#!")
     {
         return None;
     }
-    let masked = mask_non_code(&source)?;
-    // A regular expression stays in the masked text: a bracket inside one ends an object early
-    // for every brace-matching scan, and import-shaped text inside one is not an import. A
-    // backslash outside a string or a comment escapes an identifier, and hides its spelling.
-    if masked.contains(&'/') || masked.contains(&'\\') {
+    let parsed = crate::lang::parse_bundled_config(path, source).ok()?;
+    if parsed.parse_errors != 0 || !parsed.module_syntax_proved {
         return None;
     }
-    let original: Vec<char> = source.chars().collect();
-    let (open, close) = literal_config_object(&masked, &original)?;
-    let mut off = false;
-    let mut levels = vec![(open + 1..close, false)];
-    while let Some((range, nested)) = levels.pop() {
-        // Whether `stop` is the end of a member's value: only the next member or the object's
-        // end may follow, so no operator can continue or replace what was read. The text is
-        // skipped as written: the mask blanks a template or a string as it blanks a comment.
-        let ends_value = |stop: usize| {
-            let next = skip_trivia(&original, stop, range.end);
-            next == range.end || original[next] == ','
-        };
-        for (start, end, value) in direct_properties(&masked, range.clone())? {
-            let key = &masked[start..end];
-            // A blanked string is whitespace to the masked scan, so a string value is located in
-            // the original instead.
-            let in_original = spells(key, "pool") || spells(key, "environment");
-            let text = if in_original { &original } else { &masked };
-            let value = value
-                + text[value..]
-                    .iter()
-                    .take_while(|c| is_js_whitespace(**c))
-                    .count();
-            if !nested && !ROOT_CONFIGURATION.iter().any(|name| spells(key, name)) {
-                return None;
-            }
-            if spells(key, "isolate") {
-                // The value is the word alone: an operator or an assertion after it is not read.
-                let isolated = literal_bool_at(&masked, value, range.end)?;
-                if !ends_value(value + if isolated { 4 } else { 5 }) {
-                    return None;
-                }
-                off |= !isolated;
-            } else if spells(key, "pool") {
-                // Vitest resolves `isolate` to false by itself on these pools.
-                let pool = plain_string(&original, value)?;
-                if (!spells(pool, "threads") && !spells(pool, "forks"))
-                    || !ends_value(value + 2 + pool.len())
-                {
-                    return None;
-                }
-            } else if spells(key, "test") && !nested {
-                if masked.get(value) != Some(&'{') {
-                    return None;
-                }
-                let close = find_matching_close(&masked, value)?;
-                if !ends_value(close + 1) {
-                    return None;
-                }
-                levels.push((value + 1..close, true));
-            } else if spells(key, "environment") {
-                // The environment is one bare quoted name the framework ships with.
-                let environment = plain_string(&original, value)?;
-                if !ends_value(value + 2 + environment.len())
-                    || !BUILTIN_ENVIRONMENTS
-                        .iter()
-                        .any(|known| spells(environment, known))
-                {
-                    return None;
-                }
-            } else if spells(key, "setupFiles") {
-                // No setup file at all, read in the original: one that ran could mock the
-                // helper before the test, and a blanked string is whitespace to a masked scan.
-                if original.get(value) != Some(&'[') {
-                    return None;
-                }
-                let close = skip_whitespace(&original, value + 1);
-                if original.get(close) != Some(&']') || !ends_value(close + 1) {
-                    return None;
-                }
-            } else if UNREAD_CONFIGURATION.iter().any(|name| spells(key, name)) {
-                return None;
-            }
-        }
+    let (object, imports) = isolation_config_object(&parsed.tree, &parsed.scopes, source)?;
+    let wrapper_source = (!imports.is_empty()).then_some(source);
+    // Keep the original line endings for configs that depend on an imported wrapper.
+    if wrapper_source.is_some_and(|source| {
+        let bytes = source.as_bytes();
+        source.contains(['\u{2028}', '\u{2029}'])
+            || bytes
+                .iter()
+                .enumerate()
+                .any(|(at, byte)| *byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
+    }) {
+        return None;
     }
-    Some(!off)
+    let isolated = isolation_members(&parsed.tree, object, true, wrapper_source)?;
+    Some((isolated, imports))
 }
 
-/// The object literal of the `export default` expression in `masked`, when the whole exported
-/// expression is that literal or one call of the framework's own `defineConfig` around it.
-///
-/// `None` for any other shape. A call with several arguments or another callee (`mergeConfig`, a
-/// project's own wrapper) can merge in what this file does not spell, and an operator after the
-/// literal (`{ ... } && { ... }`) can replace its value. What follows the literal is skipped as
-/// written, in `original`: the mask blanks a template or a string as it blanks a comment, and a
-/// tagged template, an object followed at once by a template literal, calls that object.
-/// [`locate_config_object`] answers the looser question the `globals` reader asks.
-fn literal_config_object(masked: &[char], original: &[char]) -> Option<(usize, usize)> {
-    let mut value = find_export_default_value_start(masked)?;
-    let mut wrapped = false;
-    if masked.get(value) != Some(&'{') {
-        let mut callee_end = value;
-        while masked.get(callee_end).is_some_and(|c| is_ident_char(*c)) {
-            callee_end += 1;
+/// Exclude a self-reference in the nearest package scope or a declared hoisted replacement.
+/// Read only confined manifests for an otherwise eligible config, within a shared byte limit.
+fn check_config_package_scope(
+    config: &Path,
+    root: &Path,
+    sources: &crate::lang::Sources,
+    imports: &[&str],
+) -> Option<()> {
+    let mut manifests = Vec::new();
+    let mut linked_manifests = Vec::new();
+    for directory in config.parent()?.ancestors() {
+        let manifest = directory.join("package.json");
+        let modules = directory.join("node_modules");
+        if !directory.starts_with(root) {
+            if !sources.entry_absent(&manifest)
+                || imports
+                    .iter()
+                    .any(|name| !sources.entry_absent(&modules.join(name)))
+            {
+                return None;
+            }
+            continue;
         }
-        if !spells(&masked[value..callee_end], "defineConfig")
-            || !imports_define_config(masked, original)
+        for &name in imports {
+            if let Some(manifest) = sources.linked_package_manifest(root, &modules, name).ok()? {
+                linked_manifests.push((manifest, name));
+            }
+        }
+        if sources.entry_absent(&manifest) {
+            continue;
+        }
+        if !sources.entry_is_regular_file(&manifest) {
+            return None;
+        }
+        manifests.push(manifest);
+    }
+    let mut remaining = MAX_CONFIG_SOURCE_BYTES;
+    let mut read_manifest = |manifest: &Path| {
+        let text = sources.probe_bounded(manifest, remaining)?;
+        remaining -= text.len() as u64;
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+            text.strip_prefix('\u{feff}').unwrap_or(&text),
+        )
+        .ok()
+    };
+    for (index, manifest) in manifests.into_iter().enumerate() {
+        let package = read_manifest(&manifest)?;
+        let name = package.get("name").and_then(serde_json::Value::as_str);
+        let has_exports = package.get("exports").is_some_and(|field| !field.is_null());
+        if (index == 0 && has_exports && name.is_some_and(|name| imports.contains(&name)))
+            || declares_package_replacement(&package, imports)
         {
             return None;
         }
-        value = skip_trivia(original, callee_end, original.len());
-        if original.get(value) != Some(&'(') {
+    }
+    for (manifest, name) in linked_manifests {
+        let package = read_manifest(&manifest)?;
+        if package.get("name").and_then(serde_json::Value::as_str) != Some(name) {
             return None;
         }
-        value = skip_trivia(original, value + 1, original.len());
-        if original.get(value) != Some(&'{') {
-            return None;
-        }
-        wrapped = true;
     }
-    let close = find_matching_close(masked, value)?;
-    let mut rest = skip_trivia(original, close + 1, original.len());
-    if wrapped {
-        if original.get(rest) != Some(&')') {
-            return None;
-        }
-        rest = skip_trivia(original, rest + 1, original.len());
-    }
-    while original.get(rest) == Some(&';') {
-        rest = skip_trivia(original, rest + 1, original.len());
-    }
-    (rest == original.len()).then_some((value, close))
+    Some(())
 }
 
-/// Whether the file imports `defineConfig` by name, as a runtime binding, from a module that
-/// provides it (`vitest/config` or `vite`), so that a call of it returns its argument.
-///
-/// Each statement is read in the original up to its module's quote or up to the next statement's
-/// first word, so one pass reads every statement once. The wrapper's own specifier is read on its
-/// own: a type specifier or a rename beside it binds nothing of the wrapper's and refuses nothing.
-fn imports_define_config(masked: &[char], original: &[char]) -> bool {
-    (0..masked.len()).any(|start| {
-        if !is_word(masked, start, "import") {
-            return false;
-        }
-        // A property named `import` (`marker.import`) is no declaration, whatever follows it,
-        // and any whitespace JavaScript reads may stand between the dot and the name.
-        let property = masked[..start]
-            .iter()
-            .rposition(|c| !is_js_whitespace(*c) && !c.is_whitespace())
-            .is_some_and(|at| masked[at] == '.');
-        if property {
-            return false;
-        }
-        // Up to the module: an import with named bindings has either nothing before `{` or a
-        // single default binding followed by `,`, then comma-separated specifiers inside `{...}`,
-        // then `from` and the module string.
-        let (mut braced, mut closed, mut default_comma, mut groups): (
-            bool,
-            bool,
-            bool,
-            Vec<Vec<&[char]>>,
-        ) = (false, false, false, vec![Vec::new()]);
-        let mut at = start + "import".len();
-        let mut module = None;
-        while at < original.len() {
-            let c = original[at];
-            if is_ident_char(c) {
-                let word_start = at;
-                while at < original.len() && is_ident_char(original[at]) {
-                    at += 1;
-                }
-                let word = &original[word_start..at];
-                if closed {
-                    if spells(word, "from") {
-                        module = Some(at);
-                    }
-                    break;
-                }
-                // The first word of the next statement.
-                if spells(word, "import") || spells(word, "export") {
-                    break;
-                }
-                if !braced && default_comma {
-                    break;
-                }
-                groups
-                    .last_mut()
-                    .expect("a group is always open")
-                    .push(word);
-            } else if c == '{' && !braced {
-                braced = true;
-                groups.push(Vec::new());
-                at += 1;
-            } else if c == '}' && braced && !closed {
-                closed = true;
-                at += 1;
-            } else if c == ',' && !closed {
-                if braced {
-                    if groups.last().is_none_or(Vec::is_empty) {
-                        break;
-                    }
-                    groups.push(Vec::new());
-                } else if groups[0].len() == 1 && !default_comma {
-                    default_comma = true;
-                } else {
-                    break;
-                }
-                at += 1;
-            } else if is_js_whitespace(c) {
-                at += 1;
-            } else {
-                break;
-            }
-        }
-        let names = |group: &[&[char]]| group.iter().any(|word| spells(word, "defineConfig"));
-        module.is_some_and(|from| {
-            // Before `{`, only empty (`import { ... }`) or a single default binding followed by `,`
-            // (`import vite, { ... }`) is a valid runtime clause; `import type { ... }` has no `,`.
-            (groups[0].is_empty() || (groups[0].len() == 1 && default_comma))
-                // The wrapper's specifier is its bare name: not `type defineConfig`, which binds
-                // nothing at runtime, and not a rename, which binds it under another name.
-                && groups[1..].iter().any(|group| group.len() == 1 && names(group))
-                && !groups[1..].iter().any(|group| group.len() > 1 && names(group))
-                && plain_string(original, skip_whitespace(original, from)).is_some_and(|text| {
-                    ["vitest/config", "vite"]
-                        .iter()
-                        .any(|known| spells(text, known))
-                })
+/// Whether a package manifest has a requirement that can supply a different wrapper package.
+fn declares_package_replacement(
+    package: &serde_json::Map<String, serde_json::Value>,
+    imports: &[&str],
+) -> bool {
+    [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ]
+    .into_iter()
+    .filter_map(|section| package.get(section))
+    .any(|dependencies| {
+        imports.iter().any(|name| {
+            dependencies
+                .get(*name)
+                .is_some_and(|reference| !registry_package_reference(reference))
         })
     })
 }
 
-/// Whether `text` has `word` at `at`, bounded by identifier characters on both sides.
-fn is_word(text: &[char], at: usize, word: &str) -> bool {
-    let word: Vec<char> = word.chars().collect();
-    text.get(at..at.saturating_add(word.len()))
-        .is_some_and(|found| *found == word[..])
-        && (at == 0 || !is_ident_char(text[at - 1]))
-        && !text.get(at + word.len()).is_some_and(|c| is_ident_char(*c))
+/// Whether a dependency requirement selects the requested registry package. Protocols, paths
+/// and archives can supply another package and give no wrapper identity.
+fn registry_package_reference(reference: &serde_json::Value) -> bool {
+    reference.as_str().is_some_and(|reference| {
+        let reference = reference.trim();
+        let lowercase = reference.to_ascii_lowercase();
+        !reference.starts_with('.')
+            && !reference.contains([':', '/', '\\', '@', '#'])
+            && ![".tgz", ".tar.gz", ".tar"]
+                .into_iter()
+                .any(|suffix| lowercase.ends_with(suffix))
+    })
 }
 
-/// The first offset at or after `start` that is not JavaScript whitespace.
-fn skip_whitespace(text: &[char], start: usize) -> usize {
-    start
-        + text[start..]
-            .iter()
-            .take_while(|c| is_js_whitespace(**c))
-            .count()
+/// Find the single default object, directly exported or passed to the framework's wrapper.
+/// Return the retained configuration imports along with it so package scope can be checked.
+fn isolation_config_object(
+    tree: &Tree,
+    scopes: &Scopes,
+    source: &str,
+) -> Option<(NodeId, Vec<&'static str>)> {
+    // Vite's config bundler injects file-scope bindings with this prefix.
+    if scopes.symbols().any(|id| {
+        let symbol = scopes.symbol(id);
+        symbol.top_level && symbol.name.starts_with("__vite_injected_original_")
+    }) {
+        return None;
+    }
+    let mut exported = None;
+    let mut imports = Vec::new();
+    for statement in tree.list(tree.root(), "body") {
+        let statement = statement?;
+        let kind = tree.kind(statement);
+        if kind == "EmptyStatement" {
+            continue;
+        }
+        // Preserve the earlier final-export shape while wrapper provenance is unresolved.
+        if exported.is_some() {
+            return None;
+        }
+        if tree.erased_declaration(statement) || tree.empty_export(statement) {
+            continue;
+        }
+        match kind {
+            "ExpressionStatement" if tree.text(statement, "directive") == Some("use strict") => {}
+            "ImportDeclaration" => imports.push(config_import(tree, statement, source)?),
+            "ExportDefaultDeclaration" => {
+                exported = tree.child(statement, "declaration");
+            }
+            _ => return None,
+        }
+    }
+    let exported = exported?;
+    let object = if tree.kind(exported) == "CallExpression" {
+        config_wrapper_argument(tree, scopes, exported, source)?
+    } else {
+        exported
+    };
+    Some((object, imports))
 }
 
-/// Whether `word` spells `text` exactly.
-fn spells(word: &[char], text: &str) -> bool {
-    word.iter().copied().eq(text.chars())
+/// The single argument of a call to the scoped runtime wrapper import.
+fn config_wrapper_argument(
+    tree: &Tree,
+    scopes: &Scopes,
+    call: NodeId,
+    source: &str,
+) -> Option<NodeId> {
+    let callee = tree.child(call, "callee")?;
+    let callee_span = tree.span(callee);
+    if tree.kind(callee) != "Identifier"
+        || source.get(callee_span.start as usize..callee_span.end as usize) != Some("defineConfig")
+        || tree.child(call, "typeArguments").is_some()
+    {
+        return None;
+    }
+    let symbol = scopes.symbol_at(tree.span(callee).start)?;
+    let Declaration::Import {
+        import, specifier, ..
+    } = &scopes.symbol(symbol).declaration
+    else {
+        return None;
+    };
+    if tree.erased_declaration(*import) || !runtime_config_wrapper(tree, *specifier, source) {
+        return None;
+    }
+    match tree.list(call, "arguments").as_slice() {
+        [Some(argument)] => {
+            let end = tree.span(*argument).end as usize;
+            let close = tree.span(call).end as usize;
+            let following: Vec<_> = source.get(end..close)?.chars().collect();
+            let next = skip_trivia(&following, 0, following.len());
+            matches!(following.get(next..), Some([')'])).then_some(*argument)
+        }
+        _ => None,
+    }
 }
 
-/// The text of the one-line single- or double-quoted string literal starting at `pos`, without
-/// escapes; `None` for anything else.
-fn plain_string(original: &[char], pos: usize) -> Option<&[char]> {
-    let quote = match original.get(pos)? {
-        quote @ ('\'' | '"') => *quote,
+/// The package named by an import of the framework wrapper or its type specifiers.
+fn config_import(tree: &Tree, import: NodeId, source: &str) -> Option<&'static str> {
+    let module = tree.child(import, "source")?;
+    let span = tree.span(module);
+    // Keep the original plain import form until the resolved wrapper can be identified.
+    let clause = source.get(tree.span(import).start as usize..span.start as usize)?;
+    if clause
+        .chars()
+        .any(|ch| matches!(ch, '/' | '\\') || (ch.is_whitespace() && !is_js_whitespace(ch)))
+        || source
+            .get(span.start as usize..span.end as usize)?
+            .contains('\\')
+    {
+        return None;
+    }
+    let package = match tree.text(module, "value")? {
+        "vite" => "vite",
+        "vitest/config" => "vitest",
         _ => return None,
     };
-    let end = (pos + 1..original.len())
-        .take_while(|&i| original[i] != '\n')
-        .find(|&i| original[i] == quote)?;
-    let text = &original[pos + 1..end];
-    (!text.contains(&'\\')).then_some(text)
+    let specifiers = tree.list(import, "specifiers");
+    (!specifiers.is_empty()
+        && specifiers.into_iter().all(|specifier| {
+            specifier.is_some_and(|specifier| {
+                tree.text(specifier, "importKind") == Some("type")
+                    || runtime_config_wrapper(tree, specifier, source)
+            })
+        }))
+    .then_some(package)
+}
+
+/// Whether this specifier binds the runtime wrapper under its original name.
+fn runtime_config_wrapper(tree: &Tree, specifier: NodeId, source: &str) -> bool {
+    let span = tree.span(specifier);
+    tree.kind(specifier) == "ImportSpecifier"
+        && tree.text(specifier, "importKind") != Some("type")
+        && source.get(span.start as usize..span.end as usize) == Some("defineConfig")
+        && ["imported", "local"].into_iter().all(|field| {
+            tree.child(specifier, field)
+                .is_some_and(|name| tree.text(name, "name") == Some("defineConfig"))
+        })
+}
+
+/// Prove each option from the root or its literal `test` object. Unknown options can affect
+/// loading or collection and require their own proof.
+fn isolation_members(
+    tree: &Tree,
+    object: NodeId,
+    root: bool,
+    wrapper_source: Option<&str>,
+) -> Option<bool> {
+    if tree.kind(object) != "ObjectExpression" {
+        return None;
+    }
+    let mut isolated = true;
+    for property in tree.list(object, "properties") {
+        let property = property?;
+        let key = tree.child(property, "key")?;
+        if tree.kind(property) != "Property"
+            || tree.text(property, "kind") != Some("init")
+            || tree.flag(property, "computed")
+            || tree.flag(property, "method")
+            || tree.flag(property, "shorthand")
+            || tree.kind(key) != "Identifier"
+        {
+            return None;
+        }
+        let name = tree.text(key, "name")?;
+        let value = tree.child(property, "value")?;
+        let literal = match tree.field_of(value, "value") {
+            Field::Value(literal) if tree.kind(value) == "Literal" => literal,
+            _ => &serde_json::Value::Null,
+        };
+        // Keep the earlier literal spellings when the config depends on an imported wrapper.
+        if let Some(source) = wrapper_source {
+            let key = tree.span(key);
+            let value_span = tree.span(value);
+            if source
+                .get(key.start as usize..key.end as usize)?
+                .contains('\\')
+                || (literal.is_string()
+                    && !plain_wrapper_string(
+                        source.get(key.end as usize..value_span.start as usize)?,
+                        source.get(value_span.start as usize..value_span.end as usize)?,
+                    ))
+                || (matches!(name, "setupFiles" | "globalSetup" | "execArgv")
+                    && tree.kind(value) == "ArrayExpression"
+                    && !source
+                        .get(value_span.start as usize..value_span.end as usize)?
+                        .chars()
+                        .all(|ch| matches!(ch, '[' | ']') || is_js_whitespace(ch)))
+            {
+                return None;
+            }
+        }
+        match (root, name) {
+            (true, "test") => isolated &= isolation_members(tree, value, false, wrapper_source)?,
+            (_, "isolate") => isolated &= literal.as_bool()?,
+            (_, "pool") if matches!(literal.as_str(), Some("threads" | "forks")) => {}
+            (false, "environment")
+                if matches!(
+                    literal.as_str(),
+                    Some("node" | "jsdom" | "happy-dom" | "edge-runtime")
+                ) => {}
+            (false, "include" | "exclude") if literal_discovery_filter(tree, value) => {}
+            (_, "setupFiles") | (false, "globalSetup" | "execArgv")
+                if tree.kind(value) == "ArrayExpression"
+                    && tree.list(value, "elements").is_empty() => {}
+            (false, "globals" | "silent") if literal.is_boolean() => {}
+            (false, "testTimeout" | "hookTimeout")
+                if literal
+                    .as_f64()
+                    .is_some_and(|timeout| timeout.is_finite() && timeout >= 0.0) => {}
+            (false, "retry")
+                if literal
+                    .as_f64()
+                    .is_some_and(|count| count >= 0.0 && count.fract() == 0.0) => {}
+            _ => return None,
+        }
+    }
+    Some(isolated)
+}
+
+/// Discovery selects entry files separately; literal filters do not change how they execute.
+fn literal_discovery_filter(tree: &Tree, value: NodeId) -> bool {
+    tree.kind(value) == "ArrayExpression"
+        && tree.list(value, "elements").into_iter().all(|element| {
+            element.is_some_and(|element| {
+                tree.kind(element) == "Literal" && tree.text(element, "value").is_some()
+            })
+        })
+}
+
+/// Preserve comments before the colon while keeping the original bare string value spelling.
+fn plain_wrapper_string(gap: &str, spelling: &str) -> bool {
+    let gap: Vec<_> = gap.chars().collect();
+    let colon = skip_trivia(&gap, 0, gap.len());
+    gap.get(colon) == Some(&':')
+        && gap[colon + 1..].iter().copied().all(is_js_whitespace)
+        && !spelling.contains('\\')
 }
 
 /// The normalized text of a config file's own `test` object, for use as a scope identity.
@@ -1585,47 +1616,6 @@ fn find_direct_key_value_starts_with(
     matches
 }
 
-/// Direct `identifier: value` properties of an object literal's interior `range`: where each key
-/// starts and ends, and where its value starts, in source order.
-///
-/// `None` at the first direct member that is not one — a spread, a quoted or computed key, a
-/// shorthand, an accessor or a method — because such a member can add or replace any property.
-/// [`find_direct_key_value_starts`] answers the looser question `globals` asks; isolation is read
-/// only from an object that spells every direct member.
-fn direct_properties(masked: &[char], range: Range<usize>) -> Option<Vec<(usize, usize, usize)>> {
-    let mut properties = Vec::new();
-    // The identifier directly before the scan position, and whether a key's colon just passed.
-    let mut word: Option<(usize, usize)> = None;
-    let mut after_colon = false;
-    for i in outside_brackets(masked, range.clone()) {
-        let c = masked[i];
-        if is_js_whitespace(c) {
-            continue;
-        }
-        if after_colon {
-            after_colon = c != ',';
-            continue;
-        }
-        if is_ident_char(c) {
-            word = Some(match word {
-                Some((start, _)) => (start, i + 1),
-                None => (i, i + 1),
-            });
-            continue;
-        }
-        match (word.take(), c) {
-            (None, ',') => {}
-            (Some((start, end)), ':') => {
-                properties.push((start, end, i + 1));
-                after_colon = true;
-            }
-            _ => return None,
-        }
-    }
-    // A word still waiting at the end of the interior is the last member's own name.
-    word.is_none().then_some(properties)
-}
-
 /// Collect direct-key value offsets in a masked object range, skipping masked whitespace
 /// after each colon. Use [`find_direct_key_value_starts_precise`] for string/template values.
 pub(crate) fn find_direct_key_value_starts(
@@ -1754,11 +1744,8 @@ mod tests {
     /// turns isolation off.
     #[test]
     fn isolation_is_proved_by_every_member_that_could_change_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let sources = crate::lang::Sources::default();
-        let isolation = |contents: &str| {
-            write(directory.path(), "vitest.config.ts", contents);
-            fresh_isolation(&directory.path().join("vitest.config.ts"), &sources)
+        let isolation = |contents| {
+            isolation_syntax(Path::new("vitest.config.ts"), contents).map(|proof| proof.0)
         };
         for config in [
             "export default {}",
@@ -1770,10 +1757,6 @@ mod tests {
             "import { defineConfig } from 'vite'\nexport default defineConfig({})",
             "export default { test: { environment: 'jsdom', isolate: true } }",
             "import {\n  defineConfig,\n} from 'vitest/config'\n\
-             export default defineConfig({ test: { isolate: true } })",
-            // Each statement before the import ends at its own module.
-            "import './a'\nimport './b'\n\
-             import { defineConfig } from 'vitest/config'\n\
              export default defineConfig({ test: { isolate: true } })",
             "export default { isolate: true }",
             "export default { test: { pool: 'forks', isolate: true } }",
@@ -1789,11 +1772,11 @@ mod tests {
             "export default {\r\n  test: { isolate: true }\r\n}",
             // No setup file runs before the test.
             "export default { test: { setupFiles: [] } }",
-            // A type specifier, a rename, or a default import beside the wrapper binds nothing of
-            // the wrapper's own.
+            // Types erase beside a runtime wrapper import.
             "import { defineConfig, type UserConfig } from 'vitest/config'\nexport default defineConfig({})",
-            "import { base as shared, defineConfig } from 'vite'\nexport default defineConfig({})",
-            "import vite, { defineConfig } from 'vite'\nexport default defineConfig({})",
+            "import type { Options } from './types';\n\
+             declare const flag: boolean;\nexport {};\nexport default { test: { globals: true, retry: 2 } };",
+            "export default { test: { globalSetup: [], execArgv: [] } };",
         ] {
             assert_eq!(isolation(config), Some(true), "{config}");
         }
@@ -1804,6 +1787,9 @@ mod tests {
             "export default { isolate: false, test: { isolate: true } }",
             "export default { test: { isolate: false }, isolate: true }",
             "export default { test: { isolate: false, environment: 'node' } }",
+            "export default { test: { // note\r isolate: false,\n } }",
+            "export default { test: { // note\u{2028} isolate: false,\n } }",
+            "export default { test: { is\\u006Flate: false } }",
         ] {
             assert_eq!(isolation(config), Some(false), "{config}");
         }
@@ -1824,9 +1810,8 @@ mod tests {
             "export default { test: { 'isolate': false } }",
             "const base = { isolate: false };\nexport default { test: { ...base } }",
             "export default { ...base, test: {} }",
-            // The default export is the file's last statement, and one object literal: a call
-            // with several arguments, a wrapper of the project's own, or an operator after the
-            // literal can change what it spells.
+            // The default object must be evaluated with no intervening project code, dynamic
+            // export expression or unknown wrapper.
             "export default defineConfig({ test: { isolate: true } })",
             "export default { test: { isolate: true } }\nexport const later = 1;",
             "export default { test: {} } && { test: { isolate: false } }",
@@ -1838,16 +1823,21 @@ mod tests {
             "import { defineConfig } from './shared.ts'\nexport default defineConfig({})",
             "import { configDefaults as defineConfig } from 'vitest/config'\n\
              export default defineConfig({})",
-            // The wrapper is a named runtime binding of `vitest/config` or `vite` alone.
+            // Runtime imports and calls must resolve to known exports.
+            "import './a';\nexport default {}",
+            "import {} from 'vite';\nexport default {}",
+            "import { type Other } from './a';\nexport default {}",
+            "import { other, defineConfig } from 'vite';\nexport default defineConfig({})",
+            "import vite, { defineConfig } from 'vite'\nexport default defineConfig({})",
+            "import { defineConfig } from 'vite';\nexport default defineConfig?.({})",
             "import defineConfig from 'vitest/config'\nexport default defineConfig({})",
             "import { defineConfig } from 'vitest'\nexport default defineConfig({})",
             "import type { defineConfig } from 'vitest/config'\n\
              export default defineConfig({ test: { isolate: true } })",
-            // The wrapper's own specifier is its bare name: type-only binds nothing at runtime,
-            // a rename binds it under another name, and repeating it with a modifier or alias in
-            // the same import is refused as well.
+            // A type-only or renamed binding cannot supply a runtime value under its old name.
             "import { type defineConfig } from 'vitest/config'\nexport default defineConfig({})",
             "import { defineConfig as config } from 'vitest/config'\nexport default defineConfig({})",
+            "import { defineConfig as config } from 'vite';\nexport default config({ test: { isolate: true } });",
             "import { defineConfig as config, type UserConfig } from 'vitest/config'\n\
              export default defineConfig({})",
             "import { defineConfig, type defineConfig } from 'vitest/config'\n\
@@ -1881,9 +1871,7 @@ mod tests {
              const marker = {}, from = 0;\n\
              marker.\u{00a0}import\n{ defineConfig }\nfrom\n'vitest/config';\n\
              export default defineConfig({})",
-            // The mask blanks a template or a string as it blanks a comment, so the text after
-            // the object and after a value is read as written: a tagged template is an
-            // expression of its own.
+            // Trailing syntax can form another expression instead of the literal or call.
             "export default {}`config`",
             "export default {} 'later'",
             "import { defineConfig } from 'vitest/config'\nexport default defineConfig({})`config`",
@@ -1901,6 +1889,12 @@ mod tests {
             "export default { setupFiles: [setup] }",
             "export default { test: { setupFiles: setup } }",
             "export default { test: { setupFiles: [] && [] } }",
+            "export default { test: { setupFiles: [,] } }",
+            "export default { test: { globalSetup: './setup.ts' } }",
+            "export default { test: { execArgv: ['--require', './setup.cjs'] } }",
+            "export default { test: { retry: 0.5 } }",
+            "export default { test: { globals: [] } }",
+            "export default { test: { reporters: ['./reporter.ts'] } }",
             "export default { test: { experimental: {} } }",
             "export default { test: { poolMatchGlobs: [] } }",
             // A custom runner collects a file its own way, and a prototype says nothing.
@@ -1928,15 +1922,10 @@ mod tests {
             "export default { test: { server: { deps: { external: ['./helper'] } } } }",
             "export default { environment: 'node', test: { isolate: true } }",
             "export default { include: ['src'], test: { isolate: true } }",
-            // Another line terminator ends a comment the mask reads to its line feed.
-            "export default { test: { // note\r isolate: false,\n } }",
-            "export default { test: { // note\u{2028} isolate: false,\n } }",
-            // A regular expression, a division or an escaped identifier anywhere: the masked
-            // text is not read as code.
+            // Arbitrary initialization before the export can change what the config does.
             "const note = /import defineConfig from 'vite'/;\n\
              function defineConfig(config) {\n  return { ...config, test: { isolate: false } };\n}\n\
              export default defineConfig({})",
-            "export default { test: { is\\u006Flate: false } }",
             "const ratio = 1 / 2;\nexport default { test: { isolate: true } }",
             // A pool or project that resolves isolation its own way.
             "export default { test: { pool: 'vmThreads' } }",
@@ -1973,9 +1962,19 @@ mod tests {
         ] {
             assert_eq!(isolation(config), None, "{config}");
         }
-        // A file that is not there, or too large to scan.
+    }
+
+    /// Isolation has no source to prove for a missing or oversized configuration.
+    #[test]
+    fn isolation_refuses_missing_and_oversized_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let sources = crate::lang::Sources::default();
         assert_eq!(
-            fresh_isolation(&directory.path().join("absent.config.ts"), &sources),
+            fresh_isolation(
+                &directory.path().join("absent.config.ts"),
+                directory.path(),
+                &sources
+            ),
             None
         );
         write(
@@ -1987,78 +1986,13 @@ mod tests {
             ),
         );
         assert_eq!(
-            fresh_isolation(&directory.path().join("oversized.config.ts"), &sources),
+            fresh_isolation(
+                &directory.path().join("oversized.config.ts"),
+                directory.path(),
+                &sources
+            ),
             None
         );
-    }
-
-    /// Check static Vitest config: every direct property of an object is read in source order,
-    /// and the first member that is not a plain `key: value` stops the scan.
-    #[test]
-    fn direct_properties_are_read_until_one_cannot_be() {
-        let masked = |source: &str| mask_non_code(source).unwrap();
-        let source = "environment: 'node', retry: { count: 2 }, pool: 'forks', 5: 'x', test: {}";
-        let chars = masked(source);
-        let properties = direct_properties(&chars, 0..chars.len()).unwrap();
-        let keys = properties
-            .iter()
-            .map(|(start, end, _)| chars[*start..*end].iter().collect::<String>())
-            .collect::<Vec<_>>();
-        assert_eq!(keys, ["environment", "retry", "pool", "5", "test"]);
-        // A property's value starts right after its own colon.
-        assert_eq!(
-            properties[2].2,
-            source.find("pool:").unwrap() + "pool:".len()
-        );
-        // A value's own commas and colons stay inside it.
-        let commas = masked("a: x ? y : z, b: (c, d), c: 3");
-        assert_eq!(
-            direct_properties(&commas, 0..commas.len()).unwrap().len(),
-            3
-        );
-        let empty = masked("");
-        assert!(direct_properties(&empty, 0..0).unwrap().is_empty());
-        for unreadable in [
-            "...base",
-            "a: 1, ...base",
-            "'quoted': 1",
-            "[key]: 1",
-            "shorthand",
-            "a: 1, shorthand",
-            "method() {}",
-            "get access() { return 1 }",
-            "isolate?: false",
-            "*generator() {}",
-        ] {
-            let chars = masked(unreadable);
-            assert_eq!(
-                direct_properties(&chars, 0..chars.len()),
-                None,
-                "{unreadable}"
-            );
-        }
-    }
-
-    /// Check static Vitest config: a string value is read from the original text, since masking
-    /// blanks it.
-    #[test]
-    fn a_plain_string_is_one_line_without_escapes() {
-        let chars = |source: &str| source.chars().collect::<Vec<_>>();
-        assert_eq!(
-            plain_string(&chars("'forks'"), 0),
-            Some(&chars("forks")[..])
-        );
-        assert_eq!(
-            plain_string(&chars("x \"threads\""), 2),
-            Some(&chars("threads")[..])
-        );
-        assert_eq!(plain_string(&chars("''"), 0), Some(&[][..]));
-        assert_eq!(plain_string(&chars("`threads`"), 0), None);
-        assert_eq!(plain_string(&chars("'th\\treads'"), 0), None);
-        assert_eq!(plain_string(&chars("'unterminated"), 0), None);
-        assert_eq!(plain_string(&chars(""), 0), None);
-        assert!(spells(&chars("forks"), "forks"));
-        assert!(!spells(&chars("forks"), "fork"));
     }
 
     /// Check static Vitest config: a root configuration symlinked out of the analysis root is not
