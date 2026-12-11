@@ -2200,20 +2200,23 @@ fn conditional_isolation_checks_hoisted_wrapper_declarations() {
 #[test]
 #[cfg_attr(windows, ignore = "requires permission to create directory symlinks")]
 fn conditional_isolation_confines_installed_wrapper_links() {
-    for (package_dir, link_manifest, workspace_loads, member_loads) in [
-        ("packages/vite", false, 0, 0),
-        ("packages/app/node_modules/.store/vite", false, 1, 1),
-        (
-            "node_modules/.pnpm/vite@8.3.4/node_modules/vite",
-            false,
-            1,
-            0,
-        ),
-        ("packages/other/node_modules/vite", false, 0, 0),
-        ("packages/vite", true, 0, 0),
+    const STOCK: &[u8] = br#"{"name":"vite","type":"module","exports":"./index.js"}"#;
+    const REPLACEMENT: &[u8] =
+        br#"{"name":"other-wrapper","type":"module","exports":"./index.js"}"#;
+    let store = "node_modules/.pnpm/vite@8.3.4/node_modules/vite";
+    for (package_dir, link_manifest, manifest, workspace_loads, member_loads) in [
+        ("packages/vite", false, STOCK, 0, 0),
+        ("packages/app/node_modules/.store/vite", false, STOCK, 1, 1),
+        (store, false, STOCK, 1, 0),
+        (store, false, REPLACEMENT, 0, 0),
+        (store, false, b"{}", 0, 0),
+        (store, false, b"{", 0, 0),
+        (store, false, b"\xff", 0, 0),
+        ("packages/other/node_modules/vite", false, STOCK, 0, 0),
+        ("packages/vite", true, STOCK, 0, 0),
     ] {
         let directory = config_scope_fixture_with(|root| {
-            prepare_linked_wrapper(root, package_dir, link_manifest)
+            prepare_linked_wrapper(root, package_dir, link_manifest, manifest)
         });
         let root = directory.path();
         let member = root.join("packages/app");
@@ -2235,6 +2238,7 @@ fn prepare_linked_wrapper(
     root: &Path,
     package_dir: &str,
     link_manifest: bool,
+    manifest: &[u8],
 ) -> std::io::Result<()> {
     let member = root.join("packages/app");
     fs::create_dir_all(&member)?;
@@ -2253,7 +2257,9 @@ fn prepare_linked_wrapper(
         ),
         (
             "vitest.config.ts",
-            "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+            include_str!(
+                "../../tests/fixtures/conditional-namespace-load/linked-wrapper-config.ts"
+            ),
         ),
         (
             "package.json",
@@ -2264,7 +2270,7 @@ fn prepare_linked_wrapper(
     }
     let package = root.join(package_dir);
     fs::create_dir_all(&package)?;
-    fs::write(package.join("package.json"), r#"{"name":"vite"}"#)?;
+    fs::write(package.join("package.json"), manifest)?;
     let modules = member.join("node_modules");
     fs::create_dir_all(&modules)?;
     let installed = modules.join("vite");
@@ -2280,6 +2286,63 @@ fn prepare_linked_wrapper(
         ));
     }
     Ok(())
+}
+
+/// Ancestor metadata can withhold isolation without rejecting an otherwise readable baseline.
+#[test]
+fn conditional_isolation_probes_ancestor_manifest_without_rejecting_baseline() {
+    let source =
+        include_str!("../../fixtures/oracle/conditional-namespace-load/conditional.test.ts");
+    let config =
+        include_bytes!("../../tests/fixtures/conditional-namespace-load/linked-wrapper-config.ts");
+    let limit = crate::framework::vitest::config::MAX_CONFIG_SOURCE_BYTES as usize;
+    let large = vec![b' '; limit + 1];
+    let relative = "packages/app/conditional.test.ts";
+    for (manifest, loads) in [
+        (br#"{"devDependencies":{"vite":"^8.3.4"}}"#.as_slice(), 1),
+        (
+            br#"{"devDependencies":{"vite":"npm:other-wrapper@1.0.0"}}"#.as_slice(),
+            0,
+        ),
+        (b"\xff", 0),
+        (b"{", 0),
+        (large.as_slice(), 0),
+    ] {
+        let directory = crate::modes::tests::repository_with(&[
+            ("package.json", manifest),
+            ("packages/app/package.json", b"{}"),
+            ("packages/app/vitest.config.ts", config),
+            (relative, source.as_bytes()),
+            (
+                "packages/app/barrel.ts",
+                include_bytes!("../../fixtures/oracle/conditional-namespace-load/barrel.ts"),
+            ),
+            (
+                "packages/app/helper.ts",
+                include_bytes!("../../fixtures/oracle/conditional-namespace-load/helper.ts"),
+            ),
+        ]);
+        let root = directory.path().canonicalize().unwrap();
+        let view =
+            std::sync::Arc::new(crate::modes::RevisionFiles::load(&root, "HEAD", None).unwrap());
+        for sources in [
+            crate::lang::Sources::default(),
+            crate::lang::Sources::committed(view.clone()),
+        ] {
+            let corpus = file(
+                &root.join(relative),
+                source,
+                Setting::vitest5(&root),
+                &mut Run::with_sources(sources),
+            )
+            .unwrap();
+            assert_conditional_namespace_corpus(relative, corpus, loads);
+        }
+        assert!(
+            view.ensure_readable().is_ok(),
+            "ancestor metadata rejected the baseline"
+        );
+    }
 }
 
 /// Vitest loads the first configuration a directory holds in its own order, `vitest.config`

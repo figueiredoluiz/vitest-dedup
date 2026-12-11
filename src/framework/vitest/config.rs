@@ -554,6 +554,7 @@ fn check_config_package_scope(
     imports: &[&str],
 ) -> Option<()> {
     let mut manifests = Vec::new();
+    let mut linked_manifests = Vec::new();
     for directory in config.parent()?.ancestors() {
         let manifest = directory.join("package.json");
         let modules = directory.join("node_modules");
@@ -567,11 +568,10 @@ fn check_config_package_scope(
             }
             continue;
         }
-        if imports
-            .iter()
-            .any(|name| !sources.package_directory_confined(root, &modules, name))
-        {
-            return None;
+        for &name in imports {
+            if let Some(manifest) = sources.linked_package_manifest(root, &modules, name).ok()? {
+                linked_manifests.push((manifest, name));
+            }
         }
         if sources.entry_absent(&manifest) {
             continue;
@@ -582,16 +582,27 @@ fn check_config_package_scope(
         manifests.push(manifest);
     }
     let mut remaining = MAX_CONFIG_SOURCE_BYTES;
-    for (index, manifest) in manifests.into_iter().enumerate() {
-        let text = sources.read_bounded(&manifest, remaining)?;
+    let mut read_manifest = |manifest: &Path| {
+        let text = sources.probe_bounded(manifest, remaining)?;
         remaining -= text.len() as u64;
-        let package: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()?;
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+            text.strip_prefix('\u{feff}').unwrap_or(&text),
+        )
+        .ok()
+    };
+    for (index, manifest) in manifests.into_iter().enumerate() {
+        let package = read_manifest(&manifest)?;
         let name = package.get("name").and_then(serde_json::Value::as_str);
         let has_exports = package.get("exports").is_some_and(|field| !field.is_null());
         if (index == 0 && has_exports && name.is_some_and(|name| imports.contains(&name)))
             || declares_package_replacement(&package, imports)
         {
+            return None;
+        }
+    }
+    for (manifest, name) in linked_manifests {
+        let package = read_manifest(&manifest)?;
+        if package.get("name").and_then(serde_json::Value::as_str) != Some(name) {
             return None;
         }
     }

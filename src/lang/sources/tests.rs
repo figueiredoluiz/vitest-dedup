@@ -138,7 +138,9 @@ fn package_directory_proof_uses_the_selected_source_view() {
     let root = directory.path();
     let modules = root.join("node_modules");
     std::fs::write(&modules, "").unwrap();
-    assert!(!Sources::default().package_directory_confined(root, &modules, "vite"));
+    assert!(Sources::default()
+        .linked_package_manifest(root, &modules, "vite")
+        .is_err());
 
     let tree = Arc::new(Tree {
         path: modules.join("vite"),
@@ -147,8 +149,13 @@ fn package_directory_proof_uses_the_selected_source_view() {
         errors: Mutex::new(Vec::new()),
     });
     let sources = Sources::committed(tree.clone());
-    assert!(!sources.package_directory_confined(root, &modules, "vite"));
-    assert!(sources.package_directory_confined(root, &modules, "vitest"));
+    assert!(sources
+        .linked_package_manifest(root, &modules, "vite")
+        .is_err());
+    assert_eq!(
+        sources.linked_package_manifest(root, &modules, "vitest"),
+        Ok(None)
+    );
     assert!(tree.errors.lock().unwrap().is_empty());
 }
 

@@ -89,14 +89,19 @@ impl Sources {
         let Some(tree) = &self.0 else {
             return crate::discovery::read_bounded(path, limit).ok().flatten();
         };
-        if tree.file_size(path).is_some_and(|size| size > limit) {
-            return None;
-        }
-        let bytes = tree
-            .read(path)
-            .ok()
-            .filter(|bytes| bytes.len() as u64 <= limit)?;
+        let bytes = bounded_committed_bytes(tree.as_ref(), path, limit)?;
         decode_text(tree.as_ref(), path, bytes).ok()
+    }
+
+    /// Probe optional metadata within a byte limit. Undecodable bytes give no proof and leave
+    /// the historical source catalog readable.
+    pub(crate) fn probe_bounded(&self, path: &Path, limit: u64) -> Option<String> {
+        match &self.0 {
+            None => crate::discovery::read_bounded(path, limit).ok().flatten(),
+            Some(tree) => {
+                String::from_utf8(bounded_committed_bytes(tree.as_ref(), path, limit)?).ok()
+            }
+        }
     }
 
     /// A project JavaScript/TypeScript import, under the same policy in either view.
@@ -199,34 +204,40 @@ impl Sources {
         matches!(self.entry_kind(path), Ok(Some(SourceKind::File)))
     }
 
-    /// Whether an absent package or a confined package with a regular manifest can be assumed.
-    /// Working-tree links may point under an ancestor's dependency directory inside the canonical
-    /// analysis root. Committed links give no location proof and leave the source state intact.
-    pub(crate) fn package_directory_confined(
+    /// Check package location and report the manifest of a confined working-tree link for the
+    /// caller to inspect. Absent packages and regular installations require no link manifest.
+    /// A committed link cannot supply location evidence.
+    pub(crate) fn linked_package_manifest(
         &self,
         root: &Path,
         modules: &Path,
         name: &str,
-    ) -> bool {
+    ) -> Result<Option<PathBuf>, ()> {
         match self.entry_kind(modules) {
-            Ok(None) => return true,
+            Ok(None) => return Ok(None),
             Ok(Some(SourceKind::Directory)) => {}
-            _ => return false,
+            _ => return Err(()),
         }
         let package = modules.join(name);
-        let package = match self.entry_kind(&package) {
-            Ok(None) => return true,
-            Ok(Some(SourceKind::Directory)) => Some(package),
+        let (package, linked) = match self.entry_kind(&package) {
+            Ok(None) => return Ok(None),
+            Ok(Some(SourceKind::Directory)) => Some((package, false)),
             Ok(Some(SourceKind::Symlink)) if self.0.is_none() => self
                 .canonicalize(modules)
                 .ok()
                 .zip(self.canonicalize(&package).ok())
                 .and_then(|(modules, target)| {
-                    in_ancestor_dependency_store(root, modules.parent()?, &target).then_some(target)
+                    in_ancestor_dependency_store(root, modules.parent()?, &target)
+                        .then_some((target, true))
                 }),
             _ => None,
-        };
-        package.is_some_and(|package| self.entry_is_regular_file(&package.join("package.json")))
+        }
+        .ok_or(())?;
+        let manifest = package.join("package.json");
+        if !self.entry_is_regular_file(&manifest) {
+            return Err(());
+        }
+        Ok(linked.then_some(manifest))
     }
 
     /// Whether the configuration a default script transform reads for `from` resolves. Each
@@ -453,6 +464,16 @@ impl crate::memory::HeapBytes for Sources {
     fn heap_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |tree| tree.retained_bytes())
     }
+}
+
+/// Request only content within the caller's budget, using catalog metadata when available.
+fn bounded_committed_bytes(tree: &dyn SourceTree, path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if tree.file_size(path).is_some_and(|size| size > limit) {
+        return None;
+    }
+    tree.read(path)
+        .ok()
+        .filter(|bytes| bytes.len() as u64 <= limit)
 }
 
 /// Decode source/config text and record invalid committed UTF-8 as an actual failed read.
