@@ -427,9 +427,10 @@ are local safeguards; CI remains authoritative and Git can bypass them.
 
 ## Rust coverage before merge
 
-CI must be green. The Rust coverage ratchet runs on pushes to `main` and on manual workflow
-dispatches, not on pull requests, to avoid a second instrumented build on every one. So before
-merging:
+The Rust coverage ratchet runs on pull requests, pushes to `main`, and manual workflow dispatches.
+The `CI required` check summarizes all CI jobs. Before merging, confirm that check passed and
+complete the full verification, which also checks docstrings on the PR diff and runs the release
+comparison tests.
 
 1. Run `npm run verify:full` on the exact reviewed PR head.
 2. Record the full commit SHA and the Rust coverage result in the PR description.

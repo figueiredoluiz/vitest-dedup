@@ -3,6 +3,7 @@
 // expensive: publishing out of order, publishing with a long-lived token, or shipping a gate that
 // no workflow invokes.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 
@@ -289,6 +290,44 @@ test('every npm script CI invokes exists in package.json', () => {
 })
 
 const ciDocument = parseDocument(ci).toJS()
+
+test('CI measures Rust coverage on PRs and only uploads it on trusted events', () => {
+  const coverage = ciDocument.jobs['rust-coverage']
+  assert.equal(coverage.if, undefined)
+  const measure = coverage.steps.find(step => step.run === 'npm run check:coverage:rust')
+  assert.ok(measure)
+  assert.equal(measure.if, undefined)
+  assert.match(rootManifest.scripts['check:not-run'], /check:coverage:rust[^']*CI runs it on pull requests and pushes to main\./)
+  const reports = coverage.steps.filter(step => ['Export Rust coverage as lcov', 'Upload Rust coverage to Codecov'].includes(step.name))
+  assert.equal(reports.length, 2)
+  for (const step of reports) assert.equal(step.if, "github.event_name != 'pull_request'")
+})
+
+test('the required CI result depends on every job and rejects missing or unsuccessful results', () => {
+  const { 'required-ci': required, ...jobs } = ciDocument.jobs
+  assert.ok(required, 'CI must expose one stable required job')
+  assert.equal(required.name, 'CI required')
+  assert.equal(required.if, '${{ always() }}')
+  assert.deepEqual([...required.needs].sort(), Object.keys(jobs).sort())
+  const [step] = required.steps
+  assert.equal(step.shell, 'node {0}')
+  assert.equal(step.env.JOB_RESULTS, '${{ toJSON(needs) }}')
+  assert.equal(Number(step.env.EXPECTED_JOB_COUNT), required.needs.length)
+  const passed = Object.fromEntries(Object.keys(jobs).map(name => [name, { result: 'success' }]))
+  const { 'rust-coverage': _coverage, ...missingCoverage } = passed
+  const scenarios = [
+    [passed, true],
+    [{}, false],
+    [missingCoverage, false],
+    ...['failure', 'skipped', 'cancelled', 'unknown', undefined].map(result => [{ ...passed, 'rust-coverage': { result } }, false]),
+  ]
+  for (const [results, pass] of scenarios) {
+    const env = { ...process.env, ...step.env, JOB_RESULTS: JSON.stringify(results) }
+    const check = spawnSync(process.execPath, ['-e', step.run], { env, encoding: 'utf8' })
+    assert.ifError(check.error)
+    assert.equal(check.status, pass ? 0 : 1, check.stderr)
+  }
+})
 
 test('only pull request runs cancel each other', () => {
   const { group, 'cancel-in-progress': cancel } = ciDocument.concurrency
