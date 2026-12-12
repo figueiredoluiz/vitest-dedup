@@ -1,9 +1,6 @@
 #!/bin/sh
 set -eu
 root=$(git rev-parse --show-toplevel)
-work=$(mktemp -d "${TMPDIR:-/tmp}/vitest-dedup-hook-driver.XXXXXX")
-trap 'rm -rf "$work"' 0
-trap 'exit 1' HUP INT TERM
 cd "$root"
 # Secrets are checked against the index before anything else runs; a commit with a credential in it
 # never reaches the verifier.
@@ -12,6 +9,18 @@ if ! command -v gitleaks >/dev/null 2>&1; then
   exit 1
 fi
 gitleaks protect --staged --config "$root/.gitleaks.toml" --redact --no-banner --exit-code 1
+# Use the same platform temp-directory lookup as the verifier.
+work=$(node --input-type=commonjs -e '
+  const { mkdtempSync } = require("node:fs")
+  const { tmpdir } = require("node:os")
+  const { join, sep } = require("node:path")
+  const runtime = process.env.XDG_RUNTIME_DIR || tmpdir()
+  const directory = mkdtempSync(join(runtime, "vitest-dedup-stage-"))
+  console.log(directory.split(sep).join("/"))
+')
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
 # Load the driver from the same index that it will verify.
 git show :scripts/dev/verify.mjs > "$work/verify.mjs"
-node "$work/verify.mjs" pre-commit
+# The launcher removes the private export even if the verifier cannot run its cleanup.
+VITEST_DEDUP_STAGED_HOOK=1 node "$work/verify.mjs" pre-commit

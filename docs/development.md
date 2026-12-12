@@ -338,15 +338,15 @@ scope.
 | Changed surface | Pre-commit | Pre-push |
 | --- | --- | --- |
 | Root README/contributing/changelog/security Markdown, LICENSE, `docs/**/*.md`, `skills/**/*.md` | Static checks | Static checks |
-| `.github/` outside the Action, such as workflows, and `codecov.yml` | Static checks, npm tests and developer tests | Same |
-| `.github/actions/vitest-dedup/` and `action.yml` | Static checks and Action tests | Same, plus duplication and JS coverage |
-| `npm/` and `scripts/release/` | Static checks, npm tests, package validation and the check-helper tests | Same, plus duplication and JS coverage |
-| `scripts/dev/`, `.githooks/pre-commit` and `.githooks/pre-push` | Static checks and developer/check-helper tests | Same, plus duplication and JS coverage |
-| `scripts/check/` and `scripts/vitest-harness/` | Static checks and developer/check-helper tests | Same, plus the release build, corpus gates, duplication and JS coverage |
-| `fixtures/` | Static checks and developer/check-helper tests | Same, plus Rust tests, which read fixtures, the release build, corpus gates, duplication and JS coverage |
-| `package.json`, `package-lock.json` | Static checks, npm tests and developer/check-helper tests | Static checks and the whole `npm run check` chain, whose corpus gates build the release binary; no Rust lint or test |
+| `.github/` outside the Action, such as workflows, and `codecov.yml` | Static checks | Also npm and developer tests |
+| `.github/actions/vitest-dedup/` and `action.yml` | Static checks | Also Action tests, duplication and JS coverage |
+| `npm/` and `scripts/release/` | Static checks | Also npm tests, package validation, duplication and JS coverage. Release scripts also run check-helper tests. |
+| `scripts/dev/`, `.githooks/pre-commit` and `.githooks/pre-push` | Static checks | Also developer/check-helper tests, duplication and JS coverage |
+| `scripts/check/` and `scripts/vitest-harness/` | Static checks | Also developer/check-helper tests, the release build, corpus gates, duplication and JS coverage |
+| `fixtures/` | Static checks | Also developer/check-helper tests, Rust tests that read fixtures, the release build, corpus gates, duplication and JS coverage |
+| `package.json`, `package-lock.json` | Static checks | Static checks and the whole `npm run check` chain, whose corpus gates build the release binary |
 | Rust sources, `Cargo.toml`, `Cargo.lock`, `tests/fixtures/` | Static checks and format | Same, plus Clippy, rustdoc, the Rust suite, the corpus gates and duplication; a source change runs the suite under Rust coverage |
-| `.cargo/`, other paths, or unknown push scope | Compilation-free fast checks | Full checks, including Rust coverage |
+| `.cargo/`, other paths, or unknown push scope | Static checks, plus format for affected Rust files | Full checks, including Rust coverage |
 
 The Rust suite runs once per push. When Rust coverage is selected it runs every test target, and
 it fails when any `tests/*.rs` target did not run, so plain `cargo test` is not repeated beside it.
@@ -358,8 +358,9 @@ requiring full verification takes precedence. Selection uses paths, not diff siz
 still selects Rust verification. Markdown documents consumed by runtime contract tests receive static
 local checks; those runtime tests remain in CI and `verify:full`.
 
-- Pre-commit classifies and checks the staged index, including deleted paths, both rename sides and
-  type changes. Unstaged edits and local notes cannot change the selection or make it pass.
+- Pre-commit classifies and checks the staged index in its own temporary snapshot, without taking a
+  build lane. The classification includes deleted paths, both rename sides and type changes.
+  Unstaged edits and local notes cannot change the selection or make it pass.
 - Pre-push checks each distinct proposed commit from Git's ref input. An existing branch uses the
   delta from the remote head supplied by Git; a new branch uses its merge base with local
   `origin/main`. Thus a docs-only update after already-pushed Rust work does not repeat that Rust
@@ -411,20 +412,18 @@ are local safeguards; CI remains authoritative and Git can bypass them.
   target directory pointing elsewhere is rejected, and a cache nested inside the checkout's
   `target/` is refused before any directory is created; choose `target/` itself or an external
   cache.
-- Hook snapshots build in `hook-snapshot/<repository>/` beneath that cache, and each further lane in
+- Push snapshots build in `hook-snapshot/<repository>/` beneath that cache, and each further lane in
   `hook-snapshot/<repository>-<lane>/`, never in the checkout's own cache and never in a configured
   coverage or separate build directory: a test binary bakes the path it was built in, and Cargo
   would otherwise hand a binary built in a deleted snapshot to the next checkout run, or to another
-  clone sharing the cache. The first run in a new lane builds from cold. Every snapshot in a lane
-  is exported to the same private directory under `XDG_RUNTIME_DIR`, or the system
-  temporary directory without one, so a reused artifact always points at the current export; the
-  export stays outside the checkout because Cargo reads configuration files, and the discovery
-  walker ignore files, from every ancestor directory (the walker's `.gitignore` lookup stops at a
-  repository root when there is one; other ignore files do not). On a host whose temporary directory is shared,
-  another user could hold that name; the run then fails naming the directory, and `TMPDIR` or
-  `XDG_RUNTIME_DIR` selects a private one. The first hook run after a fresh clone builds the
-  dependency tree into that cache once; a temporary target link lets the corpus gates reuse it on
-  later runs.
+  clone sharing the cache. Each push lane reuses its private export path so cached binaries point
+  to the current source. A temporary target link lets the corpus gates reuse the lane's cache.
+- A staged check creates a fresh private export that the hook removes when the verifier exits.
+  Both hooks use `XDG_RUNTIME_DIR` when set and
+  otherwise use the system temporary directory. Keep that directory outside the checkout: Cargo
+  and the discovery walker can read configuration and ignore files from parent directories.
+  If another user holds a push export path in a shared temporary directory, point
+  `XDG_RUNTIME_DIR` or `TMPDIR` to a private directory.
 
 ## Rust coverage before merge
 
