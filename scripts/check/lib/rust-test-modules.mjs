@@ -35,6 +35,8 @@ export function masked(source) {
   // mask would slide. That bug shipped once in this function and the symptom was a
   // string-literal brace surviving 800 lines later.
   const out = source.split('')
+  const rawPrefix = /(?:b|c)?r(#*)"/y
+  const charLiteral = /'(?:\\(?:u\{[0-9a-fA-F][0-9a-fA-F_]*\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/uy
   const blank = (start, end) => {
     for (let i = start; i < end && i < out.length; i += 1) {
       if (out[i] !== '\n') out[i] = ' '
@@ -69,7 +71,8 @@ export function masked(source) {
       continue
     }
     // Raw / byte / C string prefixes, longest first so `br#` is not read as `b` then `r#`.
-    const raw = /^(?:b|c)?r(#*)"/.exec(source.slice(i, i + 12))
+    rawPrefix.lastIndex = i
+    const raw = rawPrefix.exec(source)
     if (raw && (i === 0 || !/[\w]/.test(source[i - 1]))) {
       const terminator = `"${raw[1]}`
       const bodyStart = i + raw[0].length
@@ -100,8 +103,8 @@ export function masked(source) {
     }
     if (source[i] === "'") {
       // `'a'`, `'\n'`, `'\u{1f}'` are char literals; `'a` followed by anything else is a lifetime.
-      const rest = source.slice(i, i + 12)
-      const char = /^'(?:\\(?:u\{[0-9a-fA-F]{1,6}\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/.exec(rest)
+      charLiteral.lastIndex = i
+      const char = charLiteral.exec(source)
       if (char) {
         blank(i, i + char[0].length)
         i += char[0].length

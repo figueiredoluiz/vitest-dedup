@@ -337,6 +337,7 @@ const JS_MIN_TESTS = 100 // 235 today across the 15 enumerated suite files.
 
 const JS_MODULES = {
   'scripts/dev/verify.mjs': 100,
+  'scripts/dev/windows-context.mjs': 100,
   // The rest is the entry point.
   'scripts/dev/cargo-tests.mjs': 96,
   // The rest of each is the entry point and the subprocess calls a real run makes.
