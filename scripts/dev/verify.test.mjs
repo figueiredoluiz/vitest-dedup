@@ -915,10 +915,11 @@ function commitChanges(root, files) {
 }
 
 /** Capture the real hook dispatch plan over exported fixture bytes without running heavy tools. */
-function plannedChecks(root, mode, input) {
+function plannedChecks(root, mode, input, focusedBase, envOverrides = {}) {
   const plans = []
-  const env = { ...process.env }
+  const env = { ...process.env, ...envOverrides }
   delete env.VITEST_DEDUP_HOOK_PROFILE
+  if (focusedBase) env.VITEST_DEDUP_HOOK_PROFILE = `focused:${focusedBase}`
   main([mode], { root, input, env, print() {}, check(_snapshot, steps) { plans.push(steps.map(step => step.join(' '))) } })
   return plans
 }
@@ -1524,6 +1525,116 @@ test('the Windows cross-check follows changed Rust lines that name cfg, filesyst
   assert.equal(windowsSensitive(null, ''), true)
   assert.ok(quick(['src/a.rs'], rustDiff('+#[cfg(windows)]')).includes('cargo check --all-targets --all-features --locked --target x86_64-pc-windows-gnu'))
 })
+
+const windowsCheck = 'cargo check --all-targets --all-features --locked --target x86_64-pc-windows-gnu'
+
+/** Include the same scanner modules that the real push exports from its proposed commit. */
+function windowsFixture(body) {
+  return fixture(root => {
+    const modules = ['scripts/dev/windows-context.mjs', 'scripts/check/lib/rust-test-modules.mjs']
+    commitChanges(root, Object.fromEntries(modules.map(path => [path, readFileSync(resolve(path), 'utf8')])))
+    return body(root)
+  })
+}
+
+const conditionalGuards = ['', 'r#'].flatMap(prefix => [
+  [`${prefix}cfg attribute`, `#[${prefix}cfg(windows)]\n`, 1],
+  [`${prefix}cfg_attr attribute`, `#[${prefix}cfg_attr(not(windows), cfg(any()))]\n`, 1],
+  [`${prefix}cfg with plain test predicate`, `#[${prefix}cfg(${prefix}test)]\n`, 0],
+  ...[['(', ')'], ['[', ']'], ['{', '}']].flatMap(([open, close]) => [
+    [`${prefix}cfg macro ${open}windows${close}`, `const HOST: bool = ${prefix}cfg!${open}windows${close};\n`, 1],
+    [`${prefix}cfg macro ${open}test${close}`, `const IN_TESTS: bool = ${prefix}cfg!${open}${prefix}test${close};\n`, 0],
+    [`${prefix}cfg_select macro ${open}windows${close}`, `const SIZE: u32 = ${prefix}cfg_select!${open}windows => 1, _ => 0${close};\n`, 1],
+  ]),
+])
+
+const rustWhitespace = '\n\t\v\f\r \u0085\u200e\u200f\u2028\u2029'
+
+for (const [name, guard, expected] of [
+  ['nested multiline Windows', '#[cfg(\n    all(not(target_arch = "aarch64"), windows)\n)]\n', 1],
+  ['commented Windows', '#[cfg /* platform */ (windows)]\n', 1],
+  ['Windows after a longer raw literal', 'const RAW: &str = r###########"ends in backslash\\"###########;\n#[cfg(windows)]\n', 1],
+  ['literal mentioning Windows', 'const EXAMPLE: &str = "#[cfg(windows)]";\n', 0],
+  ['test-only', '#[cfg(not(test))]\n', 0],
+  ['ordinary', '', 0],
+  ['Rust whitespace in a Windows attribute', `#[cfg${rustWhitespace}(windows)]\n`, 1],
+  ['Rust whitespace in a test-only attribute', `#[cfg${rustWhitespace}(test)]\n`, 0],
+  ['a Unicode macro name ending in cfg', 'const CHECK: bool = Ωcfg!(windows);\n', 0],
+  ['an astral character before the guard', `const CHARS: [char; 2] = ['🦀','"'];\n#[cfg(windows)]\n`, 1],
+  ['a Unicode escape before the guard', String.raw`const CHARS: [char; 2] = ['\u{1_F___980}','"'];` + '\n#[cfg(windows)]\n', 1],
+  ['a quoted shebang before the guard', '#!/usr/bin/env rust-script "\n#[cfg(windows)]\n', 1],
+  ['an inner Windows attribute after comment trivia', '#! /* preamble */ [cfg(windows)]\n', 1],
+  ['an inner test-only attribute after comment trivia', '#! /* preamble */ [cfg(test)]\n', 0],
+  ...conditionalGuards,
+]) test(`a body-only edit with ${name} selects the expected Windows checks`, () => windowsFixture(root => {
+  const path = 'src/memory.rs'
+  const body = value => `${guard}fn get_size() -> u32 {\n    let size = ${value};\n    size\n}\n`
+  const base = commitChanges(root, { [path]: body(1) })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  writeFileSync(join(root, path), body(2))
+  const [quickPlan] = plannedChecks(root, 'quick')
+  const head = commitChanges(root, { [path]: body(2) })
+  const push = `refs/heads/topic ${head} refs/heads/topic ${'0'.repeat(head.length)}\n`
+  const [pushPlan] = plannedChecks(root, 'pre-push', push, base)
+  const binary = join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')
+  assert.ok(pushPlan.includes(`node scripts/check/check-recall.mjs ${binary}`))
+  assert.deepEqual([quickPlan, pushPlan].map(plan => plan.filter(step => step === windowsCheck).length), [expected, expected])
+}))
+
+test('focused push finds a Windows body edit only in the outgoing range', () => windowsFixture(root => {
+  const path = 'src/memory.rs'
+  const source = value => `#[cfg(windows)]\nfn memory() -> u32 {\n    ${value}\n}\n`
+  const base = commitChanges(root, { [path]: source(1), 'src/plain.rs': 'fn plain() {}\n' })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  const remote = commitChanges(root, { [path]: source(2) })
+  const proposed = commitChanges(root, { [path]: source(1), 'src/plain.rs': 'fn changed() {}\n' })
+  writeFileSync(join(root, path), 'fn memory() -> u32 { 3 }\n')
+  writeFileSync(join(root, 'scripts/dev/windows-context.mjs'), 'process.stdout.write("clear")\n')
+  const [newBranch] = plannedChecks(root, 'pre-push', `refs/heads/topic ${proposed} refs/heads/topic ${'0'.repeat(proposed.length)}\n`, base)
+  const [incremental] = plannedChecks(root, 'pre-push', `refs/heads/topic ${proposed} refs/heads/topic ${remote}\n`, base)
+  assert.deepEqual([newBranch, incremental].map(plan => plan.filter(step => step === windowsCheck).length), [0, 1])
+}))
+
+test('quick runs the Windows cross-check when Git omits Rust source context', () => fixture(root => {
+  const path = 'src/memory.rs'
+  const base = commitChanges(root, { [path]: 'fn first() {}\n', '.gitattributes': `${path} -diff\n` })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  writeFileSync(join(root, path), 'fn second() {}\n')
+  const [plan] = plannedChecks(root, 'quick')
+  assert.equal(plan.filter(step => step === windowsCheck).length, 1)
+}))
+
+test('blank lines at the Rust context cutoff cannot hide a late Windows guard', () => fixture(root => {
+  const path = 'src/memory.rs'
+  const source = value => `fn helper() -> u32 { ${value} }${'\n'.repeat(100_002)}#[cfg(windows)]\nfn windows() -> u32 { helper() }\n`
+  const base = commitChanges(root, { [path]: source(1) })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  writeFileSync(join(root, path), source(2))
+  const [plan] = plannedChecks(root, 'quick')
+  assert.equal(plan.filter(step => step === windowsCheck).length, 1)
+}))
+
+test('the Windows selector uses the same context regardless of caller Git diff settings', () => fixture(root => {
+  const path = 'src/memory.rs'
+  const plain = 'src/plain.rs'
+  const source = value => `fn helper() -> u32 {\n    ${value}\n}\n\n#[cfg(windows)]\nfn memory() -> u32 { helper() }\n`
+  const base = commitChanges(root, { [path]: source(1), [plain]: 'fn first() {}\n' })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  writeFileSync(join(root, path), source(2))
+  const settings = [
+    { GIT_DIFF_OPTS: '--unified=1' },
+    { GIT_LITERAL_PATHSPECS: '1' },
+    { GIT_GLOB_PATHSPECS: '1' },
+  ]
+  const crossChecks = () => settings.map(env => {
+    const [plan] = plannedChecks(root, 'quick', undefined, undefined, env)
+    return plan.filter(step => step === windowsCheck).length
+  })
+  assert.deepEqual(crossChecks(), [1, 1, 1])
+  writeFileSync(join(root, path), source(1))
+  writeFileSync(join(root, plain), 'fn second() {}\n')
+  assert.deepEqual(crossChecks(), [0, 0, 0])
+}))
 
 test('an unknown path runs every quick check, and still no push-only gate', () => {
   const steps = quick(['.cargo/config.toml'])

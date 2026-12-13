@@ -247,9 +247,11 @@ tests of each changed library module (the whole library suite for a module with 
 or a file neither crate root declares), the binary's tests for `src/main.rs` and the files it
 declares (a `#[path]` module's whole directory, running both suites where the library may also
 hold the file), and each changed integration target. It does not run the tests of a changed
-module's dependents. When a changed Rust line names `cfg` or `cfg_attr`, filesystem calls or
-paths, or a Cargo manifest changes, it also runs `cargo check --target x86_64-pc-windows-gnu`
-(`rustup target add x86_64-pc-windows-gnu` once). A test step that ran no test fails. It never
+module's dependents. It also runs `cargo check --target x86_64-pc-windows-gnu` when a changed Rust
+line names `cfg`, `cfg_attr`, filesystem calls or paths, or a Cargo manifest changes. An existing
+conditional compilation guard in a changed Rust file also selects this check, except for plain
+`cfg(test)` and `cfg(not(test))` guards. Run `rustup target add x86_64-pc-windows-gnu` once to enable
+the check, which also applies to focused pushes. A test step that ran no test fails. It never
 builds the release binary or runs instrumented Rust coverage or the full Rust suite. Rust source
 changes get a source-only advisory for files that may need a coverage floor. Changes to owned
 fixtures or their exclusion pins run the existing exclusion assertion, and changes to recall inputs

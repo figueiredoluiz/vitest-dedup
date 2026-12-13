@@ -13,6 +13,9 @@ const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const GIT_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']
 // Node's default 1 MiB output limit ends a run with ENOBUFS on a large pure-move diff, so raise it.
 const GIT_MAX_BUFFER = 256 * 1024 * 1024
+const RUST_CONTEXT_LINES = 100_000
+const RUST_CONTEXT_BYTES = 8 * 1024 * 1024
+const DIFF_SELECTION_ENV = ['GIT_DIFF_OPTS', 'GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']
 // How many verifications may run at once, each with its own export directory and Cargo cache.
 export const LANES = 4
 const POLL_MS = 5_000
@@ -66,10 +69,13 @@ export const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4))
 const git = (root, args, env = process.env) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
 
 /** Capture the PR-wide diff, or the local change when no remote main exists. */
-export function scopeDiff(root, { revision, staged = false, baseline, env = process.env } = {}) {
+export function scopeDiff(root, { revision, staged = false, baseline, env = process.env, rustPaths } = {}) {
+  const gitEnv = { ...env }
+  // Caller settings can override the context length or conflict with literal path selection.
+  if (rustPaths) for (const key of DIFF_SELECTION_ENV) delete gitEnv[key]
   /** Capture Git output without shell expansion or inherited terminal output. */
   function git(args) {
-    return execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trimEnd()
+    return execFileSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: rustPaths ? RUST_CONTEXT_BYTES : GIT_MAX_BUFFER }).trimEnd()
   }
   let base = baseline
   if (base === undefined) {
@@ -79,7 +85,13 @@ export function scopeDiff(root, { revision, staged = false, baseline, env = proc
       catch { base = execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], { cwd: root, env, input: '', encoding: 'utf8' }).trim() }
     }
   }
-  return git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-color', '--no-renames', '--unified=0', ...(staged ? ['--cached'] : []), base, ...(revision ? [revision] : [])])
+  return git([
+    '-c', 'core.quotePath=false', ...(rustPaths ? ['--literal-pathspecs'] : []),
+    'diff', '--no-ext-diff', '--no-color', '--no-renames',
+    ...(rustPaths ? ['--no-textconv', `--unified=${RUST_CONTEXT_LINES}`] : ['--unified=0']),
+    ...(staged ? ['--cached'] : []), base, ...(revision ? [revision] : []),
+    ...(rustPaths ? ['--', ...rustPaths] : []),
+  ])
 }
 
 /**
@@ -266,7 +278,7 @@ const CORPUS = 'scripts/check/check-duplicates-corpus.mjs'
 // The compilation-free JavaScript suites, all of which an unknown scope runs.
 const JS_TESTS = [['npm', 'run', 'test:action'], ['npm', 'test'], ['npm', 'run', 'pack:check'], ['npm', 'run', 'test:dev-checks'], ['npm', 'run', 'test:check-lib']]
 // What a changed Rust line names when its behaviour can differ on Windows.
-const WINDOWS_SENSITIVE = /\bcfg(?:_attr)?\b|\bfs::|\bPath(?:Buf)?\b|canonicali[sz]e|symlink|MAIN_SEPARATOR|\bjunction\b/
+const WINDOWS_SENSITIVE = /\bcfg(?:_attr|_select)?\b|\bfs::|\bPath(?:Buf)?\b|canonicali[sz]e|symlink|MAIN_SEPARATOR|\bjunction\b/
 
 /**
  * Allow Rust or fixture changes with optional prose and no dependency edits.
@@ -304,14 +316,11 @@ function focusedPushScope(root, update, base, env) {
       : changedPaths(root, { update: { ...update, remotes: outgoing }, env }).paths
     if (!supportsFocusedPush(outgoingPaths)) return null
     // Restoring a line from main can remove it from the PR diff while changing the published tip.
-    const outgoingWindows = outgoingPaths.some(path => path.endsWith('.rs')) && [...remotes].some(remote =>
-      !ZERO.test(remote) && remote !== baseline
-      && windowsSensitive(outgoingPaths, scopeDiff(root, { revision, baseline: remote, env })))
     return {
       paths: [...new Set([...paths, ...outgoingPaths])],
       reason: 'outgoing changes and the supplied pull request base',
       baseline,
-      outgoingWindows,
+      outgoing: [...outgoing].filter(remote => remote !== baseline),
     }
   } catch { return null }
 }
@@ -332,6 +341,20 @@ export function windowsSensitive(paths, diff) {
     else if (rust && /^[+-](?![+-]{2} )/.test(line) && WINDOWS_SENSITIVE.test(line)) return true
   }
   return false
+}
+
+/** Check the old and new Rust source in the same Git range used for the change. */
+function windowsForRange(root, paths, range, scanner, diff) {
+  try {
+    const rustPaths = paths?.filter(path => path.endsWith('.rs'))
+    if (!rustPaths?.length) return windowsSensitive(paths, diff ?? '')
+    if (windowsSensitive(paths, diff ?? scopeDiff(root, range))) return true
+    const context = scopeDiff(root, { ...range, rustPaths })
+    if (!context) return false
+    return execFileSync(process.execPath, [scanner, String(RUST_CONTEXT_LINES)], {
+      input: context, env: range.env, cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024,
+    }).trim() !== 'clear'
+  } catch { return true }
 }
 
 /**
@@ -386,10 +409,10 @@ export function quickRustTests(paths, { bin, lib, testTargets }, wholeLibrary = 
  * @param {string} diff Unified diff of the change.
  * @param {string} [docDiff] File holding that diff, for the docstring check.
  * @param {ReturnType<typeof crateLayout>} [layout] Crate layout for test selection.
- * @param {{focused?: boolean, outgoingWindows?: boolean}} [options] Focused push settings.
+ * @param {{focused?: boolean, windows?: boolean}} [options] Focused push and Windows selection.
  * @returns {string[][]} Commands in execution order.
  */
-export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [], testTargets: [] }, { focused = false, outgoingWindows = false } = {}) {
+export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [], testTargets: [] }, { focused = false, windows = windowsSensitive(paths, diff) } = {}) {
   const scopes = hookScope(paths)
   const full = scopes.includes('full')
   const rust = full || scopes.includes('rust')
@@ -405,7 +428,7 @@ export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [],
   const rustTests = rust && !fixtureSuite ? quickRustTests(paths?.filter(path => path !== EXCLUSION_PINS) ?? null, layout, full) : []
   if (rust) {
     steps.push(CLIPPY, RUSTDOC)
-    if (outgoingWindows || windowsSensitive(full ? null : paths, diff)) steps.push(WINDOWS_CHECK)
+    if (full || windows) steps.push(WINDOWS_CHECK)
     // An unknown path adds the whole library suite and keeps what the known paths select.
     steps.push(...rustTests)
   }
@@ -427,7 +450,7 @@ export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [],
  * committed or not, plus untracked files that are not ignored.
  * @param {string} root Checkout directory.
  * @param {NodeJS.ProcessEnv} [env] Git environment.
- * @returns {{paths: string[]|null, diff: string, reason: string}} Null paths when no base is readable.
+ * @returns {{paths: string[]|null, diff: string, windows: boolean, reason: string}} Null paths when no base is readable.
  */
 export function quickChange(root, env = process.env) {
   /** Run Git, returning stdout even when it exits 1, as `diff --no-index` does on a difference. */
@@ -436,15 +459,19 @@ export function quickChange(root, env = process.env) {
     if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error(`git ${args.join(' ')} failed`)
     return result.stdout
   }
+  let base
+  try { base = git(root, ['merge-base', 'HEAD', 'origin/main'], env) }
+  catch { /* Keep the docstring fallback, and select all checks below. */ }
   const untracked = run(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean)
   const added = untracked.map(path => run(['-c', 'core.quotePath=false', 'diff', '--no-index', '--no-ext-diff', '--no-color', '--unified=0', '--', '/dev/null', path])).join('')
   // A nonempty diff must start at a file header, so an empty fragment adds no separator.
-  const diff = [scopeDiff(root, { env }), added].filter(Boolean).join('\n')
-  let base
-  try { base = git(root, ['merge-base', 'HEAD', 'origin/main'], env) }
-  catch { return { paths: null, diff, reason: 'no merge base with origin/main' } }
+  const diff = [scopeDiff(root, { baseline: base, env }), added].filter(Boolean).join('\n')
+  if (!base) return { paths: null, diff, windows: true, reason: 'no merge base with origin/main' }
   const tracked = execFileSync('git', ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', base, '--'], { cwd: root, env, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }).split('\0').filter(Boolean)
-  return { paths: [...new Set([...tracked, ...untracked])], diff, reason: 'working tree against the merge base with origin/main' }
+  const paths = [...new Set([...tracked, ...untracked])]
+  const scanner = fileURLToPath(new URL('./windows-context.mjs', import.meta.url))
+  const windows = windowsForRange(root, paths, { baseline: base, env }, scanner, diff)
+  return { paths, diff, windows, reason: 'working tree against the merge base with origin/main' }
 }
 
 /**
@@ -811,14 +838,14 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
   const manual = ['quick', 'fast', 'full'].includes(mode)
   withLock(common, lane => {
     if (mode === 'quick') {
-      const { paths, diff, reason } = quickChange(root, env)
+      const { paths, diff, windows, reason } = quickChange(root, env)
       const scope = hookScope(paths)
       print(`Quick check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
       mkdirSync(logs, { recursive: true })
       const docDiff = join(logs, 'docstrings.diff')
       writeFileSync(docDiff, diff)
       const meta = { mode, scope, reason, changedPaths: paths?.length ?? null }
-      withTargetCache(root, cache, () => check(root, quickCommands(paths, diff, docDiff, crateLayout(root)), { env: runEnv, logRoot: logs, meta, print }))
+      withTargetCache(root, cache, () => check(root, quickCommands(paths, diff, docDiff, crateLayout(root), { windows }), { env: runEnv, logRoot: logs, meta, print }))
       return
     }
     if (mode === 'fast' || mode === 'full') {
@@ -862,15 +889,19 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
         ? focusedPushScope(root, update, focusedBase, env)
         : null
       const { paths, reason } = focused ?? changedPaths(root, { update, env })
-      const diff = scopeDiff(root, { revision, baseline: focused?.baseline, env })
+      const range = { revision, baseline: focused?.baseline, env }
+      const diff = scopeDiff(root, range)
       writeFileSync(docDiff, diff)
       const scope = hookScope(paths)
       print(`Local check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
       if (focused) print('Focused push: CI must enforce release-mode and coverage checks before merge')
       const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null, ...(focused ? { profile: 'focused' } : {}) }
       withSnapshot(root, revision, snapshot => {
+        const scanner = join(snapshot, 'scripts/dev/windows-context.mjs')
+        const windows = focused && (windowsForRange(root, paths, range, scanner, diff)
+          || focused.outgoing.some(baseline => windowsForRange(root, paths, { ...range, baseline }, scanner)))
         const steps = focused
-          ? quickCommands(paths, diff, docDiff, crateLayout(snapshot), { focused: true, outgoingWindows: focused.outgoingWindows })
+          ? quickCommands(paths, diff, docDiff, crateLayout(snapshot), { focused: true, windows })
           : hookCommands(mode, paths, docDiff)
         withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, steps, { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
       }, env, { work })
