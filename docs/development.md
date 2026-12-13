@@ -351,6 +351,25 @@ scope.
 The Rust suite runs once per push. When Rust coverage is selected it runs every test target, and
 it fails when any `tests/*.rs` target did not run, so plain `cargo test` is not repeated beside it.
 
+When the PR target requires `CI required`, fetch the target branch and pass its full commit ID
+as `VITEST_DEDUP_HOOK_PROFILE=focused:<base-commit>` for the push. For a PR to `origin/main`, use:
+
+```sh
+git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main &&
+  base=$(git rev-parse --verify 'FETCH_HEAD^{commit}') &&
+  VITEST_DEDUP_HOOK_PROFILE="focused:$base" git push origin HEAD
+```
+
+For an upstream PR from a fork, pass the commit of the upstream target. The profile runs affected
+Rust tests for source changes and the full Rust suite for shared fixture changes. It checks the
+corpus and recall fixtures with a debug binary. Install `x86_64-pc-windows-gnu` with
+`rustup target add x86_64-pc-windows-gnu` for the Windows cross-check on affected Rust changes.
+
+Both diffs must be limited to Rust sources or fixtures, with optional prose edits. Dependency
+changes, other mixed surfaces, history rewrites, tags, direct pushes to `main`, and missing or
+unknown bases use the default checks. Required CI still runs release builds, Rust coverage,
+and the runtime oracle. Full pre-merge verification still applies.
+
 Static checks include touched-function docstrings, Action pins, release workflow/version consistency,
 documentation accuracy, repository names and shipped skills. Pre-commit still scans the staged index
 for secrets before running the verifier. A mixed change selects all its relevant checks; any path
