@@ -917,7 +917,9 @@ function commitChanges(root, files) {
 /** Capture the real hook dispatch plan over exported fixture bytes without running heavy tools. */
 function plannedChecks(root, mode, input) {
   const plans = []
-  main([mode], { root, input, print() {}, check(_snapshot, steps) { plans.push(steps.map(step => step.join(' '))) } })
+  const env = { ...process.env }
+  delete env.VITEST_DEDUP_HOOK_PROFILE
+  main([mode], { root, input, env, print() {}, check(_snapshot, steps) { plans.push(steps.map(step => step.join(' '))) } })
   return plans
 }
 
@@ -1005,6 +1007,113 @@ test('a fixture runs the corpus gates and the Rust tests that read it, and no li
   assert.equal(steps.some(step => /^cargo (?:clippy|doc)/.test(step)), false, steps.join())
   assert.equal(steps.includes('npm run check:coverage:rust'), false)
 })
+
+test('focused push uses affected tests and debug corpus checks only for the requested Rust or fixture scope', () => fixture(root => {
+  const env = { ...process.env }
+  delete env.VITEST_DEDUP_HOOK_PROFILE
+  const fixturePath = 'fixtures/oracle/duplicate-suites/cases.test.ts'
+  const base = commitChanges(root, { 'src/lib.rs': 'mod demo;\n', 'src/demo.rs': 'pub fn example() {}\n', [fixturePath]: '// baseline\n' })
+  git(root, 'update-ref', 'refs/remotes/origin/main', base)
+  const focusOn = commit => ({ ...env, VITEST_DEDUP_HOOK_PROFILE: `focused:${commit}` })
+  const focused = focusOn(base)
+  const rust = commitChanges(root, { 'src/demo.rs': '#[cfg(windows)]\npub fn sample() {}\n' })
+  const rustFollowup = commitChanges(root, { 'src/demo.rs': '#[cfg(windows)]\npub fn sample() {}\npub fn later() {}\n' })
+  const restoredWindows = commitChanges(root, { 'src/demo.rs': 'pub fn later() {}\n' })
+  git(root, 'checkout', '--quiet', '--detach', base)
+  const fixtureHead = commitChanges(root, { [fixturePath]: '// owned fixture\n', 'docs/demo.md': 'Fixture notes\n' })
+  const restoredFixture = commitChanges(root, { [fixturePath]: '// baseline\n', 'src/demo.rs': 'pub fn later() {}\n' })
+  git(root, 'checkout', '--quiet', '--detach', fixtureHead)
+  const mixed = commitChanges(root, { 'npm/launcher.mjs': 'export {}\n' })
+  const rustAfterMixed = commitChanges(root, { 'src/demo.rs': 'pub fn later() {}\n' })
+  git(root, 'checkout', '--quiet', '--detach', rust)
+  const manifest = commitChanges(root, { 'Cargo.toml': '[package]\nname = "demo"\n' })
+  git(root, 'checkout', '--quiet', '--detach', base)
+  const testFixture = commitChanges(root, { 'tests/fixtures/conditional-namespace-load/sloppy-await-binding.txt': '// test fixture\n' })
+  git(root, 'checkout', '--quiet', '--detach', base)
+  const newerMain = commitChanges(root, { 'src/newer.rs': 'pub fn newer() {}\n' })
+  git(root, 'checkout', '--quiet', '--detach', rustFollowup)
+  git(root, '-c', 'core.hooksPath=/dev/null', 'merge', '--quiet', '--no-ff', '--no-edit', '--no-gpg-sign', '--no-verify-signatures', newerMain)
+  const mergedMain = git(root, 'rev-parse', 'HEAD')
+  const run = (revision, settings, { refs = ['refs/heads/topic'], remote = base } = {}) => {
+    const input = refs.map(ref => `refs/heads/topic ${revision} ${ref} ${remote}`).join('\n')
+    let commands
+    main(['pre-push'], { root, env: settings, input, print() {}, check: (_snapshot, steps) => {
+      commands = steps.map(step => step[2] === '--diff-file'
+        ? [...step.slice(0, 3), readFileSync(step[3], 'utf8')].join(' ')
+        : step.join(' '))
+    } })
+    assert.ok(commands?.length)
+    return commands
+  }
+  const debug = join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')
+  for (const revision of [rust, fixtureHead, testFixture]) {
+    const ordinary = run(revision, env)
+    assert.ok(ordinary.includes('npm run check:oracle'))
+    const checks = run(revision, focused)
+    for (const excluded of ['cargo build --release --locked', 'npm run check:coverage:rust', 'npm run check:oracle']) assert.ok(!checks.includes(excluded), excluded)
+    assert.equal(new Set(checks).size, checks.length)
+  }
+  const build = 'cargo build --locked'
+  const suite = 'cargo test --all-targets --all-features --locked'
+  const debugCorpus = `node scripts/check/check-duplicates-corpus.mjs ${debug}`
+  const debugRecall = `node scripts/check/check-recall.mjs ${debug}`
+  const rustChecks = run(rust, focused)
+  assert.ok(rustChecks.includes('node scripts/dev/cargo-tests.mjs lib demo'))
+  for (const check of [debugCorpus, debugRecall]) {
+    assert.ok(rustChecks.includes(build) && rustChecks.indexOf(check) > rustChecks.indexOf(build), check)
+  }
+  const fixtureChecks = [run(fixtureHead, focused), run(testFixture, focused), run(restoredFixture, focused, { remote: fixtureHead })]
+  const restoredChecks = run(restoredWindows, focused, { remote: rustFollowup })
+  assert.deepEqual(run(mixed, focused), run(mixed, env))
+  assert.deepEqual(run(manifest, focused), run(manifest, env))
+  const update = { remote: mixed }
+  assert.deepEqual(run(rustAfterMixed, focused, update), run(rustAfterMixed, env, update))
+  const newBranch = { remote: zero }
+  assert.deepEqual(run(rust, focused, newBranch), run(rust, focused))
+  const followup = run(rustFollowup, focused, { remote: rust })
+  assert.ok(followup.includes(`node scripts/check/check-recall.mjs ${debug}`))
+  assert.ok(followup.includes('cargo check --all-targets --all-features --locked --target x86_64-pc-windows-gnu'))
+  for (const refs of [['refs/tags/other'], ['refs/heads/main'], ['refs/heads/topic', 'refs/heads/main']]) {
+    assert.deepEqual(run(rust, focused, { refs }), run(rust, env, { refs }), refs.join(', '))
+  }
+  const rewrite = { remote: fixtureHead }
+  assert.deepEqual(run(rust, focused, rewrite), run(rust, env, rewrite))
+  git(root, 'update-ref', 'refs/remotes/origin/main', newerMain)
+  const mergedChecks = run(mergedMain, focusOn(newerMain), { remote: rustFollowup })
+  assert.deepEqual({
+    fixtureSuites: fixtureChecks.map(steps => steps.includes(suite)
+      && !steps.includes(build)
+      && [debugCorpus, debugRecall].every(check => steps.indexOf(check) > steps.indexOf(suite))),
+    afterMergingMain: mergedChecks.includes(debugRecall)
+      && !mergedChecks.includes('npm run check:coverage:rust'),
+    windowsRestore: restoredChecks.includes('cargo check --all-targets --all-features --locked --target x86_64-pc-windows-gnu'),
+  }, { fixtureSuites: [true, true, true], afterMergingMain: true, windowsRestore: true })
+  git(root, 'update-ref', '-d', 'refs/remotes/origin/main')
+  assert.ok(run(rust, focused, newBranch).includes(debugRecall))
+  const unknownBase = focusOn('1'.repeat(40))
+  assert.deepEqual(run(rust, unknownBase), run(rust, env))
+  git(root, 'checkout', '--quiet', '--detach', base)
+  const forkMain = commitChanges(root, { 'Cargo.lock': '# fork dependency edit\n' })
+  git(root, 'update-ref', 'refs/remotes/origin/main', forkMain)
+  const forkTopic = commitChanges(root, { 'src/demo.rs': 'pub fn fork_topic() {}\n' })
+  assert.deepEqual(run(forkTopic, { ...env, VITEST_DEDUP_HOOK_PROFILE: 'focused' }, newBranch), run(forkTopic, env, newBranch))
+  assert.deepEqual(run(forkTopic, focused, newBranch), run(forkTopic, env, newBranch))
+  assert.ok(run(forkTopic, focusOn(forkMain), newBranch).includes(debugRecall))
+}))
+
+test('verification subprocesses do not inherit the outer push profile', () => fixture(root => {
+  const profile = `focused:${git(root, 'rev-parse', 'HEAD')}`
+  const env = { VITEST_DEDUP_HOOK_PROFILE: profile, PATH: process.env.PATH }
+  runSteps(root, [['npm', 'run', 'test:dev-checks']], {
+    env, logRoot: join(root, 'logs'), print() {},
+    spawn: (_command, _args, options) => {
+      assert.equal(options.env.VITEST_DEDUP_HOOK_PROFILE, undefined)
+      assert.equal(options.env.PATH, env.PATH)
+      return { status: 0 }
+    },
+  })
+  assert.equal(env.VITEST_DEDUP_HOOK_PROFILE, profile)
+}))
 
 test('the coverage gate script also runs Rust coverage', () => {
   assert.ok(prePush(['scripts/check/check-coverage.mjs']).includes('npm run check:coverage:rust'))

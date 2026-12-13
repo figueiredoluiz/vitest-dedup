@@ -66,16 +66,18 @@ export const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4))
 const git = (root, args, env = process.env) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
 
 /** Capture the PR-wide diff, or the local change when no remote main exists. */
-export function scopeDiff(root, { revision, staged = false, env = process.env } = {}) {
+export function scopeDiff(root, { revision, staged = false, baseline, env = process.env } = {}) {
   /** Capture Git output without shell expansion or inherited terminal output. */
   function git(args) {
     return execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trimEnd()
   }
-  let base
-  try { base = git(['merge-base', revision ?? 'HEAD', 'origin/main']) }
-  catch {
-    try { base = git(['rev-parse', '--verify', revision ? `${revision}^` : 'HEAD']) }
-    catch { base = execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], { cwd: root, env, input: '', encoding: 'utf8' }).trim() }
+  let base = baseline
+  if (base === undefined) {
+    try { base = git(['merge-base', revision ?? 'HEAD', 'origin/main']) }
+    catch {
+      try { base = git(['rev-parse', '--verify', revision ? `${revision}^` : 'HEAD']) }
+      catch { base = execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], { cwd: root, env, input: '', encoding: 'utf8' }).trim() }
+    }
   }
   return git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-color', '--no-renames', '--unified=0', ...(staged ? ['--cached'] : []), base, ...(revision ? [revision] : [])])
 }
@@ -111,9 +113,10 @@ function pushUpdates(input) {
     if (fields.length !== 4 || !OID.test(fields[1]) || !OID.test(fields[3])) throw new Error('Malformed pre-push ref input')
     const [, revision, remoteRef, remote] = fields
     if (ZERO.test(revision)) continue
-    const update = updates.get(revision) ?? { revision, remotes: new Set(), branches: true }
+    const update = updates.get(revision) ?? { revision, remotes: new Set(), branches: true, updatesMain: false }
     update.remotes.add(remote)
     update.branches &&= remoteRef.startsWith('refs/heads/')
+    update.updatesMain ||= remoteRef === 'refs/heads/main'
     updates.set(revision, update)
   }
   return [...updates.values()]
@@ -259,10 +262,59 @@ const RUST_INVENTORY = ['node', 'scripts/check/check-coverage.mjs', '--rust-inve
 const EXCLUSION_PINS = 'tests/fixtures/owned-exclusions.json'
 const OWNED_EXCLUSIONS = [...CARGO_TESTS, 'test', 'excluded_files', '--', 'the_analyzer_reads_the_owned_fixtures', '--exact']
 const RECALL = 'scripts/check/check-recall.mjs'
+const CORPUS = 'scripts/check/check-duplicates-corpus.mjs'
 // The compilation-free JavaScript suites, all of which an unknown scope runs.
 const JS_TESTS = [['npm', 'run', 'test:action'], ['npm', 'test'], ['npm', 'run', 'pack:check'], ['npm', 'run', 'test:dev-checks'], ['npm', 'run', 'test:check-lib']]
 // What a changed Rust line names when its behaviour can differ on Windows.
 const WINDOWS_SENSITIVE = /\bcfg(?:_attr)?\b|\bfs::|\bPath(?:Buf)?\b|canonicali[sz]e|symlink|MAIN_SEPARATOR|\bjunction\b/
+
+/**
+ * Allow Rust or fixture changes with optional prose and no dependency edits.
+ * @param {string[]|null} paths The affected paths, or null when the scope is unknown.
+ */
+function supportsFocusedPush(paths) {
+  if (paths === null) return false
+  const scope = hookScope(paths)
+  return (scope.includes('rust') || scope.includes('fixtures'))
+    && scope.every(name => name === 'rust' || name === 'fixtures' || name === 'docs')
+    && !paths.some(path => /^Cargo\.(?:toml|lock)$/.test(path))
+}
+
+/**
+ * Find the focused scope from the supplied PR base and each outgoing destination.
+ * @param {string} root Repository directory.
+ * @param {ReturnType<typeof pushUpdates>[number]} update All destinations for this commit.
+ * @param {string} base The target branch commit supplied by the caller.
+ * @param {NodeJS.ProcessEnv} env Git environment.
+ */
+function focusedPushScope(root, update, base, env) {
+  const { revision, remotes } = update
+  try {
+    if (git(root, ['rev-parse', '--verify', `${base}^{commit}`], env) !== base) return null
+    const baseline = git(root, ['merge-base', revision, base], env)
+    for (const remote of remotes) {
+      if (ZERO.test(remote)) continue
+      git(root, ['merge-base', '--is-ancestor', remote, revision], env)
+    }
+    const { paths } = changedPaths(root, { update: { ...update, remotes: [baseline] }, env })
+    if (!supportsFocusedPush(paths)) return null
+    const outgoing = new Set([...remotes].map(remote => ZERO.test(remote) ? baseline : remote))
+    const outgoingPaths = outgoing.size === 1 && outgoing.has(baseline)
+      ? paths
+      : changedPaths(root, { update: { ...update, remotes: outgoing }, env }).paths
+    if (!supportsFocusedPush(outgoingPaths)) return null
+    // Restoring a line from main can remove it from the PR diff while changing the published tip.
+    const outgoingWindows = outgoingPaths.some(path => path.endsWith('.rs')) && [...remotes].some(remote =>
+      !ZERO.test(remote) && remote !== baseline
+      && windowsSensitive(outgoingPaths, scopeDiff(root, { revision, baseline: remote, env })))
+    return {
+      paths: [...new Set([...paths, ...outgoingPaths])],
+      reason: 'outgoing changes and the supplied pull request base',
+      baseline,
+      outgoingWindows,
+    }
+  } catch { return null }
+}
 
 /**
  * Decide whether a change needs the Windows cross-check: a Cargo manifest, a changed Rust line that
@@ -329,14 +381,15 @@ export function quickRustTests(paths, { bin, lib, testTargets }, wholeLibrary = 
  * Static checks, format, the compilation-free JavaScript suites, duplication, JavaScript coverage,
  * Clippy, rustdoc, the Windows cross-check when the change can differ there, and the Rust tests of
  * what changed. Fixture inputs also run the owned-exclusion assertion or recall with the debug
- * binary. The push hook still runs the release corpus gates, Rust coverage and the full suite.
+ * binary. Focused pushes run the full Rust suite for shared fixture changes.
  * @param {string[]|null} paths Changed paths, or null when the scope is unknown.
  * @param {string} diff Unified diff of the change.
  * @param {string} [docDiff] File holding that diff, for the docstring check.
  * @param {ReturnType<typeof crateLayout>} [layout] Crate layout for test selection.
+ * @param {{focused?: boolean, outgoingWindows?: boolean}} [options] Focused push settings.
  * @returns {string[][]} Commands in execution order.
  */
-export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [], testTargets: [] }) {
+export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [], testTargets: [] }, { focused = false, outgoingWindows = false } = {}) {
   const scopes = hookScope(paths)
   const full = scopes.includes('full')
   const rust = full || scopes.includes('rust')
@@ -347,19 +400,24 @@ export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [],
   // Rust coverage never runs here.
   const push = hookCommands('pre-push', paths, docDiff).map(step => step.join(' '))
   if (push.includes('npm run check:coverage:js') || push.includes('npm run check')) steps.push(['npm', 'run', 'check:coverage:js'])
-  const rustTests = rust ? quickRustTests(paths?.filter(path => path !== EXCLUSION_PINS) ?? null, layout, full) : []
+  // Both the library and integration tests read fixtures, including through computed paths.
+  const fixtureSuite = focused && (scopes.includes('fixtures') || paths.some(path => path.startsWith('tests/fixtures/')))
+  const rustTests = rust && !fixtureSuite ? quickRustTests(paths?.filter(path => path !== EXCLUSION_PINS) ?? null, layout, full) : []
   if (rust) {
     steps.push(CLIPPY, RUSTDOC)
-    if (windowsSensitive(full ? null : paths, diff)) steps.push(WINDOWS_CHECK)
+    if (outgoingWindows || windowsSensitive(full ? null : paths, diff)) steps.push(WINDOWS_CHECK)
     // An unknown path adds the whole library suite and keeps what the known paths select.
     steps.push(...rustTests)
   }
   const owned = full || scopes.includes('fixtures') || paths.includes(EXCLUSION_PINS)
-  if (owned && !rustTests.some(([, , kind, ...targets]) => kind === 'test' && targets.includes('excluded_files'))) steps.push(OWNED_EXCLUSIONS)
-  if (full || paths.some(path => path.startsWith('fixtures/recall/') || path === RECALL || path === 'scripts/check/next-duplicates-known.json')) {
-    // Integration tests build the standalone binary, as does the binary-test wrapper.
-    if (!owned && !rustTests.some(([, , kind]) => kind === 'bin' || kind === 'test')) steps.push(['cargo', 'build', '--locked'])
-    steps.push(['node', RECALL, join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')])
+  if (fixtureSuite) steps.push(RUST_TESTS)
+  else if (owned && !rustTests.some(([, , kind, ...targets]) => kind === 'test' && targets.includes('excluded_files'))) steps.push(OWNED_EXCLUSIONS)
+  if (focused || full || paths.some(path => path.startsWith('fixtures/recall/') || path === RECALL || path === 'scripts/check/next-duplicates-known.json')) {
+    const binary = join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')
+    // The fixture suite, integration tests and binary-test wrapper already build the standalone binary.
+    if (!fixtureSuite && !owned && !rustTests.some(([, , kind]) => kind === 'bin' || kind === 'test')) steps.push(['cargo', 'build', '--locked'])
+    if (focused) steps.push(['node', CORPUS, binary])
+    steps.push(['node', RECALL, binary])
   }
   return steps
 }
@@ -494,6 +552,7 @@ export function commands(profile, rust = true, docDiff) {
  */
 export function runSteps(root, steps, { env = process.env, logRoot, meta = {}, spawn = spawnSync, print = console.log, now = Date.now } = {}) {
   const runEnv = cleanEnvironment(env)
+  delete runEnv.VITEST_DEDUP_HOOK_PROFILE
   // CI denies warnings for the compiler and for rustdoc, whose broken intra-doc links it rejects.
   for (const name of ['RUSTFLAGS', 'RUSTDOCFLAGS']) {
     const flags = (runEnv[name] || '').trim()
@@ -792,18 +851,28 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
     const coverage = join(hookCache, 'llvm-cov-target')
     const hookEnv = { ...runEnv, CARGO_TARGET_DIR: hookCache, CARGO_BUILD_BUILD_DIR: hookCache, CARGO_LLVM_COV_TARGET_DIR: coverage, CARGO_LLVM_COV_BUILD_DIR: coverage }
     const work = join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${slot}`)
+    const profile = env.VITEST_DEDUP_HOOK_PROFILE ?? ''
+    const focusedBase = profile.startsWith('focused:') ? profile.slice('focused:'.length) : ''
     for (const [i, update] of updates.entries()) {
       const { revision } = update
       print(`Verifying proposed commit ${revision}`)
       mkdirSync(logs, { recursive: true })
       const docDiff = join(logs, `docstrings-${i}.diff`)
-      writeFileSync(docDiff, scopeDiff(root, { revision, env }))
-      const { paths, reason } = changedPaths(root, { update, env })
+      const focused = OID.test(focusedBase) && update.branches && !update.updatesMain
+        ? focusedPushScope(root, update, focusedBase, env)
+        : null
+      const { paths, reason } = focused ?? changedPaths(root, { update, env })
+      const diff = scopeDiff(root, { revision, baseline: focused?.baseline, env })
+      writeFileSync(docDiff, diff)
       const scope = hookScope(paths)
       print(`Local check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
-      const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null }
+      if (focused) print('Focused push: CI must enforce release-mode and coverage checks before merge')
+      const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null, ...(focused ? { profile: 'focused' } : {}) }
       withSnapshot(root, revision, snapshot => {
-        withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, hookCommands(mode, paths, docDiff), { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
+        const steps = focused
+          ? quickCommands(paths, diff, docDiff, crateLayout(snapshot), { focused: true, outgoingWindows: focused.outgoingWindows })
+          : hookCommands(mode, paths, docDiff)
+        withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, steps, { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
       }, env, { work })
     }
   }, { lanes: manual ? 1 : LANES, waitMs: QUEUE_MS, print })
