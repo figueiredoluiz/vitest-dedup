@@ -303,22 +303,11 @@ jobs:
       # The shape: retained bytes must stay linear in test count across 1k, 10k and 100k.
       - run: npm run check:memory:scaling
 
-  # The Rust half of the coverage ratchet, deliberately NOT on pull requests.
-  #
-  # `cargo llvm-cov` needs a profile-instrumented build of the whole oxc dependency tree, and the
-  # instrumented profile cannot share `Swatinem/rust-cache` with the `test` job -- different
-  # RUSTFLAGS, different fingerprint -- so on a pull request this would be a second cold build of
-  # the most expensive thing in this repository, roughly doubling CI wall-clock for a number that
-  # moves slowly.
-  #
-  # Running it on every push to `main` instead keeps the ratchet attributable: a regression names
-  # the merge commit that caused it, which is the property a weekly schedule would lose. That is
-  # why this is not modelled on a weekly schedule -- weekly is right for an observation post over
-  # pinned third-party code, and wrong for a floor on our own.
+  # Measure the Rust ratchet on the candidate merge tree and again on main. The coverage build
+  # has its own cache. Only trusted non-PR runs export the report and use the upload credential.
   rust-coverage:
     name: Rust coverage ratchet
     runs-on: ubuntu-22.04
-    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -345,12 +334,12 @@ jobs:
       # repository keeps rediscovering: every gate must assert a floor on work performed, because
       # one that can only report "nothing failed" also passes when nothing was measured.
       - run: npm run check:coverage:rust
-      # The report step reuses the profile data the ratchet's instrumented run left in `target/`;
-      # it does not run the suite a second time. This job never runs on pull requests, so the
-      # secret is always available here.
+      # The report reuses the profile data left by the ratchet's instrumented run.
       - name: Export Rust coverage as lcov
+        if: github.event_name != 'pull_request'
         run: cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload Rust coverage to Codecov
+        if: github.event_name != 'pull_request'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -581,3 +570,43 @@ jobs:
       - run: rustup toolchain install "${{ steps.rust.outputs.msrv }}" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo +"${{ steps.rust.outputs.msrv }}" check --all-targets --all-features --locked
+
+  required-ci:
+    name: CI required
+    if: ${{ always() }}
+    needs:
+      - lint
+      - test
+      - corpus
+      - recall
+      - titles
+      - docs-accuracy
+      - quality-gates
+      - memory
+      - rust-coverage
+      - self-check
+      - action-hosted
+      - npm-dist
+      - npm-install-simulation
+      - release-workflow-guard
+      - secret-history
+      - rust-msrv
+    runs-on: ubuntu-22.04
+    permissions: {}
+    steps:
+      - name: Require successful CI jobs
+        shell: node {0}
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          EXPECTED_JOB_COUNT: '16'
+        run: |
+          const jobs = Object.entries(JSON.parse(process.env.JOB_RESULTS));
+          const expected = Number(process.env.EXPECTED_JOB_COUNT);
+          if (jobs.length === 0 || jobs.length !== expected) {
+            throw new Error(`CI returned ${jobs.length} job results, expected ${expected}`);
+          }
+          for (const [name, job] of jobs) {
+            if (job?.result === 'success') continue;
+            console.error(`${name}: ${job?.result ?? 'missing result'}`);
+            process.exitCode = 1;
+          }
