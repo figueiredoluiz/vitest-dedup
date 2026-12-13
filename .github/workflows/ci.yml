@@ -527,6 +527,9 @@ jobs:
       # the same `node -e` payloads the release workflow embeds (extracted from release.yml, not
       # copied) and checks that npm/lib/targets.mjs and npm/prebuilt-targets.json still agree.
       - run: node scripts/check/check-release-workflow.mjs
+      - name: Fail the required-check probe
+        if: github.event_name == 'pull_request' && github.head_ref == 'test/require-ci-enforcement'
+        run: exit 1
 
   secret-history:
     name: Secret history scan
