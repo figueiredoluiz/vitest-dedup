@@ -705,6 +705,10 @@ fn revision_reads_skip_oversized_and_non_utf8_blobs() {
 #[test]
 fn a_flooding_stderr_is_drained_so_the_child_can_exit() {
     let (done, finished) = std::sync::mpsc::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "watchdog startup failure may fail the test"
+    )]
     std::thread::spawn(move || {
         let mut child = Command::new("sh")
             .args(["-c", "head -c 300000 /dev/zero | tr '\\0' x >&2"])
@@ -732,6 +736,10 @@ fn a_failed_blob_read_is_an_error_and_abort_reaps_git() {
     init_repository(directory.path());
     let root = directory.path().to_path_buf();
     let (done, finished) = std::sync::mpsc::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "watchdog startup failure may fail the test"
+    )]
     std::thread::spawn(move || {
         let mut reader = BlobReader::spawn(&root).unwrap();
         let missing = "0123456789012345678901234567890123456789";
