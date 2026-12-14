@@ -1685,3 +1685,21 @@ test('the quick scope is the working tree against main, untracked files included
   const checked = spawnSync(process.execPath, [resolve('scripts/check/check-docstrings.mjs'), '--diff-file', docs], { cwd: root, encoding: 'utf8' })
   assert.doesNotMatch(checked.stderr, /Malformed/, checked.stderr)
 }))
+
+for (const noPrefix of [false, true]) {
+  test(`quick checks route untracked Rust with diff.noprefix=${noPrefix}`, () => fixture(root => {
+    git(root, 'update-ref', 'refs/remotes/origin/main', git(root, 'rev-parse', 'HEAD'))
+    git(root, 'config', 'diff.noprefix', String(noPrefix))
+    mkdirSync(join(root, 'src'))
+    mkdirSync(join(root, 'docs'))
+    writeFileSync(join(root, 'docs', 'guard.md'), '#[cfg(windows)]\n')
+    const rust = join(root, 'src', 'Path.rs')
+    writeFileSync(rust, 'pub fn count() -> usize { 1 }\n')
+    const [ordinary] = plannedChecks(root, 'quick')
+    assert.equal(ordinary.includes(windowsCheck), false)
+
+    writeFileSync(rust, '#[cfg(windows)]\npub fn count() -> usize { 1 }\n')
+    const [guarded] = plannedChecks(root, 'quick')
+    assert.equal(guarded.filter(step => step === windowsCheck).length, 1)
+  }))
+}
