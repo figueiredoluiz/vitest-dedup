@@ -325,6 +325,9 @@ function focusedPushScope(root, update, base, env) {
   } catch { return null }
 }
 
+/** Match a Windows-sensitive Rust change, excluding Git's file markers. */
+const windowsSensitiveLine = line => /^[+-](?![+-]{2} )/.test(line) && WINDOWS_SENSITIVE.test(line)
+
 /**
  * Decide whether a change needs the Windows cross-check: a Cargo manifest, a changed Rust line that
  * names `cfg`, filesystem calls or paths, or a scope that is not known.
@@ -338,7 +341,7 @@ export function windowsSensitive(paths, diff) {
   for (const line of diff.split('\n')) {
     const file = /^diff --git a\/.* b\/(.*)$/.exec(line)
     if (file) rust = file[1].endsWith('.rs')
-    else if (rust && /^[+-](?![+-]{2} )/.test(line) && WINDOWS_SENSITIVE.test(line)) return true
+    else if (rust && windowsSensitiveLine(line)) return true
   }
   return false
 }
@@ -463,14 +466,20 @@ export function quickChange(root, env = process.env) {
   try { base = git(root, ['merge-base', 'HEAD', 'origin/main'], env) }
   catch { /* Keep the docstring fallback, and select all checks below. */ }
   const untracked = run(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean)
-  const added = untracked.map(path => run(['-c', 'core.quotePath=false', 'diff', '--no-index', '--no-ext-diff', '--no-color', '--unified=0', '--', '/dev/null', path])).join('')
+  const added = untracked.map(path => ({
+    path,
+    patch: run(['-c', 'core.quotePath=false', 'diff', '--no-index', '--no-ext-diff', '--no-color', '--unified=0', '--', '/dev/null', path]),
+  }))
+  const trackedDiff = scopeDiff(root, { baseline: base, env })
   // A nonempty diff must start at a file header, so an empty fragment adds no separator.
-  const diff = [scopeDiff(root, { baseline: base, env }), added].filter(Boolean).join('\n')
+  const diff = [trackedDiff, added.map(({ patch }) => patch).join('')].filter(Boolean).join('\n')
   if (!base) return { paths: null, diff, windows: true, reason: 'no merge base with origin/main' }
   const tracked = execFileSync('git', ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', base, '--'], { cwd: root, env, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }).split('\0').filter(Boolean)
   const paths = [...new Set([...tracked, ...untracked])]
   const scanner = fileURLToPath(new URL('./windows-context.mjs', import.meta.url))
-  const windows = windowsForRange(root, paths, { baseline: base, env }, scanner, diff)
+  // The untracked path comes from ls-files, independent of how Git prints the patch header.
+  const windows = added.some(({ path, patch }) => path.endsWith('.rs') && patch.split('\n').some(windowsSensitiveLine))
+    || windowsForRange(root, paths, { baseline: base, env }, scanner, trackedDiff)
   return { paths, diff, windows, reason: 'working tree against the merge base with origin/main' }
 }
 
