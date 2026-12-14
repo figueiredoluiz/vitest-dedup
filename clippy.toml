@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "use std::thread::Builder::spawn to handle thread startup errors" },
+]
