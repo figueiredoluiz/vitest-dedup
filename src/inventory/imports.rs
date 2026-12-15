@@ -1,4 +1,6 @@
-//! Retain owned import syntax and replay only the recorded direct-child refusal proof.
+//! Bound project-import traversal and reuse only recorded owned proofs.
+
+mod traversal;
 
 use super::{
     module, ModuleExports, Modules, ParsedImport, ProjectImports, RefusedExports, Setting,
@@ -42,6 +44,13 @@ impl RefusalSnapshot {
             manifest: crate::lang::manifest_refusals(),
             unread: UNREAD_IMPORTS.with(std::cell::Cell::get),
         }
+    }
+
+    /// Whether analysis completed without adding a diagnostic that prevents reuse.
+    fn unchanged(&self) -> bool {
+        crate::lang::confinement_refusals() == self.confined
+            && crate::lang::manifest_refusals() == self.manifest
+            && UNREAD_IMPORTS.with(std::cell::Cell::get) == self.unread
     }
 }
 

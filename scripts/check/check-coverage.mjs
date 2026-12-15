@@ -244,6 +244,8 @@ const RUST_MODULES = {
   'src/inventory.rs': 96,
   // Retained import syntax and refusal replay: 154/157 instrumented lines (98.09%).
   'src/inventory/imports.rs': 98,
+  // Bounded import traversal: focused measurement covers 123/130 lines (94.62%).
+  'src/inventory/imports/traversal.rs': 94,
   'src/inventory/module.rs': 95,
   // Indexed span containment is guarded by exhaustive queries and an owned-chain work bound.
   'src/inventory/reach.rs': 99,

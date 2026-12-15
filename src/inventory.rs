@@ -19,8 +19,6 @@ pub mod runners;
 
 use crate::framework::{Dialect, Formatting, Registers};
 use crate::lang::{NodeId, Parsed, Span};
-use crate::memory::HeapBytes;
-use imports::ResolvedImport;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -731,30 +729,6 @@ impl Modules {
         })
     }
 
-    /// Record only the first refusal: later imports stop before they can replace its cause.
-    fn refuse(&mut self, kind: ImportLimitKind, path: &Path, setting: Setting, depth: usize) {
-        if self.work.refusal.is_none() {
-            self.work.refusal = Some(ImportLimit {
-                kind,
-                module: self
-                    .sources
-                    .relative(path, setting.root)
-                    .or_else(|| path.strip_prefix(setting.root).ok().map(Path::to_path_buf))
-                    .or_else(|| path.file_name().map(PathBuf::from))
-                    .unwrap_or_else(|| PathBuf::from("<module>")),
-                depth,
-                analyses: self.work.prior_analyses.saturating_add(self.work.analyses),
-                bytes: self.work.bytes,
-            });
-        }
-    }
-
-    /// Preserve the diagnostic and retry restriction for a fresh or replayed parser refusal.
-    fn record_unread_import(&mut self) {
-        self.work.retry_safe = false;
-        UNREAD_IMPORTS.with(|count| count.set(count.get() + 1));
-    }
-
     /// Follow a project import and observe whether it was the only lookup and hit a source limit.
     fn project_exports(
         &mut self,
@@ -793,111 +767,6 @@ impl Modules {
         };
         imports.last_resolved = resolved;
         imports.seen = true;
-        exports
-    }
-
-    /// The current active ancestors, in a stable order, and the requested module.
-    fn cycle_context(&self, path: &Path) -> CycleContext {
-        let mut active: Vec<_> = self.active.iter().cloned().collect();
-        active.sort_unstable();
-        (active, path.to_path_buf())
-    }
-
-    /// The registering exports of the module at `path`, with what each may register, analysed
-    /// once unless a bound cut the analysis short. An empty map after a cutoff is partial:
-    /// the root's inventory records the refusal and cannot license comparison claims.
-    fn exports(&mut self, path: &Path, setting: Setting, depth: usize) -> ModuleExports {
-        if self.work.refusal.is_some() {
-            return ModuleExports::default();
-        }
-        let key = setting.key(path);
-        if let Some(found) = self.cache.get(&key) {
-            return found.clone();
-        }
-        let context = (!self.work.cycle_exports.is_empty()).then(|| self.cycle_context(path));
-        if let Some(found) = context
-            .as_ref()
-            .and_then(|context| self.work.cycle_exports.get(context))
-        {
-            self.work.cycle_cuts += 1;
-            return found.clone();
-        }
-        if depth > MAX_DEPTH {
-            self.refuse(ImportLimitKind::Depth, path, setting, depth);
-            return ModuleExports::default();
-        }
-        if self.work.source_limit_refusals.contains(path) {
-            self.record_unread_import();
-            return ModuleExports::default();
-        }
-        if !self.active.insert(path.to_path_buf()) {
-            self.work.cycle_cuts += 1;
-            return ModuleExports::default();
-        }
-        if self.work.analyses >= MAX_IMPORT_ANALYSES {
-            self.active.remove(path);
-            self.refuse(ImportLimitKind::Analyses, path, setting, depth);
-            return ModuleExports::default();
-        }
-        self.work.analyses += 1;
-        let cycle_cuts_before = self.work.cycle_cuts;
-        let confined_before = crate::lang::confinement_refusals();
-        let refused_before = crate::lang::manifest_refusals();
-        let unread_before = UNREAD_IMPORTS.with(std::cell::Cell::get);
-        let mut unparsed = None;
-        let exports = self
-            .sources
-            .read(path)
-            .and_then(|source| {
-                if source.len() > MAX_IMPORT_SOURCE_BYTES - self.work.bytes {
-                    self.refuse(ImportLimitKind::SourceBytes, path, setting, depth);
-                    return None;
-                }
-                self.work.bytes += source.len();
-                match self.parsed_exports(ResolvedImport::new(path, setting, depth), source) {
-                    Ok(exports) => Some(exports),
-                    Err(refusal) => {
-                        unparsed = Some(refusal);
-                        None
-                    }
-                }
-            })
-            .unwrap_or_default();
-        self.active.remove(path);
-        if let Some(refusal) = unparsed {
-            if refusal == crate::lang::Refusal::SourceLimit {
-                self.work.source_limit_refusals.insert(key.0);
-            }
-            self.record_unread_import();
-            return exports;
-        }
-        // A module whose analysis saw a confinement refusal, a refused package manifest or a module
-        // it could not parse is not cached, as with a cut: the next file re-reads it and records
-        // its own refusal instead of inheriting silence.
-        let reusable = crate::lang::confinement_refusals() == confined_before
-            && crate::lang::manifest_refusals() == refused_before
-            && UNREAD_IMPORTS.with(std::cell::Cell::get) == unread_before;
-        if !reusable {
-            self.work.retry_safe = false;
-        }
-        if self.work.refusal.is_none() && reusable {
-            if self.work.cycle_cuts == cycle_cuts_before {
-                if self.cache.insert(key, exports.clone()).is_none() {
-                    self.cache_generation = self.cache_generation.saturating_add(1);
-                }
-            } else {
-                let context = context.unwrap_or_else(|| self.cycle_context(path));
-                let bytes = context
-                    .heap_bytes()
-                    .saturating_add(exports.heap_bytes())
-                    .saturating_add(std::mem::size_of::<(CycleContext, ModuleExports)>());
-                if bytes <= MAX_IMPORT_RETAINED_BYTES - self.work.retained_bytes {
-                    self.work.cycle_exports.insert(context, exports.clone());
-                    self.work.cycle_bytes += bytes;
-                    self.work.retained_bytes += bytes;
-                }
-            }
-        }
         exports
     }
 }
