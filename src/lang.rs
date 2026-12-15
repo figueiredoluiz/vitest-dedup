@@ -31,6 +31,7 @@ pub use resolve::{
     take_confinement_refusal, take_manifest_refusal, take_package_gaps, take_tsconfig_gaps,
     ResolutionGaps, TsconfigGap,
 };
+pub(crate) use resolve::{take_recorded_tsconfig_gaps, TsconfigGapDetails};
 pub use scalar::Scalar;
 pub use scopes::{Declaration, Imported, Name, Reference, Scopes, Symbol, SymbolId};
 pub(crate) use sources::query;

@@ -1945,6 +1945,11 @@ pub enum PrerequisiteKind {
     NodeModules,
 }
 
+/// How to repair a configuration that names itself in its project references.
+pub(crate) const TSCONFIG_SELF_REFERENCE_FIX: &str = "remove the entry that references this file";
+/// How to repair an unusable configuration when a more specific fix is unknown.
+pub(crate) const TSCONFIG_UNREADABLE_FIX: &str = "repair or regenerate this file";
+
 /// A file or directory the run needed to resolve imports and did not find, with how to get it.
 ///
 /// Detected from the resolver's own failure, so it is only reported when something stayed
@@ -1956,7 +1961,7 @@ pub struct MissingPrerequisite {
     pub kind: PrerequisiteKind,
     /// The file or directory, relative to the analysis root where it lies inside it.
     pub path: String,
-    /// The command that creates it, or `generate or restore this file`.
+    /// The suggested repair or command that restores the prerequisite.
     pub fix: String,
     /// How many import resolutions failed because of it, counted per analyzed file.
     pub unresolved_imports: usize,
@@ -1966,11 +1971,17 @@ impl MissingPrerequisite {
     /// One sentence for the banner of every reporter.
     fn sentence(&self) -> String {
         let imports = self.unresolved_imports;
-        let advice = match self.fix.as_str() {
-            fix @ ("generate or restore this file" | "install the dependencies") => {
+        let advice = match (self.kind, self.fix.as_str()) {
+            (PrerequisiteKind::TsconfigUnreadable, TSCONFIG_SELF_REFERENCE_FIX) => {
+                format!("{}.", capitalize_first(TSCONFIG_SELF_REFERENCE_FIX))
+            }
+            (PrerequisiteKind::TsconfigUnreadable, _) => {
+                format!("{}.", capitalize_first(TSCONFIG_UNREADABLE_FIX))
+            }
+            (_, fix @ ("generate or restore this file" | "install the dependencies")) => {
                 format!("{}.", capitalize_first(fix))
             }
-            command => format!("Run `{command}`."),
+            (_, command) => format!("Run `{command}`."),
         };
         match self.kind {
             PrerequisiteKind::TsconfigExtends => format!(
@@ -1981,8 +1992,7 @@ impl MissingPrerequisite {
             ),
             PrerequisiteKind::TsconfigUnreadable => format!(
                 "`{}` exists but could not be read as a tsconfig (unreadable or invalid), \
-                 so no import under it resolves ({imports} import(s) stayed unresolved). \
-                 Repair or regenerate this file.",
+                 so no import under it resolves ({imports} import(s) stayed unresolved). {advice}",
                 self.path
             ),
             PrerequisiteKind::NodeModules => format!(

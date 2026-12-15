@@ -6,8 +6,12 @@
 //! a tsconfig is reported only when the resolver itself failed on it, so a project that never
 //! needed the file is never told about it.
 
-use crate::lang::{ResolutionGaps, TsconfigGap};
-use crate::model::{MissingPrerequisite, PrerequisiteKind};
+use crate::lang::{
+    take_package_gaps, take_recorded_tsconfig_gaps, ResolutionGaps, TsconfigGap, TsconfigGapDetails,
+};
+use crate::model::{
+    MissingPrerequisite, PrerequisiteKind, TSCONFIG_SELF_REFERENCE_FIX, TSCONFIG_UNREADABLE_FIX,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -32,16 +36,51 @@ const GENERIC_FIX: &str = "generate or restore this file";
 const NO_MANAGER_FIX: &str = "install the dependencies";
 
 /// The prerequisites `gaps` shows to be missing, tsconfig entries first, ordered by path.
+///
+/// Counts supplied in `gaps` carry broad failure categories, so their repair advice is generic.
+/// Use [`assess_recorded`] to report specific causes directly from the working-tree resolver.
 #[must_use]
 pub fn assess(root: &Path, gaps: &ResolutionGaps) -> Vec<MissingPrerequisite> {
+    let configs = gaps.tsconfig.iter().map(|(gap, &unresolved_imports)| {
+        (
+            gap,
+            TsconfigGapDetails {
+                unresolved_imports,
+                ..TsconfigGapDetails::default()
+            },
+        )
+    });
+    assess_gaps(root, configs, &gaps.packages_not_found)
+}
+
+/// Drain and report the resolution gaps recorded by the working-tree resolver.
+///
+/// This replaces draining both gap counters and then calling [`assess`]. It preserves specific
+/// causes, such as a project reference to the config itself, that the public count map groups
+/// with other unusable configs.
+#[must_use]
+pub fn assess_recorded(root: &Path) -> Vec<MissingPrerequisite> {
+    let configs = take_recorded_tsconfig_gaps();
+    let packages = take_package_gaps();
+    assess_gaps(
+        root,
+        configs.iter().map(|(gap, &details)| (gap, details)),
+        &packages,
+    )
+}
+
+/// Assess the recorded paths and counts, using a specific repair when the resolver supplied one.
+fn assess_gaps<'a>(
+    root: &Path,
+    configs: impl Iterator<Item = (&'a TsconfigGap, TsconfigGapDetails)>,
+    packages: &BTreeMap<PathBuf, usize>,
+) -> Vec<MissingPrerequisite> {
     // The nearest manifest at or above the root governs it, as for Node's own lookup.
     let manifest = governing_manifest(root, |_| true)
         .map(|(_, text)| text)
         .unwrap_or_default();
-    let mut missing: Vec<MissingPrerequisite> = gaps
-        .tsconfig
-        .iter()
-        .map(|(gap, count)| {
+    let mut missing: Vec<MissingPrerequisite> = configs
+        .map(|(gap, details)| {
             let (kind, target) = match gap {
                 TsconfigGap::Absent(target) => (PrerequisiteKind::TsconfigExtends, target),
                 TsconfigGap::Unreadable(target) => (PrerequisiteKind::TsconfigUnreadable, target),
@@ -53,28 +92,32 @@ pub fn assess(root: &Path, gaps: &ResolutionGaps) -> Vec<MissingPrerequisite> {
                 PrerequisiteKind::TsconfigExtends if generated_by_nuxt(&raw, root, &manifest) => {
                     "nuxt prepare".to_string()
                 }
+                PrerequisiteKind::TsconfigUnreadable if details.self_reference => {
+                    TSCONFIG_SELF_REFERENCE_FIX.to_string()
+                }
+                PrerequisiteKind::TsconfigUnreadable => TSCONFIG_UNREADABLE_FIX.to_string(),
                 _ => GENERIC_FIX.to_string(),
             };
             MissingPrerequisite {
                 kind,
                 path,
                 fix,
-                unresolved_imports: *count,
+                unresolved_imports: details.unresolved_imports,
             }
         })
         .collect();
     missing.sort_by(|a, b| a.path.cmp(&b.path));
-    missing.extend(missing_installs(root, gaps));
+    missing.extend(missing_installs(root, packages));
     missing
 }
 
 /// One `node_modules` entry per project directory that lists dependencies and had a package import
 /// fail in a file with no install on its upward walk, ordered by path.
-fn missing_installs(root: &Path, gaps: &ResolutionGaps) -> Vec<MissingPrerequisite> {
+fn missing_installs(root: &Path, packages: &BTreeMap<PathBuf, usize>) -> Vec<MissingPrerequisite> {
     // A file belongs to the nearest manifest that lists dependencies: a member that lists none
     // relies on what an ancestor installs, as Node's upward `node_modules` lookup does.
     let mut by_project: BTreeMap<&Path, usize> = BTreeMap::new();
-    for (directory, count) in &gaps.packages_not_found {
+    for (directory, count) in packages {
         // Node resolves upward from the importing file, so an install anywhere on that walk,
         // below the manifest included, means the project was installed.
         if has_installed_packages(directory) {

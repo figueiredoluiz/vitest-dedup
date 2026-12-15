@@ -803,12 +803,7 @@ fn run_with_engine(
 
     // A broken project configuration or a missing install degrades the run: the gaps the resolver
     // recorded are what the prerequisites name.
-    let resolution_gaps = vitest_dedup::lang::ResolutionGaps {
-        tsconfig: vitest_dedup::lang::take_tsconfig_gaps(),
-        packages_not_found: vitest_dedup::lang::take_package_gaps(),
-    };
-    causes.missing_prerequisites =
-        vitest_dedup::prerequisites::assess(&config.root, &resolution_gaps);
+    causes.missing_prerequisites = vitest_dedup::prerequisites::assess_recorded(&config.root);
 
     diagnostics::write_read_omissions(&mut stderr, read_errors)?;
 
