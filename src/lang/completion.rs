@@ -45,15 +45,23 @@ pub(crate) fn fresh_loop_binding(tree: &Tree, left: NodeId) -> bool {
                 && tree.child(*declarator, "id").is_some_and(|id| tree.kind(id) == "Identifier"))
 }
 
+/// The strongest evidence of an evaluated expression in a proved module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ModuleExpressions {
+    None,
+    Unconditional,
+    SelectedBranch,
+}
+
 /// Prove a module completes with only inert statements, safe top-level declarations, and admitted
-/// module links and expressions. Report whether it evaluates an admitted expression inside a
-/// statically selected if arm.
+/// module links and expressions. Identify whether any admitted expression runs, including cases
+/// where one runs inside a statically selected if arm.
 pub(crate) fn selected_module_expression(
     tree: &Tree,
     scopes: &Scopes,
     permits_link: impl Fn(NodeId) -> bool,
     permits_expression: impl Fn(NodeId) -> bool,
-) -> Option<bool> {
+) -> Option<ModuleExpressions> {
     // Reject hoisted bindings in branches and reserved double-underscore module bindings.
     if scopes.symbols().any(|id| {
         let symbol = scopes.symbol(id);
@@ -176,7 +184,7 @@ impl Evaluator<'_> {
         permits_link: &impl Fn(NodeId) -> bool,
         permits_expression: &impl Fn(NodeId) -> bool,
         depth: u32,
-    ) -> Option<bool> {
+    ) -> Option<ModuleExpressions> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -186,9 +194,9 @@ impl Evaluator<'_> {
         };
         match tree.kind(statement) {
             "Program" | "BlockStatement" => {
-                let mut selected = false;
+                let mut selected = ModuleExpressions::None;
                 for child in tree.list(statement, "body") {
-                    selected |= visit(child?, in_arm)?;
+                    selected = selected.max(visit(child?, in_arm)?);
                 }
                 Some(selected)
             }
@@ -200,9 +208,11 @@ impl Evaluator<'_> {
                     _ => return None,
                 };
                 tree.child(statement, arm)
-                    .map_or(Some(false), |child| visit(child, true))
+                    .map_or(Some(ModuleExpressions::None), |child| visit(child, true))
             }
-            "ImportDeclaration" | "ExportAllDeclaration" if permits_link(statement) => Some(false),
+            "ImportDeclaration" | "ExportAllDeclaration" if permits_link(statement) => {
+                Some(ModuleExpressions::None)
+            }
             "ExportNamedDeclaration"
                 if tree.child(statement, "source").is_some() && permits_link(statement) =>
             {
@@ -210,18 +220,22 @@ impl Evaluator<'_> {
                 // name (a callable `then`, a transform wrapper) cannot be proved inert.
                 exported_names(tree, statement)
                     .all(|name| !reserved_binding(&name))
-                    .then_some(false)
+                    .then_some(ModuleExpressions::None)
             }
             "ExpressionStatement"
                 if permits_expression(tree.inner(tree.child(statement, "expression")?)) =>
             {
-                Some(in_arm)
+                Some(if in_arm {
+                    ModuleExpressions::SelectedBranch
+                } else {
+                    ModuleExpressions::Unconditional
+                })
             }
             _ => (tree.erased_declaration(statement)
                 || tree.empty_export(statement)
                 || (depth == 1 && safe_top_level_declaration(tree, statement))
                 || self.completes_inertly(statement))
-            .then_some(false),
+            .then_some(ModuleExpressions::None),
         }
     }
 

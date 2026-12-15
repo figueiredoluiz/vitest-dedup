@@ -85,6 +85,31 @@
       "otherReasons": [],
       "testsExcluded": 1
     },
+    "oracle/conditional-load-identity/block-loads.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/conditional-load-identity/distinct-loads.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/conditional-load-identity/namespace-block-loads.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/conditional-load-identity/overlapping-loads.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 4
+    },
+    "oracle/conditional-load-identity/shared-route.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
     "oracle/conditional-namespace-load/conditional.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],

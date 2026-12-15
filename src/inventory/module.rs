@@ -2,17 +2,17 @@
 
 use super::reach::ReachIndex;
 use super::{
-    ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, ModuleExports, Modules,
-    ProjectImports, Provenance, Reach, Setting, Site, SiteKind, ON_LOAD, RECEIVER_TRACKED,
-    UNREADABLE_FIXTURE,
+    ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, LoadEvents, ModuleExports,
+    Modules, ProjectImports, Provenance, Reach, Setting, Site, SiteKind, MAX_TRACKED_PROVIDERS,
+    ON_LOAD, RECEIVER_TRACKED, UNREADABLE_FIXTURE,
 };
 use crate::framework::{Chain, Formatting, Mocking, Registers};
 use crate::lang::{
     bound_symbols, callee_link, export_name, fresh_array_own_slot, fresh_object_own_field,
     logical_results, member_name, property_name, value_role, CalleeLinkKind, Declaration, Field,
-    Imported, Name, NodeId, Parsed, Span, SymbolId, Tree, ValueRole,
+    Imported, ModuleExpressions, Name, NodeId, Parsed, Span, SymbolId, Tree, ValueRole,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -83,8 +83,43 @@ struct Linked {
     /// Shared by repeated links to one specifier.
     names: Rc<HashMap<String, Export>>,
     conditional: ConditionalLoad,
+    load_events: LoadEvents,
     /// A unique relative import of a safe dependency whose transform config is known.
     admitted: bool,
+}
+
+/// The import's proved producers and whether it carried an existing load placeholder.
+struct ImportLoad {
+    offset: u32,
+    events: LoadEvents,
+    recorded: bool,
+}
+
+/// Keep exact producer paths up to the same bound as the conditional provider summary.
+fn insert_load_event(events: &mut Option<BTreeSet<PathBuf>>, path: &Path) {
+    let Some(paths) = events else { return };
+    if paths.contains(path) {
+        return;
+    }
+    if paths.len() >= MAX_TRACKED_PROVIDERS {
+        *events = None;
+    } else {
+        paths.insert(path.to_path_buf());
+    }
+}
+
+/// A forwarded load contributes its producer paths, or makes the combined count opaque.
+fn forward_load_events(events: &mut Option<BTreeSet<PathBuf>>, forwarded: Option<&[PathBuf]>) {
+    let Some(forwarded) = forwarded else {
+        *events = None;
+        return;
+    };
+    for path in forwarded {
+        if events.is_none() {
+            break;
+        }
+        insert_load_event(events, path);
+    }
 }
 
 /// Whether a module this module loads may hold the framework receiver out of this module's sight.
@@ -187,7 +222,7 @@ struct Module<'s> {
     builder_provider: std::cell::OnceCell<Option<NodeId>>,
     /// Import preservation and emitted decorator references for the selected TypeScript config.
     import_emission: std::cell::OnceCell<Option<(bool, HashSet<SymbolId>)>>,
-    loads: Vec<u32>,
+    loads: Vec<ImportLoad>,
     values: HashSet<NodeId>,
     /// Bindings declared more than once, replacing their value.
     redeclared: HashSet<SymbolId>,
@@ -281,11 +316,19 @@ pub(super) fn analyse(
         module.collect_stored_sequence_task_calls(&mut stored_builders, depth);
     module.demote_untracked_builders(depth);
     let found = module.registrations();
+    let mut load_events = Some(BTreeSet::new());
     let ModuleExports {
         names: mut exports,
         mut conditional,
         ..
-    } = module.exports(modules, depth, &found, imports, &stored_builders);
+    } = module.exports(
+        modules,
+        depth,
+        &found,
+        imports,
+        &stored_builders,
+        &mut load_events,
+    );
     // String-literal export names may spell a marker; only this module's own proof sets it. A
     // spelled `\0` name would also hide a value from the importer's namespace check.
     exports.remove(RECEIVER_TRACKED);
@@ -314,7 +357,7 @@ pub(super) fn analyse(
         // Preserve the existing conservative effect for ordinary imports: a registration
         // outside a wrapper may run in a getter, an initializer or an untracked invocation.
         let bodies = module.wrapper_bodies();
-        if !module.loads.is_empty()
+        if module.loads.iter().any(|load| load.recorded)
             || found
                 .iter()
                 .any(|(_, span, ..)| !bodies.iter().any(|body| body.contains(*span)))
@@ -330,13 +373,14 @@ pub(super) fn analyse(
         && module.framework_mocking_uses_are_tracked())
     .then(|| module.selected_module_tests())
     .flatten();
+    let selected_branch = selected_tests == Some(ModuleExpressions::SelectedBranch);
     // A load provider and a root with a namespace-load candidate must prove their transform
     // config — the same signals the candidate-gated checks before this proof used. Every other
     // module is re-checked when a link admission consumes it, so inert dependencies (?raw
     // assets, plain barrels) never read a config their proof cannot need.
     let provider = depth > 0
         && exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
-        && selected_tests == Some(true);
+        && selected_branch;
     let transform_needed = provider
         || (module
             .root_conditional
@@ -346,9 +390,7 @@ pub(super) fn analyse(
     let mut safe_dependency = selected_tests.is_some() && transform_known;
     if depth > 0 && safe_dependency {
         conditional.absorb(&module.conditional_dependency);
-        if exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks))
-            && selected_tests == Some(true)
-        {
+        if exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks)) && selected_branch {
             conditional.absorb(&ConditionalLoad::One {
                 through_namespace: false,
                 provider: crate::normal::digest(&path.display().to_string()),
@@ -387,16 +429,27 @@ pub(super) fn analyse(
         .root_conditional
         .is_single_provider_through_namespace()
         && module.selected_namespace_import.is_some();
+    let namespace_offset = module
+        .selected_namespace_import
+        .filter(|_| records_namespace_load)
+        .map(|import| module.tree.span(import).start);
     let reports_withheld = module.root_conditional.withholds_unrecorded();
+    let reconciled_loads = (depth == 0
+        && safe_dependency
+        && load_events.as_ref().is_some_and(BTreeSet::is_empty)
+        && matches!(module.root_conditional, ConditionalLoad::One { .. }))
+    .then(|| module.reconciled_loads(namespace_offset))
+    .flatten()
+    .filter(|_| transform_needed || modules.sources.transform_config_known(path));
     let collected = depth == 0
         && safe_dependency
-        && (records_namespace_load || reports_withheld)
+        && (records_namespace_load || reports_withheld || reconciled_loads.is_some())
         && modules.default_module_collection(path, setting.root, source);
-    if collected && records_namespace_load {
-        if let Some(import) = module.selected_namespace_import {
-            module.loads.push(module.tree.span(import).start);
-        }
-    }
+    let loads = reconciled_loads.filter(|_| collected).unwrap_or_else(|| {
+        module
+            .legacy_load_offsets(namespace_offset.filter(|_| collected))
+            .collect()
+    });
     let calls: HashMap<NodeId, SiteKind> = found
         .iter()
         .map(|(node, _, kind, ..)| (*node, *kind))
@@ -464,7 +517,7 @@ pub(super) fn analyse(
         unreadable_fixture,
         setup_access: super::setup_access(parsed, setting),
         sites,
-        loads: module.loads,
+        loads,
         escapes,
         registration_values: module.values,
     };
@@ -478,11 +531,27 @@ pub(super) fn analyse(
             }
         }
     }
+    let load_events = if depth > 0 && safe_dependency {
+        for load in &module.loads {
+            forward_load_events(&mut load_events, load.events.paths());
+        }
+        if selected_tests.is_some_and(|tests| tests != ModuleExpressions::None) {
+            insert_load_event(&mut load_events, path);
+        }
+        match load_events {
+            Some(events) if events.is_empty() => LoadEvents::Empty,
+            Some(events) => LoadEvents::Known(events.into_iter().collect()),
+            None => LoadEvents::Opaque,
+        }
+    } else {
+        LoadEvents::Opaque
+    };
     (
         inventory,
         ModuleExports {
             names: exports,
             conditional,
+            load_events,
             safe_dependency,
         },
     )
@@ -1690,16 +1759,23 @@ impl<'s> Module<'s> {
             } else {
                 self.linked.get(&statement).cloned().flatten()
             };
-            let (wrapper_exports, conditional) = if let Some(proof) = proof {
+            let (wrapper_exports, conditional, events) = if let Some(proof) = proof {
                 let empty_named = specifiers.is_empty() && !self.parsed.is_bare_import(offset);
-                // Only a fully admitted edge may carry the dependency's conditional into this
-                // module's own.
-                if proof.admitted && !empty_named {
+                let admitted = proof.admitted && !empty_named;
+                if admitted {
                     self.safe_links.insert(statement);
                 }
-                (Some(proof.names), proof.conditional)
+                (
+                    Some(proof.names),
+                    proof.conditional,
+                    if admitted {
+                        proof.load_events
+                    } else {
+                        LoadEvents::Opaque
+                    },
+                )
             } else {
-                (None, ConditionalLoad::None)
+                (None, ConditionalLoad::None, LoadEvents::Empty)
             };
             let load = wrapper_exports
                 .as_ref()
@@ -1722,16 +1798,20 @@ impl<'s> Module<'s> {
             } else {
                 self.conditional_dependency.absorb(&conditional);
             }
+            if load.is_some() || !matches!(events, LoadEvents::Empty) {
+                self.loads.push(ImportLoad {
+                    offset,
+                    events,
+                    recorded: load.is_some(),
+                });
+                eager_dependency |= load == Some(Export::EagerLoad);
+            }
             if !api
                 && wrapper_exports
                     .as_ref()
                     .is_none_or(|exports| exports.is_empty())
             {
                 continue;
-            }
-            if let Some(load) = load {
-                self.loads.push(offset);
-                eager_dependency |= load == Export::EagerLoad;
             }
             for specifier in specifiers.into_iter().flatten() {
                 if tree.text(specifier, "importKind") == Some("type") {
@@ -1996,6 +2076,7 @@ impl<'s> Module<'s> {
                         Linked {
                             names,
                             conditional: proof.conditional,
+                            load_events: proof.load_events,
                             admitted,
                         }
                     });
@@ -2677,7 +2758,7 @@ impl<'s> Module<'s> {
     }
 
     /// Prove evaluation of a module with admitted framework and safe static project links.
-    fn selected_module_tests(&self) -> Option<bool> {
+    fn selected_module_tests(&self) -> Option<ModuleExpressions> {
         if self.evaluates
             || self.setting.globals
             || !self.parsed.module_syntax_proved
@@ -3868,6 +3949,7 @@ impl<'s> Module<'s> {
         found: &[Found],
         imports: &mut ProjectImports,
         stored_builders: &HashSet<SymbolId>,
+        load_events: &mut Option<BTreeSet<PathBuf>>,
     ) -> ModuleExports {
         let tree = self.tree;
         let reaches = ReachIndex::new(found.iter().map(|(_, span, kind, ..)| (*span, *kind)));
@@ -3957,6 +4039,7 @@ impl<'s> Module<'s> {
                         let admitted_edge = theirs.admitted;
                         if admitted_edge {
                             safe_export_links.push(statement);
+                            forward_load_events(load_events, theirs.load_events.paths());
                         }
                         if let Some(&load) = theirs.names.get(ON_LOAD) {
                             add(ON_LOAD.to_owned(), load);
@@ -4077,6 +4160,7 @@ impl<'s> Module<'s> {
                                     });
                                 if admitted_edge {
                                     safe_export_links.push(statement);
+                                    forward_load_events(load_events, theirs.load_events.paths());
                                 }
                                 // A namespace member still needs its own callability proof, so
                                 // only an eager load crosses. The forwarded load is the
@@ -4124,6 +4208,7 @@ impl<'s> Module<'s> {
                             .map(|proof| {
                                 if proof.admitted {
                                     safe_export_links.push(statement);
+                                    forward_load_events(load_events, proof.load_events.paths());
                                     // Providers behind an unproved star edge stay uncounted.
                                     conditional.absorb(&proof.conditional);
                                 }
@@ -4161,8 +4246,39 @@ impl<'s> Module<'s> {
         ModuleExports {
             names: star_exports,
             conditional,
+            load_events: LoadEvents::Opaque,
             safe_dependency: false,
         }
+    }
+
+    /// The original import placeholders and the selected namespace placeholder, when admitted.
+    fn legacy_load_offsets(&self, namespace_offset: Option<u32>) -> impl Iterator<Item = u32> + '_ {
+        self.loads
+            .iter()
+            .filter(|load| load.recorded)
+            .map(|load| load.offset)
+            .chain(namespace_offset)
+    }
+
+    /// Attribute each proved load to its first import when the existing count is wrong.
+    fn reconciled_loads(&self, namespace_offset: Option<u32>) -> Option<Vec<u32>> {
+        let legacy_count = self.legacy_load_offsets(namespace_offset).count();
+        if legacy_count == 0 {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        let mut positions = Vec::new();
+        for load in &self.loads {
+            for path in load.events.paths()? {
+                if seen.insert(path) {
+                    if seen.len() > MAX_TRACKED_PROVIDERS {
+                        return None;
+                    }
+                    positions.push(load.offset);
+                }
+            }
+        }
+        (positions.len() != legacy_count).then_some(positions)
     }
 
     /// The lexical facts around a site, innermost first.
