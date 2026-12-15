@@ -1,0 +1,232 @@
+//! Retain owned import syntax and replay only the recorded direct-child refusal proof.
+
+use super::{
+    module, ModuleExports, Modules, ParsedImport, ProjectImports, RefusedExports, Setting,
+    SourceLimitEdge, MAX_DEPTH, MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, UNREAD_IMPORTS,
+};
+use crate::lang::Parsed;
+use crate::memory::HeapBytes;
+use std::path::{Path, PathBuf};
+
+/// The resolved path, settings and depth already admitted by the import traversal.
+#[derive(Clone, Copy)]
+pub(super) struct ResolvedImport<'a> {
+    path: &'a Path,
+    setting: Setting<'a>,
+    depth: usize,
+}
+
+impl<'a> ResolvedImport<'a> {
+    /// Keep the resolved source identity and its analysis context together.
+    pub(super) fn new(path: &'a Path, setting: Setting<'a>, depth: usize) -> Self {
+        Self {
+            path,
+            setting,
+            depth,
+        }
+    }
+}
+
+/// Diagnostics recorded immediately before one fresh owned export analysis.
+struct RefusalSnapshot {
+    confined: usize,
+    manifest: usize,
+    unread: usize,
+}
+
+impl RefusalSnapshot {
+    /// Capture the counters without resolving or reading another source.
+    fn capture() -> Self {
+        Self {
+            confined: crate::lang::confinement_refusals(),
+            manifest: crate::lang::manifest_refusals(),
+            unread: UNREAD_IMPORTS.with(std::cell::Cell::get),
+        }
+    }
+}
+
+/// A fresh analysis's recorded dependency and diagnostics, before retaining an export clone.
+struct ReplayCandidate<'a> {
+    edge: Option<SourceLimitEdge>,
+    exports: &'a ModuleExports,
+    before: RefusalSnapshot,
+    unread: usize,
+}
+
+impl ReplayCandidate<'_> {
+    /// Retain only the original single-child proof after its diagnostic and byte checks.
+    fn within_budget(self, remaining: usize) -> Option<(RefusedExports, usize)> {
+        self.edge.and_then(|edge| {
+            let retained = edge
+                .specifier
+                .capacity()
+                .saturating_add(edge.dependency.capacity())
+                .saturating_add(self.exports.heap_bytes());
+            if self.unread == 1
+                && crate::lang::confinement_refusals() == self.before.confined
+                && crate::lang::manifest_refusals() == self.before.manifest
+                && retained <= remaining
+            {
+                Some((
+                    RefusedExports {
+                        edge,
+                        exports: self.exports.clone(),
+                    },
+                    retained,
+                ))
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl ParsedImport {
+    /// Hold a successful parse before its path and optional replay proof are accounted for.
+    fn new(source: String, parsed: Parsed) -> Self {
+        Self {
+            source,
+            parsed,
+            refused_exports: None,
+            bytes: 0,
+        }
+    }
+}
+
+impl Modules {
+    /// Reuse unchanged owned syntax, and reuse exports only with the recorded source proof.
+    pub(super) fn parsed_exports(
+        &mut self,
+        import: ResolvedImport<'_>,
+        source: String,
+    ) -> Result<ModuleExports, crate::lang::Refusal> {
+        let ResolvedImport {
+            path,
+            setting,
+            depth,
+        } = import;
+        if let Some(exports) = self.retained_exports(import, &source) {
+            return Ok(exports);
+        }
+        let mut imports = ProjectImports::default();
+        let parsed = crate::lang::parse_project(path, &source, &self.sources, setting.root)?;
+        let before = RefusalSnapshot::capture();
+        let exports = module::analyse(path, &source, &parsed, setting, self, depth, &mut imports).1;
+        let unread = UNREAD_IMPORTS.with(std::cell::Cell::get) - before.unread;
+        if self.work.refusal.is_none() && unread > 0 {
+            self.retain_parse(
+                path,
+                ParsedImport::new(source, parsed),
+                ReplayCandidate {
+                    edge: imports.sole_source_limit,
+                    exports: &exports,
+                    before,
+                    unread,
+                },
+            );
+        }
+        Ok(exports)
+    }
+
+    /// Consume only an identical retained source, releasing accounting on a changed source.
+    fn retained_exports(
+        &mut self,
+        import: ResolvedImport<'_>,
+        source: &str,
+    ) -> Option<ModuleExports> {
+        let ResolvedImport {
+            path,
+            setting,
+            depth,
+        } = import;
+        let (key, entry) = self.work.parsed_imports.remove_entry(path)?;
+        if entry.source != source {
+            self.work.retained_bytes -= entry.bytes;
+            return None;
+        }
+        let mut imports = ProjectImports::default();
+        // The caller's active-path guard prevents re-entry while the entry is borrowed.
+        let replayed = entry
+            .refused_exports
+            .as_ref()
+            .and_then(|proof| self.replay_refused_exports(import, proof, &mut imports));
+        let exports = replayed.unwrap_or_else(|| {
+            module::analyse(
+                path,
+                source,
+                &entry.parsed,
+                setting,
+                self,
+                depth,
+                &mut imports,
+            )
+            .1
+        });
+        self.work.parsed_imports.insert(key, entry);
+        Some(exports)
+    }
+
+    /// Charge the existing entry layout before retaining syntax or cloning a replay summary.
+    fn retain_parse(&mut self, path: &Path, mut entry: ParsedImport, replay: ReplayCandidate<'_>) {
+        let key = path.to_path_buf();
+        entry.bytes = entry
+            .parsed
+            .proof_bytes()
+            .saturating_add(entry.source.capacity())
+            .saturating_add(key.capacity())
+            .saturating_add(std::mem::size_of::<(PathBuf, ParsedImport)>());
+        let remaining = MAX_IMPORT_RETAINED_BYTES - self.work.retained_bytes;
+        if entry.bytes > remaining {
+            return;
+        }
+        entry.refused_exports =
+            replay
+                .within_budget(remaining - entry.bytes)
+                .map(|(proof, bytes)| {
+                    entry.bytes += bytes;
+                    proof
+                });
+        let bytes = entry.bytes;
+        self.work.parsed_imports.insert(key, entry);
+        self.work.retained_bytes += bytes;
+    }
+
+    /// Replay one direct source refusal after rechecking its resolution and depth.
+    fn replay_refused_exports(
+        &mut self,
+        import: ResolvedImport<'_>,
+        proof: &RefusedExports,
+        imports: &mut ProjectImports,
+    ) -> Option<ModuleExports> {
+        let ResolvedImport {
+            path,
+            setting,
+            depth,
+        } = import;
+        if depth >= MAX_DEPTH || self.work.replay_checks >= MAX_IMPORT_ANALYSES {
+            return None;
+        }
+        self.work.replay_checks += 1;
+        let confined_before = crate::lang::confinement_refusals();
+        let refused_before = crate::lang::manifest_refusals();
+        let resolved = self
+            .sources
+            .resolve(path, &proof.edge.specifier, setting.root);
+        if resolved.as_ref() != Some(&proof.edge.dependency)
+            || !self
+                .work
+                .source_limit_refusals
+                .contains(&proof.edge.dependency)
+            || crate::lang::confinement_refusals() != confined_before
+            || crate::lang::manifest_refusals() != refused_before
+        {
+            // The source matched exactly, so normal analysis makes this same first lookup.
+            imports.resolved_first = Some(resolved);
+            return None;
+        }
+        // The source read still counts against the byte limit. No full export analysis ran.
+        self.work.analyses -= 1;
+        self.record_unread_import();
+        Some(proof.exports.clone())
+    }
+}
