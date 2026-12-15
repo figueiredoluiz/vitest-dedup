@@ -242,6 +242,8 @@ const RUST_MODULES = {
   'src/lang/syntax.rs': 93,
   'src/lang/tree.rs': 97,
   'src/inventory.rs': 96,
+  // Retained import syntax and refusal replay: 154/157 instrumented lines (98.09%).
+  'src/inventory/imports.rs': 98,
   'src/inventory/module.rs': 95,
   // Indexed span containment is guarded by exhaustive queries and an owned-chain work bound.
   'src/inventory/reach.rs': 99,
