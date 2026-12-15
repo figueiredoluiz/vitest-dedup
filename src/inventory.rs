@@ -21,6 +21,7 @@ use crate::lang::{NodeId, Parsed, Span};
 use crate::memory::HeapBytes;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What a site registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,8 +258,29 @@ impl crate::memory::HeapBytes for ConditionalLoad {
 struct ModuleExports {
     names: HashMap<String, Export>,
     conditional: ConditionalLoad,
+    load_events: LoadEvents,
     /// This module and its static runtime dependencies are proved safe to evaluate.
     safe_dependency: bool,
+}
+
+/// The complete producers evaluated by an admitted load, when the proof can retain them all.
+#[derive(Clone, Debug, Default)]
+enum LoadEvents {
+    #[default]
+    Opaque,
+    Empty,
+    Known(Arc<[PathBuf]>),
+}
+
+impl LoadEvents {
+    /// Expose the proved identities, including a proof of no contributions.
+    fn paths(&self) -> Option<&[PathBuf]> {
+        match self {
+            Self::Opaque => None,
+            Self::Empty => Some(&[]),
+            Self::Known(paths) => Some(paths),
+        }
+    }
 }
 
 impl Export {
@@ -1080,11 +1102,20 @@ impl crate::memory::HeapBytes for Export {
 }
 
 impl crate::memory::HeapBytes for ModuleExports {
-    /// The safety flag is inline; charge the named export table and any list of providers.
+    /// Charge the export table and provider lists. Shared load identities are charged per summary.
     fn heap_bytes(&self) -> usize {
+        let load_bytes = match &self.load_events {
+            LoadEvents::Known(events) => events.iter().fold(
+                std::mem::size_of_val(events.as_ref())
+                    .saturating_add(2 * std::mem::size_of::<usize>()),
+                |bytes, path| bytes.saturating_add(path.heap_bytes()),
+            ),
+            LoadEvents::Empty | LoadEvents::Opaque => 0,
+        };
         self.names
             .heap_bytes()
             .saturating_add(self.conditional.heap_bytes())
+            .saturating_add(load_bytes)
     }
 }
 

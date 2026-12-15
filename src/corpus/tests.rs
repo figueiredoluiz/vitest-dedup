@@ -1371,6 +1371,47 @@ fn relay_forwards_its_eager_load_and_its_conditional_provider() {
     let corpus = route("import './top'", &[]);
     assert_conditional_namespace_corpus("conditional.test.ts", corpus, 2);
 
+    // Any nonempty sequence of routes to these same producers records each exactly once.
+    for width in 1..=4 {
+        for mask in 0..(1 << width) {
+            let imports = (0..width)
+                .map(|index| {
+                    if mask & (1 << index) == 0 {
+                        "import './top'"
+                    } else {
+                        "import './relay'"
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let corpus = route(&imports, &[]);
+            let lines = corpus
+                .sites
+                .iter()
+                .filter(|site| site.kind == "module-load")
+                .map(|site| site.line)
+                .collect::<Vec<_>>();
+            assert_eq!(lines, [2, 2], "{imports}");
+            assert_conditional_namespace_corpus("conditional.test.ts", corpus, 2);
+        }
+    }
+
+    let shared_registry = route(
+        "import './top'\nimport './relay'",
+        &[(
+            "vitest.config.ts",
+            "export default { test: { isolate: false } }",
+        )],
+    );
+    let lines = shared_registry
+        .sites
+        .iter()
+        .filter(|site| site.kind == "module-load")
+        .map(|site| site.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [2, 3]);
+    assert_conditional_namespace_corpus("conditional.test.ts", shared_registry, 2);
+
     // A different helper behind a second namespace route withholds the conditional load and
     // says so, instead of admitting the one provider the relay's eager load hid.
     let corpus = route(

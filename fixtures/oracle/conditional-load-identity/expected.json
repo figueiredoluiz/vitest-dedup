@@ -1,0 +1,29 @@
+{
+  "files": {
+    "shared-route.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
+    "distinct-loads.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
+    "overlapping-loads.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 4 }
+    },
+    "block-loads.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
+    "namespace-block-loads.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    }
+  }
+}
