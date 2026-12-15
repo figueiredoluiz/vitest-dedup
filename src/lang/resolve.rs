@@ -117,11 +117,12 @@ fn record_gap(from: &Path, specifier: &str, error: &oxc_resolver::ResolveError) 
         return;
     }
     if let Some(gap) = gap {
-        *TSCONFIG_GAPS
+        let mut gaps = TSCONFIG_GAPS
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(gap)
-            .or_insert(0) += 1;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let details = gaps.entry(gap).or_default();
+        details.unresolved_imports += 1;
+        details.self_reference |= matches!(error, ResolveError::TsconfigSelfReference(_));
     } else {
         let directory = from.parent().unwrap_or(from).to_path_buf();
         *PACKAGE_GAPS
@@ -214,9 +215,17 @@ pub enum TsconfigGap {
     Unreadable(PathBuf),
 }
 
+/// The count and any specific repair identified by the resolver for one configuration.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TsconfigGapDetails {
+    pub(crate) unresolved_imports: usize,
+    pub(crate) self_reference: bool,
+}
+
 /// Process-wide on purpose: resolution runs on the extraction's scoped threads and the shell
 /// drains the total once per run.
-static TSCONFIG_GAPS: Mutex<BTreeMap<TsconfigGap, usize>> = Mutex::new(BTreeMap::new());
+static TSCONFIG_GAPS: Mutex<BTreeMap<TsconfigGap, TsconfigGapDetails>> =
+    Mutex::new(BTreeMap::new());
 
 /// Resolutions that failed because something the run needs is absent, drained once per run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -231,7 +240,18 @@ pub struct ResolutionGaps {
 }
 
 /// Takes and clears the tsconfig gaps recorded since the last call.
+///
+/// The returned counts use broad error categories. To report the original reason and its
+/// specific repair, call [`crate::prerequisites::assess_recorded`] before draining the counts.
 pub fn take_tsconfig_gaps() -> BTreeMap<TsconfigGap, usize> {
+    take_recorded_tsconfig_gaps()
+        .into_iter()
+        .map(|(gap, details)| (gap, details.unresolved_imports))
+        .collect()
+}
+
+/// Drain the same counts with their resolver-specific repair hints.
+pub(crate) fn take_recorded_tsconfig_gaps() -> BTreeMap<TsconfigGap, TsconfigGapDetails> {
     forget_recorded();
     std::mem::take(
         &mut *TSCONFIG_GAPS
@@ -249,9 +269,8 @@ pub fn classify_tsconfig_gap(error: &oxc_resolver::ResolveError) -> Option<Tscon
         ResolveError::TsconfigLoadFailed { path, .. } if !path.exists() => {
             Some(TsconfigGap::Absent(path.clone()))
         }
-        ResolveError::TsconfigLoadFailed { path, .. } => {
-            Some(TsconfigGap::Unreadable(path.clone()))
-        }
+        ResolveError::TsconfigLoadFailed { path, .. }
+        | ResolveError::TsconfigSelfReference(path) => Some(TsconfigGap::Unreadable(path.clone())),
         _ => None,
     }
 }

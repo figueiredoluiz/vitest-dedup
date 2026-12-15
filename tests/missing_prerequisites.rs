@@ -202,6 +202,73 @@ fn present_extends_target_is_silent_and_the_duplicate_is_found() {
     assert_clean(&report);
 }
 
+/// A self-reference names the invalid config and fails strict reads.
+#[test]
+fn tsconfig_self_reference_is_reported_as_incomplete() {
+    let directory = project();
+    let root = directory.path();
+    write(
+        root,
+        "tsconfig.json",
+        r#"{ "references": [{ "path": "./tsconfig.json" }] }"#,
+    );
+
+    let report = run(root, &["--threshold", "100", "--fail-on-incomplete=reads"]);
+
+    assert_eq!(report.json["testsAnalyzed"], 2);
+    assert!(report.json["findings"].as_array().unwrap().is_empty());
+    let entries = prerequisites(&report);
+    assert_eq!(entries.len(), 1, "{:?}", report.json);
+    assert_eq!(entries[0]["kind"], "tsconfig-unreadable");
+    assert_eq!(entries[0]["path"], "tsconfig.json");
+    assert_eq!(
+        entries[0]["fix"],
+        "remove the entry that references this file"
+    );
+    assert!(report
+        .stdout
+        .contains("Remove the entry that references this file."));
+    assert_eq!(entries[0]["unresolvedImports"], 2);
+    assert_eq!(report.json["incomplete"], true);
+    assert_eq!(report.code, Some(2), "{}", report.stderr);
+
+    let root = root.canonicalize().unwrap();
+    let importer = root.join("twin.test.ts");
+    assert!(vitest_dedup::lang::resolve(&importer, "./helpers/a", &root).is_none());
+    let library = vitest_dedup::prerequisites::assess_recorded(&root);
+    assert_eq!(library.len(), 1);
+    assert_eq!(entries[0]["fix"], library[0].fix);
+
+    assert!(vitest_dedup::lang::resolve(&importer, "./helpers/a", &root).is_none());
+    let gaps = vitest_dedup::lang::ResolutionGaps {
+        tsconfig: vitest_dedup::lang::take_tsconfig_gaps(),
+        ..Default::default()
+    };
+    let counted = vitest_dedup::prerequisites::assess(&root, &gaps);
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].fix, "repair or regenerate this file");
+}
+
+/// A distinct, readable reference retains the duplicate pair under strict reads.
+#[test]
+fn valid_tsconfig_reference_retains_duplicate_findings() {
+    let directory = project();
+    let root = directory.path();
+    write(
+        root,
+        "tsconfig.json",
+        r#"{ "references": [{ "path": "./helpers/tsconfig.json" }] }"#,
+    );
+    write(root, "helpers/tsconfig.json", "{}");
+
+    let report = run(root, &["--threshold", "100", "--fail-on-incomplete=reads"]);
+
+    assert_eq!(report.json["testsAnalyzed"], 2);
+    assert_eq!(report.json["findings"].as_array().unwrap().len(), 1);
+    assert_clean(&report);
+    assert_eq!(report.code, Some(0), "{}", report.stderr);
+}
+
 /// An absent target with no known generator says to generate or restore it.
 #[test]
 fn absent_extends_target_without_a_known_generator_says_generate_or_restore() {
@@ -282,6 +349,8 @@ fn unreadable_extends_target_is_reported_as_unreadable() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["kind"], "tsconfig-unreadable");
     assert_eq!(entries[0]["path"], "base.json");
+    assert_eq!(entries[0]["fix"], "repair or regenerate this file");
+    assert!(report.stdout.contains("Repair or regenerate this file."));
     assert_eq!(report.json["incomplete"], true);
     assert!(
         report
