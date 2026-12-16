@@ -242,6 +242,7 @@ const RUST_MODULES = {
   'src/lang/syntax.rs': 93,
   'src/lang/tree.rs': 97,
   'src/inventory.rs': 96,
+  'src/inventory/exports.rs': 97,
   'src/inventory/loads.rs': 98,
   'src/inventory/reading.rs': 98,
   'src/inventory/setup.rs': 100,

@@ -10,6 +10,7 @@
 //!
 //! API names are read from the [`Dialect`]; this module spells none.
 
+mod exports;
 mod imports;
 mod loads;
 mod module;
@@ -19,14 +20,15 @@ mod reach;
 mod reading;
 pub mod runners;
 mod setup;
+pub use exports::Export;
 pub(crate) use setup::setup_access;
 
 use crate::framework::{Dialect, Formatting, Registers};
 use crate::lang::{NodeId, Parsed, Span};
+use exports::{LoadEvents, ModuleExports};
 use loads::{ConditionalLoad, MAX_TRACKED_PROVIDERS};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// What a site registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,87 +48,6 @@ pub enum Reach {
     Hook,
     /// Tests, suites or benchmarks, or what the inventory cannot tell.
     Tasks,
-}
-
-/// What an export of a module holds, for the modules importing it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Export {
-    /// The API's namespace, which nothing replaces.
-    Namespace,
-    /// A registration function the API's module exports, re-exported as it is.
-    Api {
-        /// The registration category exposed by the binding.
-        registers: Registers,
-        /// Its terminal dialect API module, borrowed from immutable dialect data.
-        module: &'static str,
-        /// Its terminal export name, retained through renamed barrel exports.
-        name: &'static str,
-    },
-    /// A framework registration value exported through a local alias or builder.
-    Derived(Registers),
-    /// A function or value that registers when called.
-    Wrapper(Reach),
-    /// A stable sequence-selected fixture builder, usable through an isolated module chain.
-    StoredSequenceBuilder,
-    /// An eager task registration effect, stored under an internal load key.
-    EagerLoad,
-}
-
-/// A module's named exports and its separate single-provider conditional load proof.
-#[derive(Clone, Debug, Default)]
-struct ModuleExports {
-    names: HashMap<String, Export>,
-    conditional: ConditionalLoad,
-    load_events: LoadEvents,
-    /// This module and its static runtime dependencies are proved safe to evaluate.
-    safe_dependency: bool,
-}
-
-/// The complete producers evaluated by an admitted load, when the proof can retain them all.
-#[derive(Clone, Debug, Default)]
-enum LoadEvents {
-    #[default]
-    Opaque,
-    Empty,
-    Known(Arc<[PathBuf]>),
-}
-
-impl LoadEvents {
-    /// Expose the proved identities, including a proof of no contributions.
-    fn paths(&self) -> Option<&[PathBuf]> {
-        match self {
-            Self::Opaque => None,
-            Self::Empty => Some(&[]),
-            Self::Known(paths) => Some(paths),
-        }
-    }
-}
-
-impl Export {
-    /// A later star needs the same proven terminal binding, not merely the same reach.
-    fn through_star(self, prior: Option<Self>, first: bool, spelled: bool) -> Self {
-        match self {
-            Self::Wrapper(_) | Self::EagerLoad => self,
-            _ if !spelled
-                && (first || (matches!(self, Self::Api { .. }) && prior == Some(self))) =>
-            {
-                self
-            }
-            _ => Self::Wrapper(Reach::Tasks),
-        }
-    }
-
-    /// What a name holds when it is reached twice: the widest reach of two wrappers, and anything
-    /// else that disagrees may be either.
-    fn widest(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Wrapper(left), Self::Wrapper(right)) => Self::Wrapper(left.max(right)),
-            (Self::EagerLoad, _) | (_, Self::EagerLoad) => Self::EagerLoad,
-            (Self::StoredSequenceBuilder, other) | (other, Self::StoredSequenceBuilder) => other,
-            (left, right) if left == right => left,
-            _ => Self::Wrapper(Reach::Tasks),
-        }
-    }
 }
 
 /// How the callee of a site reaches the API.
@@ -508,35 +429,6 @@ pub fn inventory(
 
 #[cfg(test)]
 mod tests;
-
-impl crate::memory::HeapBytes for Export {
-    /// Cached registration reach is inline; exhaustively account for every export kind.
-    fn heap_bytes(&self) -> usize {
-        match self {
-            Self::Namespace | Self::StoredSequenceBuilder | Self::EagerLoad => 0,
-            Self::Api { registers, .. } | Self::Derived(registers) => registers.heap_bytes(),
-            Self::Wrapper(Reach::Hook | Reach::Hooks | Reach::Tasks) => 0,
-        }
-    }
-}
-
-impl crate::memory::HeapBytes for ModuleExports {
-    /// Charge the export table and provider lists. Shared load identities are charged per summary.
-    fn heap_bytes(&self) -> usize {
-        let load_bytes = match &self.load_events {
-            LoadEvents::Known(events) => events.iter().fold(
-                std::mem::size_of_val(events.as_ref())
-                    .saturating_add(2 * std::mem::size_of::<usize>()),
-                |bytes, path| bytes.saturating_add(path.heap_bytes()),
-            ),
-            LoadEvents::Empty | LoadEvents::Opaque => 0,
-        };
-        self.names
-            .heap_bytes()
-            .saturating_add(self.conditional.heap_bytes())
-            .saturating_add(load_bytes)
-    }
-}
 
 impl crate::memory::HeapBytes for Modules {
     /// Charge retained export maps and active-set capacity, never temporary parsed trees.
