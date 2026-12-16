@@ -10,6 +10,31 @@ use crate::lang::Parsed;
 use crate::memory::HeapBytes;
 use std::path::{Path, PathBuf};
 
+/// The unresolved project import and its existing analysis context.
+pub(super) struct ProjectImport<'a> {
+    from: &'a Path,
+    specifier: &'a str,
+    setting: Setting<'a>,
+    depth: usize,
+}
+
+impl<'a> ProjectImport<'a> {
+    /// Group the import request without resolving or reading its source.
+    pub(super) fn new(
+        from: &'a Path,
+        specifier: &'a str,
+        setting: Setting<'a>,
+        depth: usize,
+    ) -> Self {
+        Self {
+            from,
+            specifier,
+            setting,
+            depth,
+        }
+    }
+}
+
 /// The resolved path, settings and depth already admitted by the import traversal.
 #[derive(Clone, Copy)]
 pub(super) struct ResolvedImport<'a> {
@@ -103,6 +128,50 @@ impl ParsedImport {
 }
 
 impl Modules {
+    /// Follow a project import and observe whether it was the only lookup and hit a source limit.
+    pub(super) fn project_exports(
+        &mut self,
+        request: ProjectImport<'_>,
+        imports: &mut ProjectImports,
+    ) -> Option<ModuleExports> {
+        let ProjectImport {
+            from,
+            specifier,
+            setting,
+            depth,
+        } = request;
+        let resolved = imports
+            .resolved_first
+            .take()
+            .unwrap_or_else(|| self.sources.resolve(from, specifier, setting.root));
+        let exports = resolved
+            .as_ref()
+            .map(|path| self.exports(path, setting, depth));
+        // The consumers of `last_unique_relative` all conjoin it with this summary's
+        // `safe_dependency`, so a summary that cannot prove safety skips the metadata work.
+        imports.last_unique_relative = exports
+            .as_ref()
+            .is_some_and(|summary| summary.safe_dependency)
+            && resolved.as_deref().is_some_and(|file| {
+                self.sources
+                    .unique_relative_source(from, specifier, file, setting.root)
+            });
+        imports.sole_source_limit = if imports.seen {
+            None
+        } else {
+            resolved
+                .as_ref()
+                .filter(|path| self.work.source_limit_refusals.contains(*path))
+                .map(|dependency| SourceLimitEdge {
+                    specifier: specifier.to_owned(),
+                    dependency: dependency.clone(),
+                })
+        };
+        imports.last_resolved = resolved;
+        imports.seen = true;
+        exports
+    }
+
     /// Reuse unchanged owned syntax, and reuse exports only with the recorded source proof.
     pub(super) fn parsed_exports(
         &mut self,
