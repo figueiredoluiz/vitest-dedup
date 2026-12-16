@@ -154,8 +154,8 @@ impl ConditionalLoad {
     }
 }
 
-/// Record where one more provider stands: behind no recorded load unless every path that
-/// reached it here records one. A provider past [`MAX_TRACKED_PROVIDERS`] is not kept.
+/// Record where one more provider stands: it remains unrecorded only while no path records it.
+/// A provider past [`MAX_TRACKED_PROVIDERS`] is not kept.
 fn fold(
     providers: &mut BTreeMap<u64, bool>,
     overflowing: &mut bool,
