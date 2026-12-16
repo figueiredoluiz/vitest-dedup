@@ -1,5 +1,6 @@
 //! The inventory of one module.
 
+use super::imports::ProjectImport;
 use super::reach::ReachIndex;
 use super::{
     ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, LoadEvents, ModuleExports,
@@ -2048,38 +2049,37 @@ impl<'s> Module<'s> {
                 _ => false,
             };
             if followed {
-                let exports = modules
-                    .project_exports(self.path, source, self.setting, depth + 1, imports)
-                    .map(|proof| {
-                        // Read the resolution this call recorded before the next link replaces it.
-                        let admitted = imports.last_unique_relative
-                            && proof.safe_dependency
-                            && imports.last_resolved.as_deref().is_some_and(|dependency| {
-                                modules.sources.transform_config_known(dependency)
-                            });
-                        // Only an equal summary is shared: a partial one never stands for a
-                        // complete one.
-                        let resolved = imports.last_resolved.clone();
-                        let held = resolved.as_ref().and_then(|path| shared.get(path));
-                        let names = match held {
-                            Some(held) if **held == proof.names => Rc::clone(held),
-                            _ => {
-                                #[cfg(test)]
-                                LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
-                                let names = Rc::new(proof.names);
-                                if let Some(path) = resolved {
-                                    shared.insert(path, Rc::clone(&names));
-                                }
-                                names
+                let request = ProjectImport::new(self.path, source, self.setting, depth + 1);
+                let exports = modules.project_exports(request, imports).map(|proof| {
+                    // Read the resolution this call recorded before the next link replaces it.
+                    let admitted = imports.last_unique_relative
+                        && proof.safe_dependency
+                        && imports.last_resolved.as_deref().is_some_and(|dependency| {
+                            modules.sources.transform_config_known(dependency)
+                        });
+                    // Only an equal summary is shared: a partial one never stands for a
+                    // complete one.
+                    let resolved = imports.last_resolved.clone();
+                    let held = resolved.as_ref().and_then(|path| shared.get(path));
+                    let names = match held {
+                        Some(held) if **held == proof.names => Rc::clone(held),
+                        _ => {
+                            #[cfg(test)]
+                            LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
+                            let names = Rc::new(proof.names);
+                            if let Some(path) = resolved {
+                                shared.insert(path, Rc::clone(&names));
                             }
-                        };
-                        Linked {
-                            names,
-                            conditional: proof.conditional,
-                            load_events: proof.load_events,
-                            admitted,
+                            names
                         }
-                    });
+                    };
+                    Linked {
+                        names,
+                        conditional: proof.conditional,
+                        load_events: proof.load_events,
+                        admitted,
+                    }
+                });
                 self.linked.insert(statement, exports);
             }
         }
@@ -4146,13 +4146,9 @@ impl<'s> Module<'s> {
                         if dialect.is_api_module(source) {
                             add(export_name(tree, name), Export::Namespace);
                         } else if depth > 0 {
-                            if let Some(theirs) = modules.project_exports(
-                                self.path,
-                                source,
-                                self.setting,
-                                depth + 1,
-                                imports,
-                            ) {
+                            let request =
+                                ProjectImport::new(self.path, source, self.setting, depth + 1);
+                            if let Some(theirs) = modules.project_exports(request, imports) {
                                 let admitted_edge = imports.last_unique_relative
                                     && theirs.safe_dependency
                                     && imports.last_resolved.as_deref().is_some_and(|dependency| {

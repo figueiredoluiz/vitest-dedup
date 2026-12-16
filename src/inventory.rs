@@ -728,47 +728,6 @@ impl Modules {
             }
         })
     }
-
-    /// Follow a project import and observe whether it was the only lookup and hit a source limit.
-    fn project_exports(
-        &mut self,
-        from: &Path,
-        specifier: &str,
-        setting: Setting,
-        depth: usize,
-        imports: &mut ProjectImports,
-    ) -> Option<ModuleExports> {
-        let resolved = imports
-            .resolved_first
-            .take()
-            .unwrap_or_else(|| self.sources.resolve(from, specifier, setting.root));
-        let exports = resolved
-            .as_ref()
-            .map(|path| self.exports(path, setting, depth));
-        // The consumers of `last_unique_relative` all conjoin it with this summary's
-        // `safe_dependency`, so a summary that cannot prove safety skips the metadata work.
-        imports.last_unique_relative = exports
-            .as_ref()
-            .is_some_and(|summary| summary.safe_dependency)
-            && resolved.as_deref().is_some_and(|file| {
-                self.sources
-                    .unique_relative_source(from, specifier, file, setting.root)
-            });
-        imports.sole_source_limit = if imports.seen {
-            None
-        } else {
-            resolved
-                .as_ref()
-                .filter(|path| self.work.source_limit_refusals.contains(*path))
-                .map(|dependency| SourceLimitEdge {
-                    specifier: specifier.to_owned(),
-                    dependency: dependency.clone(),
-                })
-        };
-        imports.last_resolved = resolved;
-        imports.seen = true;
-        exports
-    }
 }
 
 thread_local! {
