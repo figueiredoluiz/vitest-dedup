@@ -2613,6 +2613,35 @@
       "expectedAbsent": []
     },
     {
+      "name": "tsconfig-runtime-module-suffixes",
+      "path": "tsconfig-runtime-module-suffixes",
+      "rule": "duplicate-test",
+      "role": "variant",
+      "origin": "synthetic",
+      "verdict": "generated",
+      "classifiedAt": "2026-12-14",
+      "expectedTests": 4,
+      "expectedIncomplete": false,
+      "expectedUnresolved": 0,
+      "expectedFindings": [
+        {
+          "rule": "duplicate-test",
+          "severity": "error",
+          "titles": ["calls the default helper", "calls the default helper again"]
+        }
+      ],
+      "expectedAbsent": [
+        {
+          "rule": "duplicate-test",
+          "titles": ["calls the default helper", "calls the native helper"]
+        },
+        {
+          "rule": "duplicate-test",
+          "titles": ["calls the default helper again", "calls the native helper"]
+        }
+      ]
+    },
+    {
       "name": "duplicate-test-tsconfig-paths-outside-root",
       "path": "duplicate-test-tsconfig-paths-outside-root/root",
       "rule": "duplicate-test",

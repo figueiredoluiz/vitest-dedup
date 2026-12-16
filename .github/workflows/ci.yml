@@ -178,8 +178,8 @@ jobs:
       # Generated helpers against the next engine's hooks-only claim (docs/development.md).
       - run: node scripts/check/check-hooks-differential.mjs
       - run: npm run check:hooks-runtime
-      # What the behavior trace claims about the runtime, against the pinned Vitest.
-      - run: node scripts/check/check-behavior-runtime.mjs
+      # Check behavior tracing and import resolution against the pinned Vitest.
+      - run: npm run check:behavior-runtime
       - run: npm run check:parameterization-runtime
 
   # The prose gate. Findings in code fell to nearly zero over four pull requests while findings

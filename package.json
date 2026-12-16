@@ -54,7 +54,7 @@
     "verify:titles": "cargo build --release --locked && node scripts/check/verify-titles.mjs",
     "check:title-properties": "cargo build --release --locked && node scripts/check/check-title-properties.mjs",
     "check:parameterization-runtime": "node node_modules/vitest/vitest.mjs run --config scripts/check/parameterization-runtime.config.ts",
-    "check:behavior-runtime": "node scripts/check/check-behavior-runtime.mjs",
+    "check:behavior-runtime": "node scripts/check/check-behavior-runtime.mjs && node node_modules/vitest/vitest.mjs run fixtures/recall/tsconfig-runtime-module-suffixes/run.test.ts",
     "check:oracle": "cargo build --release --locked && node scripts/check/check-collection-oracle.mjs",
     "check:hooks-differential": "cargo build --release --locked && node scripts/check/check-hooks-differential.mjs",
     "check:docs": "node scripts/check/check-doc-accuracy.mjs",
