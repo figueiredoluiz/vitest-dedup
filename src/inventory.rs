@@ -15,6 +15,7 @@ mod module;
 #[cfg(test)]
 pub(crate) use module::take_mock_bindings;
 mod reach;
+mod reading;
 pub mod runners;
 mod setup;
 pub(crate) use setup::setup_access;
@@ -678,55 +679,15 @@ pub fn inventory(
     setting: Setting,
     modules: &mut Modules,
 ) -> Inventory {
-    let mut prior_analyses = 0usize;
-    let mut bytes = 0usize;
-    let mut cycle_exports = HashMap::new();
-    let mut cycle_bytes = 0;
-    for pass in 1..=MAX_IMPORT_ANALYSIS_PASSES {
-        let cache_generation = modules.cache_generation;
-        let cycle_entries = cycle_exports.len();
-        modules.work = ImportWork {
-            prior_analyses,
-            bytes,
-            cycle_exports,
-            cycle_bytes,
-            retained_bytes: cycle_bytes,
-            ..ImportWork::default()
-        };
-        let found = module::analyse(
+    reading::read(
+        reading::Input {
             path,
             source,
             parsed,
             setting,
-            modules,
-            0,
-            &mut ProjectImports::default(),
-        )
-        .0;
-        let analysis_refusal = matches!(
-            modules.work.refusal.as_ref().map(|limit| limit.kind),
-            Some(ImportLimitKind::Analyses)
-        );
-        let cache_progress = modules.cache_generation > cache_generation
-            || modules.work.cycle_exports.len() > cycle_entries;
-        if !analysis_refusal
-            || !cache_progress
-            || !modules.work.retry_safe
-            || pass == MAX_IMPORT_ANALYSIS_PASSES
-        {
-            modules.work.source_limit_refusals = HashSet::new();
-            modules.work.parsed_imports = HashMap::new();
-            modules.work.cycle_exports = HashMap::new();
-            modules.work.cycle_bytes = 0;
-            modules.work.retained_bytes = 0;
-            return found;
-        }
-        prior_analyses = prior_analyses.saturating_add(modules.work.analyses);
-        bytes = modules.work.bytes;
-        cycle_exports = std::mem::take(&mut modules.work.cycle_exports);
-        cycle_bytes = modules.work.cycle_bytes;
-    }
-    unreachable!("the bounded import retry loop always returns")
+        },
+        modules,
+    )
 }
 
 #[cfg(test)]

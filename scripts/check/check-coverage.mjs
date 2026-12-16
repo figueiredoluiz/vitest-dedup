@@ -242,6 +242,7 @@ const RUST_MODULES = {
   'src/lang/syntax.rs': 93,
   'src/lang/tree.rs': 97,
   'src/inventory.rs': 96,
+  'src/inventory/reading.rs': 98,
   'src/inventory/setup.rs': 100,
   // Retained import syntax and refusal replay: 154/157 instrumented lines (98.09%).
   'src/inventory/imports.rs': 98,
