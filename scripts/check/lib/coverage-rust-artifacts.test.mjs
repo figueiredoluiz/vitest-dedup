@@ -37,29 +37,39 @@ const measurement = JSON.stringify({ data: [{
 }] })
 
 /** Intercept report reads after the controller and its dependencies have loaded. */
-function mockArtifactRead(events) {
+function mockArtifactRead(events, spec) {
   events.readSpy.mock.mockImplementation(() => {
     events.sequence.push('read')
+    if (spec.failure === 'read') throw new Error('report read refused')
+    if (spec.failure === 'json') return '{'
+    if (spec.failure === 'floor') {
+      const report = JSON.parse(measurement)
+      report.data[0].totals.lines.percent = 0
+      return JSON.stringify(report)
+    }
     return measurement
   })
 }
 
-/** Capture one successful producer and the artifact operations that follow it. */
-function mockArtifactProcess(t, events) {
+/** Capture producer attempts and inject one failure at its actual operation boundary. */
+function mockArtifactProcess(t, events, spec) {
   t.mock.method(childProcess, 'spawnSync', (...args) => {
     events.sequence.push('child')
-    events.children.push(args)
-    return { status: 0,
+    events.children.push(args.slice(0, 2))
+    if (spec.failure === 'startup') return { status: null, error: new Error('producer unavailable') }
+    return { status: spec.failure === 'child' ? 1 : 0,
       stdout: 'test result: ok. 600 passed\n', stderr: 'child diagnostics' }
   })
   t.mock.method(fs, 'writeFileSync', (...args) => {
     events.sequence.push('write')
     events.writes.push(args)
+    if (spec.failure === 'write') throw new Error('log write refused')
   })
   t.mock.method(fs, 'globSync', pattern => {
     if (pattern !== 'tests/*.rs') return []
     events.sequence.push('inventory')
-    mockArtifactRead(events)
+    if (spec.failure === 'inventory') throw new Error('inventory refused')
+    mockArtifactRead(events, spec)
     return []
   })
 }
@@ -73,7 +83,7 @@ function mockArtifactLifecycle(t, events, work) {
   t.mock.method(console, 'log', () => {})
   t.mock.method(console, 'error', message => {
     events.errors.push(message)
-    if (message.startsWith('(kept:')) events.sequence.push('retained')
+    events.sequence.push(message.startsWith('(kept:') ? 'retained' : 'error')
   })
 }
 
@@ -85,15 +95,27 @@ function setRetention(value) {
 
 /** Install observations and save all process state that the entry condition uses. */
 function enterArtifactContext(t, spec, work) {
-  const events = { allocations: [], children: [], writes: [], reads: [], removals: [], errors: [], sequence: [] }
+  const events = { allocations: [], children: [], writes: [], removals: [], errors: [], sequence: [] }
   events.readSpy = t.mock.method(fs, 'readFileSync')
   const context = { events, argv: process.argv, keep: process.env.VITEST_DEDUP_KEEP_COVERAGE_LOG }
-  mockArtifactProcess(t, events)
+  mockArtifactProcess(t, events, spec)
   mockArtifactLifecycle(t, events, work)
   process.argv = [process.execPath, controller, '--rust']
   setRetention(spec.keep ? '../outside path' : undefined)
   syncBuiltinESMExports()
+  process.once('exit', code => {
+    const { readSpy, ...observed } = events
+    observed.reads = events.reads ?? artifactReads(readSpy, work)
+    observed.sequence = [...events.sequence, 'exit']
+    parentPort.postMessage({ code, events: observed })
+  })
   return context
+}
+
+/** Preserve all owned report reads, including ones before the inventory check succeeds. */
+function artifactReads(spy, work) {
+  return spy.mock.calls.filter(call => call.arguments[0] === join(work, 'rust-cov.json'))
+    .map(call => call.arguments)
 }
 
 /** Restore both process inputs and the named exports used by already imported modules. */
@@ -112,15 +134,14 @@ async function observeArtifacts(t, spec, work) {
   } catch (cause) {
     throw new Error('coverage controller import failed', { cause })
   } finally {
-    context.events.reads = context.events.readSpy.mock.calls
-      .filter(call => call.arguments[0] === join(work, 'rust-cov.json')).map(call => call.arguments)
+    context.events.reads = artifactReads(context.events.readSpy, work)
     leaveArtifactContext(t, context)
   }
   return context.events
 }
 
 /** Require exactly one private allocation, producer and combined-log write with fixed children. */
-function assertArtifactPaths(events, work) {
+function assertArtifactPaths(events, spec, work) {
   assert.equal(events.allocations.length, 1)
   assert.deepEqual(events.allocations, [join(tmpdir(), 'vitest-dedup-cov-rust-')])
   assert.equal(events.children.length, 1)
@@ -129,20 +150,21 @@ function assertArtifactPaths(events, work) {
   const args = events.children[0][1]
   assert.equal(args.filter(arg => arg === '--output-path').length, 1)
   assert.equal(args[args.indexOf('--output-path') + 1], join(work, 'rust-cov.json'))
-  assert.deepEqual(events.writes, [[join(work, 'rust-cov.log'), 'test result: ok. 600 passed\nchild diagnostics']])
+  const log = spec.failure === 'startup' ? '' : 'test result: ok. 600 passed\nchild diagnostics'
+  assert.deepEqual(events.writes, [[join(work, 'rust-cov.log'), log]])
 }
 
 /** Only completed producer, log and inventory checks may reach the deferred report read. */
-function assertArtifactReads(events, work) {
-  const reads = [[join(work, 'rust-cov.json'), 'utf8']]
+function assertArtifactReads(events, spec, work) {
+  const reads = spec.steps.includes('read') ? [[join(work, 'rust-cov.json'), 'utf8']] : []
   assert.equal(events.reads.length, reads.length)
   assert.deepEqual(events.reads, reads)
 }
 
-/** Successful runs remove their allocation unless explicit retention preserves it. */
+/** Both successful and failed runs finish their disposition before native termination. */
 function assertArtifactCleanup(events, spec, work) {
-  assert.equal(events.errors.length, spec.keep ? 1 : 0)
-  assert.deepEqual(events.sequence, spec.steps)
+  assert.equal(events.errors.length, spec.steps.filter(step => step === 'error' || step === 'retained').length)
+  assert.deepEqual(events.sequence, [...spec.steps, 'exit'])
   assert.deepEqual(events.removals, spec.keep ? [] : [[work, { recursive: true, force: true }]])
   const kept = events.errors.filter(message => message.startsWith('(kept:'))
   assert.deepEqual(kept, spec.keep
@@ -153,21 +175,68 @@ const artifactCases = [
   { name: 'success', steps: ['allocate', 'child', 'write', 'inventory', 'read', 'cleanup'] },
   { name: 'retained-success', keep: true, steps: ['allocate', 'child', 'write', 'inventory', 'read', 'retained'] },
 ]
-assert.equal(artifactCases.length, 2)
+const failureCases = [
+  { failure: 'child', steps: ['child', 'write', 'error'], diagnostic: 'cargo llvm-cov exited 1' },
+  { failure: 'startup', steps: ['child', 'write', 'error'], diagnostic: 'failed to start: producer unavailable' },
+  { failure: 'write', steps: ['child', 'write'], diagnostic: 'log write refused' },
+  { failure: 'inventory', steps: ['child', 'write', 'inventory'], diagnostic: 'inventory refused' },
+  { failure: 'read', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'report read refused' },
+  { failure: 'json', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'no parseable report' },
+  { failure: 'floor', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust total lines' },
+]
+for (const spec of failureCases) for (const keep of [false, true]) {
+  artifactCases.push({ ...spec, name: `${keep ? 'retained-' : ''}${spec.failure}`, keep,
+    steps: ['allocate', ...spec.steps, keep ? 'retained' : 'cleanup', 'error',
+      ...(spec.failure === 'floor' ? ['error'] : [])] })
+}
+assert.equal(artifactCases.length, 16)
+
+/** Require the producer failure or completed floor failure, never just any nonzero status. */
+function assertArtifactFailure(events, spec) {
+  if (!spec.failure) return
+  const diagnostics = events.errors.join('\n')
+  assert.ok(diagnostics.includes(spec.diagnostic), diagnostics)
+  const incomplete = diagnostics.includes('could not complete a measurement')
+  assert.equal(incomplete, spec.failure !== 'floor')
+  if (spec.failure === 'floor') assert.ok(events.errors.includes('\nFAIL: coverage gate'))
+}
+
+/** Judge captured operations in the parent after the worker really terminated. */
+function assertArtifactExit({ observed, code, completed, failure }, spec, work) {
+  if (failure) throw failure
+  assert.equal(code, spec.failure ? 1 : 0)
+  assert.ok(observed, 'missing native exit observations')
+  assert.equal(observed.code, code)
+  if (!spec.failure) assert.ok(completed, 'missing assertion completion')
+  assertArtifactPaths(observed.events, spec, work)
+  assertArtifactReads(observed.events, spec, work)
+  assertArtifactCleanup(observed.events, spec, work)
+  assertArtifactFailure(observed.events, spec)
+}
 
 /** Isolate one canonical controller instance per case and retain a bounded failure diagnostic. */
 function runArtifactWorker(t, spec, work) {
   return new Promise((resolveWorker, rejectWorker) => {
     const worker = new Worker(import.meta.filename, { workerData: { spec, work }, stdout: true, stderr: true })
-    let output = '', failure, completed = false
+    let output = '', failure, observed, completed = false
     const capture = chunk => { output = (output + chunk).slice(-4000) }
     worker.stdout.on('data', capture)
     worker.stderr.on('data', capture)
     worker.once('error', error => { failure = error })
-    worker.once('message', message => { completed = message === 'artifacts-checked' })
+    worker.on('message', message => {
+      if (message === 'artifacts-checked') completed = true
+      else {
+        if (observed) failure = new Error('duplicate native exit observations')
+        observed = message
+      }
+    })
     worker.once('exit', code => {
-      if (code === 0 && completed) resolveWorker()
-      else rejectWorker(failure ?? new Error(`artifact worker exited ${code} before assertion completion\n${output}`))
+      try {
+        assertArtifactExit({ observed, code, completed, failure }, spec, work)
+        resolveWorker()
+      } catch (cause) {
+        rejectWorker(new Error(`artifact worker exited ${code}\n${output}`, { cause }))
+      }
     })
     t.after(() => worker.terminate())
   })
@@ -179,9 +248,6 @@ if (isMainThread) for (const [index, spec] of artifactCases.entries()) {
   })
 } else {
   const { spec, work } = workerData
-  const events = await observeArtifacts({ mock }, spec, work)
-  assertArtifactPaths(events, work)
-  assertArtifactReads(events, work)
-  assertArtifactCleanup(events, spec, work)
+  await observeArtifacts({ mock }, spec, work)
   parentPort.postMessage('artifacts-checked')
 }
