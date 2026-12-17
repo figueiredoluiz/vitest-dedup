@@ -202,6 +202,11 @@ const CORPUS_GATES = [
 
 const RUST_TESTS = ['cargo', 'test', '--all-targets', '--all-features', '--locked']
 const RUST_COVERAGE = ['npm', 'run', 'check:coverage:rust']
+const RUST_COVERAGE_INPUTS = [
+  'scripts/check/check-coverage.mjs',
+  'scripts/check/lib/coverage-rust-report.mjs',
+  'scripts/check/lib/coverage-rust-run.mjs',
+]
 
 /**
  * Select local hook checks by what the change can affect, keeping CI whole.
@@ -262,7 +267,7 @@ export function hookCommands(mode, paths, docDiff) {
  */
 export function rustChanged(paths) {
   return paths.some(path => path.endsWith('.rs') || /(^|\/)Cargo\.(toml|lock)$/.test(path)
-    || path === 'scripts/check/check-coverage.mjs' || path === 'scripts/check/lib/coverage-rust-report.mjs')
+    || RUST_COVERAGE_INPUTS.includes(path))
 }
 
 const FORMAT = ['cargo', 'fmt', '--all', '--check']
