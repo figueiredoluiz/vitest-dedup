@@ -82,6 +82,62 @@ fn tsconfig_traversal_budget_reports_incomplete() {
     }
 }
 
+/// Inherited packages consume a separate manifest budget before their config text loads.
+#[test]
+fn package_discovery_reports_incomplete_at_the_manifest_budget() {
+    let directory = traversal_project();
+    let root = directory.path();
+    write(root, "package.json", "{}");
+    let mut names = vec!["./.nuxt/tsconfig.json".to_owned()];
+    let body = r#"{"exports":"./tsconfig.json"}"#;
+    let mib = 1024 * 1024;
+    for index in 0..8 {
+        let name = format!("config-{index}");
+        let size = if index == 7 { mib - 2 } else { mib };
+        write(
+            root,
+            &format!("node_modules/{name}/package.json"),
+            &[body, &" ".repeat(size - body.len())].concat(),
+        );
+        write(root, &format!("node_modules/{name}/tsconfig.json"), "{}");
+        names.push(name);
+    }
+    write(
+        root,
+        "tsconfig.json",
+        &serde_json::json!({ "extends": names }).to_string(),
+    );
+    let complete = run(root, &["--threshold", "100", "--fail-on-incomplete=limits"]);
+    assert_eq!(complete.json["testsAnalyzed"], 2);
+    assert_clean(&complete);
+    assert_eq!(complete.json["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(complete.json["findings"][0]["rule"], "duplicate-test");
+
+    let size = mib - 1;
+    let denied = "node_modules/config-7/package.json";
+    write(
+        root,
+        denied,
+        &[body, &" ".repeat(size - body.len())].concat(),
+    );
+    for mode in ["--fail-on-incomplete=reads", "--fail-on-incomplete=limits"] {
+        let partial = run(root, &["--threshold", "100", mode]);
+        let entries = prerequisites(&partial);
+        assert_eq!(partial.json["testsAnalyzed"], 2);
+        assert_eq!(partial.json["incomplete"], true);
+        assert!(partial.json["findings"].as_array().unwrap().is_empty());
+        assert_eq!(entries.len(), 1, "{:?}", partial.json);
+        assert_eq!(entries[0]["kind"], "tsconfig-unreadable");
+        assert_eq!(entries[0]["path"], denied);
+        assert_eq!(entries[0]["unresolvedImports"], 2);
+        assert_eq!(
+            entries[0]["fix"],
+            "reduce the TypeScript configuration graph"
+        );
+        assert_eq!(partial.code, Some(2), "{}", partial.stderr);
+    }
+}
+
 /// An emission lookup can exhaust the config allowance before any imports are resolved.
 #[test]
 fn tsconfig_traversal_reports_emission_refusal_without_imports() {
