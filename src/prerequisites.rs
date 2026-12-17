@@ -10,7 +10,8 @@ use crate::lang::{
     take_package_gaps, take_recorded_tsconfig_gaps, ResolutionGaps, TsconfigGap, TsconfigGapDetails,
 };
 use crate::model::{
-    MissingPrerequisite, PrerequisiteKind, TSCONFIG_SELF_REFERENCE_FIX, TSCONFIG_UNREADABLE_FIX,
+    MissingPrerequisite, PrerequisiteKind, TSCONFIG_SELF_REFERENCE_FIX, TSCONFIG_TRAVERSAL_FIX,
+    TSCONFIG_UNREADABLE_FIX,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -92,10 +93,7 @@ fn assess_gaps<'a>(
                 PrerequisiteKind::TsconfigExtends if generated_by_nuxt(&raw, root, &manifest) => {
                     "nuxt prepare".to_string()
                 }
-                PrerequisiteKind::TsconfigUnreadable if details.self_reference => {
-                    TSCONFIG_SELF_REFERENCE_FIX.to_string()
-                }
-                PrerequisiteKind::TsconfigUnreadable => TSCONFIG_UNREADABLE_FIX.to_string(),
+                PrerequisiteKind::TsconfigUnreadable => unreadable_config_fix(details).to_owned(),
                 _ => GENERIC_FIX.to_string(),
             };
             MissingPrerequisite {
@@ -109,6 +107,15 @@ fn assess_gaps<'a>(
     missing.sort_by(|a, b| a.path.cmp(&b.path));
     missing.extend(missing_installs(root, packages));
     missing
+}
+
+/// An observed traversal refusal owns the repair when several lookups named the same config.
+fn unreadable_config_fix(details: TsconfigGapDetails) -> &'static str {
+    match (details.traversal_limited, details.self_reference) {
+        (true, _) => TSCONFIG_TRAVERSAL_FIX,
+        (false, true) => TSCONFIG_SELF_REFERENCE_FIX,
+        (false, false) => TSCONFIG_UNREADABLE_FIX,
+    }
 }
 
 /// One `node_modules` entry per project directory that lists dependencies and had a package import
@@ -244,6 +251,9 @@ fn install_fix(root: &Path) -> String {
     }
     NO_MANAGER_FIX.to_string()
 }
+
+#[cfg(test)]
+mod traversal_tests;
 
 #[cfg(test)]
 mod tests {

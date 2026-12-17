@@ -1,5 +1,6 @@
 //! Module resolution: the project source file an import names.
 
+use super::manifest_fs::{LookupError, ManifestResolver, ReadRefusal};
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver, TsconfigDiscovery};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -65,24 +66,25 @@ pub(super) fn validate_tsconfig(path: &Path) -> bool {
     lookup(|resolver| resolver.validate_tsconfig(path)).is_ok()
 }
 
-/// Serialize bounded manifest lookups with the drain of their refusal slot.
+/// Serialize working resolution, including cache scope changes and config budget reporting.
 fn lookup<T>(
-    read: impl FnOnce(&super::manifest_fs::ManifestResolver) -> Result<T, ResolveError>,
-) -> Result<T, ResolveError> {
-    static RESOLVER: LazyLock<super::manifest_fs::ManifestResolver> = LazyLock::new(|| {
-        super::manifest_fs::ManifestResolver::new(options(), record_manifest_refusal)
-    });
-    static LOOKUP: Mutex<()> = Mutex::new(());
-    let _lookup = LOOKUP
+    read: impl FnOnce(&mut ManifestResolver) -> Result<T, LookupError>,
+) -> Result<T, LookupError> {
+    static RESOLVER: LazyLock<Mutex<ManifestResolver>> =
+        LazyLock::new(|| Mutex::new(ManifestResolver::new(options(), record_refusal)));
+    let mut resolver = RESOLVER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    read(&RESOLVER)
+    read(&mut resolver)
 }
 
 thread_local! {
     /// Set on the analyzing thread when a resolution needed a package manifest the bounded reader
     /// refused: what the file imports from that package is unknown.
     static MANIFEST_REFUSED: Cell<usize> = const { Cell::new(0) };
+
+    /// Incremented for each traversal refusal observed during this thread's working lookups.
+    static TRAVERSAL_REFUSED: Cell<usize> = const { Cell::new(0) };
 
     /// Incremented on the analyzing thread when a resolution leaves the analysis root through
     /// the tsconfig: the file's context depends on configuration the run must not silently
@@ -101,10 +103,13 @@ static RECORDED: Mutex<std::collections::BTreeSet<(PathBuf, String)>> =
     Mutex::new(std::collections::BTreeSet::new());
 
 /// Records why `specifier`, imported by the module at `from`, did not resolve, once per import.
-fn record_gap(from: &Path, specifier: &str, error: &oxc_resolver::ResolveError) {
-    let gap = classify_tsconfig_gap(error);
+fn record_gap(from: &Path, specifier: &str, error: &LookupError) {
+    let gap = match error {
+        LookupError::Resolver(error) => classify_tsconfig_gap(error),
+        LookupError::ConfigLimit(path) => Some(TsconfigGap::Unreadable(path.clone())),
+    };
     let package = gap.is_none()
-        && matches!(error, oxc_resolver::ResolveError::NotFound(_))
+        && matches!(error, LookupError::Resolver(ResolveError::NotFound(_)))
         && super::packages::is_package_specifier(specifier);
     if gap.is_none() && !package {
         return;
@@ -122,7 +127,10 @@ fn record_gap(from: &Path, specifier: &str, error: &oxc_resolver::ResolveError) 
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let details = gaps.entry(gap).or_default();
         details.unresolved_imports += 1;
-        details.self_reference |= matches!(error, ResolveError::TsconfigSelfReference(_));
+        details.self_reference |= matches!(
+            error,
+            LookupError::Resolver(ResolveError::TsconfigSelfReference(_))
+        );
     } else {
         let directory = from.parent().unwrap_or(from).to_path_buf();
         *PACKAGE_GAPS
@@ -151,9 +159,27 @@ fn forget_recorded() {
         .clear();
 }
 
-/// Records a refused package manifest on the analyzing thread.
-fn record_manifest_refusal(_path: &Path) {
-    MANIFEST_REFUSED.with(|refused| refused.set(refused.get() + 1));
+/// Retain each refusal for its diagnostic and for callers that cannot reuse an unproved result.
+fn record_refusal(refusal: ReadRefusal<'_>) {
+    match refusal {
+        ReadRefusal::Manifest => {
+            MANIFEST_REFUSED.with(|count| count.set(count.get() + 1));
+        }
+        ReadRefusal::Traversal(path) => {
+            TRAVERSAL_REFUSED.with(|count| count.set(count.get() + 1));
+            TSCONFIG_GAPS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(TsconfigGap::Unreadable(path.to_owned()))
+                .or_default()
+                .traversal_limited = true;
+        }
+    }
+}
+
+/// Count traversal refusals so callers can distinguish an incomplete lookup from a miss.
+pub(crate) fn traversal_refusals() -> usize {
+    TRAVERSAL_REFUSED.with(Cell::get)
 }
 
 /// Takes whether the calling thread needed a package manifest the bounded reader refused since the
@@ -220,6 +246,7 @@ pub enum TsconfigGap {
 pub(crate) struct TsconfigGapDetails {
     pub(crate) unresolved_imports: usize,
     pub(crate) self_reference: bool,
+    pub(crate) traversal_limited: bool,
 }
 
 /// Process-wide on purpose: resolution runs on the extraction's scoped threads and the shell
@@ -305,60 +332,11 @@ fn in_packages(file: &Path) -> bool {
 }
 
 #[cfg(test)]
+mod gap_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Unique per-test directories: the gap registry is process-wide and `cargo test` runs
-    /// tests in parallel, so one test's tsconfig must never be another's.
-    #[test]
-    fn tsconfig_failures_are_classified_as_absent_or_unreadable() {
-        // Unique per-project directories: the gap registry is process-wide and `cargo test`
-        // runs tests in parallel, so one test's tsconfig must never be another's.
-        let dir = tempfile::tempdir().unwrap();
-        let absent = dir.path().join("absent");
-        let unreadable = dir.path().join("unreadable");
-        std::fs::create_dir_all(absent.clone()).unwrap();
-        std::fs::create_dir_all(unreadable.join("generated")).unwrap();
-        std::fs::write(
-            absent.join("tsconfig.json"),
-            "{ \"extends\": \"./generated/tsconfig.json\" }",
-        )
-        .unwrap();
-        std::fs::write(
-            unreadable.join("tsconfig.json"),
-            "{ \"extends\": \"./generated/tsconfig.json\" }",
-        )
-        .unwrap();
-        std::fs::write(unreadable.join("generated/tsconfig.json"), "not json").unwrap();
-        let absent_test = absent.join("a.test.ts");
-        let unreadable_test = unreadable.join("b.test.ts");
-        std::fs::write(&absent_test, "import { x } from '~/y';\n").unwrap();
-        std::fs::write(&unreadable_test, "import { x } from '~/y';\n").unwrap();
-
-        assert!(resolve_file(&absent_test, "~/y", &absent).is_none());
-        assert!(resolve_file(&unreadable_test, "~/y", &unreadable).is_none());
-        let gaps = take_tsconfig_gaps();
-        let absent_gap = gaps
-            .iter()
-            .filter(
-                |(gap, _)| matches!(gap, TsconfigGap::Absent(path) if path.starts_with(&absent)),
-            )
-            .map(|(_, count)| count)
-            .sum::<usize>();
-        let unreadable_gap = gaps
-            .iter()
-            .filter(|(gap, _)| matches!(gap, TsconfigGap::Unreadable(path) if path.starts_with(&unreadable)))
-            .map(|(_, count)| count)
-            .sum::<usize>();
-        assert!(
-            absent_gap >= 1,
-            "the missing target is an absent gap: {gaps:?}"
-        );
-        assert!(
-            unreadable_gap >= 1,
-            "the unreadable file is an unreadable gap: {gaps:?}"
-        );
-    }
 
     #[test]
     fn a_tsconfig_alias_leaving_the_root_refuses_and_flags_confinement() {

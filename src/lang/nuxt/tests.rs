@@ -2,6 +2,8 @@
 use super::*;
 use oxc_resolver::FileSystemOs;
 
+impl ManifestText for FileSystemOs {}
+
 const ALIASES: &str = r#"{"compilerOptions":{"paths":{"~/*":["../src/*"]}},"include":["../**/*"]}"#;
 
 /// A source authority whose metadata failures do not preserve native missing-file error kinds.
@@ -10,6 +12,8 @@ struct ForeignMetadataErrors {
     inner: FileSystemOs,
     denied: Option<PathBuf>,
 }
+
+impl ManifestText for ForeignMetadataErrors {}
 
 impl ForeignMetadataErrors {
     /// Preserve a refusal for existing configuration while wrapping missing-entry errors.

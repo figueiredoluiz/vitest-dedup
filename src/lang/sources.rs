@@ -311,10 +311,15 @@ impl Sources {
 
     /// How a static import names its module in a key: the file it resolves to, root-relative so
     /// one tree keys alike wherever it lies, or its spelling when it resolves to none, each tagged
-    /// so a project path never reads as a package spelling. The resolver drops a `?query` or
-    /// `#fragment` that Vite still loads differently, so it is kept.
+    /// so a project path never reads as a package spelling. A traversal refusal cannot prove
+    /// identity across source files. Vite query and fragment suffixes stay part of the key.
     pub(crate) fn module_key(&self, from: &Path, specifier: &str, root: &Path) -> String {
+        let refused_before = resolve::traversal_refusals();
         let Some(file) = self.resolve_file(from, specifier, root) else {
+            if resolve::traversal_refusals() != refused_before {
+                let importer = self.relative(from, root).unwrap_or_else(|| from.to_owned());
+                return format!("unverified-import:{importer:?}:{specifier:?}");
+            }
             return format!("spelled:{specifier}");
         };
         let module = self.relative(&file, root).unwrap_or(file);
@@ -528,6 +533,8 @@ impl CommittedFs {
         }
     }
 }
+
+impl super::nuxt::ManifestText for CommittedFs {}
 
 impl FileSystem for CommittedFs {
     /// A factory cannot manufacture access to the working tree.
