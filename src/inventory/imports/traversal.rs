@@ -173,3 +173,48 @@ impl Modules {
         UNREAD_IMPORTS.with(|count| count.set(count.get() + 1));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A nested config refusal cannot become a reusable export summary or retry progress.
+    #[test]
+    fn config_traversal_refuses_incomplete_export_cache_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let helper = root.join("helper.ts");
+        fs::write(&helper, "export { test as check } from './runner';").unwrap();
+        fs::write(root.join("runner.ts"), "export { test } from 'vitest';").unwrap();
+        // The root config plus 32 bases exceeds the 32-read traversal allowance.
+        let bases: Vec<_> = (0..32)
+            .map(|index| {
+                let name = format!("./base-{index}.json");
+                fs::write(root.join(&name), "{}").unwrap();
+                name
+            })
+            .collect();
+        let config = root.join("tsconfig.json");
+        fs::write(&config, serde_json::json!({ "extends": bases }).to_string()).unwrap();
+        let setting = Setting {
+            dialect: &crate::framework::vitest::DIALECT,
+            globals: false,
+            root,
+            major: Formatting::Unknown,
+        };
+        let mut modules = Modules::default();
+        let key = setting.key(&helper);
+        assert!(modules.exports(&helper, setting, 1).names.is_empty());
+        assert!(modules.cache.get(&key).is_none());
+        assert_eq!(modules.cache_generation, 0);
+        assert!(!modules.work.retry_safe);
+
+        fs::write(config, "{}").unwrap();
+        assert!(modules
+            .exports(&helper, setting, 1)
+            .names
+            .contains_key("check"));
+        assert!(modules.cache.get(&key).is_some());
+    }
+}

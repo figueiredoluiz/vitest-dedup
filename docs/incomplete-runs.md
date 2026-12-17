@@ -42,7 +42,7 @@ for different responses.
   [missing prerequisites](#missing-prerequisites).
 - `=limits` counts only the analyzer's own bounded work being capped: rule comparison and coverage
   budgets, the hook-scan budget, the binding allowance for enabled trace rules, the per-file table
-  expansion allowance, the memory budget, and truncated findings. When the
+  expansion allowance, the configuration traversal allowance, the memory budget, and truncated findings. When the
   [conditions above](#what-incomplete-means) set `bindingScanExhausted`, it counts for `=any` and
   `=limits` and leaves `=reads` unaffected. Exhausting the table allowance sets
   `tableExpansionExhausted`. Skipped rows have unverified inputs, so that uncertainty also counts
@@ -60,7 +60,9 @@ a `fix` and `unresolvedImports`, and the terminal and HTML banners print it as a
 | `kind` | Reported when | `fix` |
 | --- | --- | --- |
 | `tsconfig-extends` | A tsconfig's `extends` target does not exist. Nothing under that tsconfig then resolves, relative imports included. | `nuxt prepare` for a path under `.nuxt` in a project with a `nuxt.config.*` or a `nuxt` dependency; the install command for a package target; otherwise `generate or restore this file`. |
-| `tsconfig-unreadable` | The target exists but is not valid JSON, a tsconfig directly references itself, or Nuxt fallback needs a generated target that cannot be read. An empty file or one holding only comments loads as an empty config and is not reported. Automatic discovery skips I/O failures in existing user-config graphs, including generated targets they extend or reference. | `remove the entry that references this file` for a self-reference, otherwise `repair or regenerate this file`. |
+| `tsconfig-unreadable` | The target is invalid or Nuxt fallback needs a generated target that cannot be read. An empty file or one holding only comments loads as an empty config. | `repair or regenerate this file` |
+| `tsconfig-unreadable` | A tsconfig directly references itself. | `remove the entry that references this file` |
+| `tsconfig-unreadable` | Configuration loading reaches the aggregate allowance of 32 reads or 8 MiB. | `reduce the TypeScript configuration graph` |
 | `node-modules` | A project's `package.json` lists dependencies, and an import of a package from a file in that project could not be resolved, where `node_modules` is missing or empty in that file's directory and in every parent directory. One entry per such project directory, with its own `path` (relative to the analyzed root, such as `packages/web/node_modules`), count and install command. `vitest`, `node:` and Node core module imports do not count, nor do imports spelled as something other than a package (relative and absolute paths, `#` imports, `~/` and `@/` aliases, URLs, drive paths). An alias written like a package (`@app/missing`) cannot be told apart by its spelling and does count. | `pnpm install`, `bun install`, `yarn install` or `npm ci` for the nearest `pnpm-lock.yaml`, `bun.lock`/`bun.lockb`, `yarn.lock` or `package-lock.json`; otherwise `install the dependencies`. |
 
 `unresolvedImports` counts the import resolutions that failed for that reason, once per analyzed
@@ -73,7 +75,13 @@ Projects without `extends` or Nuxt fallback do not need generated TypeScript con
 Missing installed dependencies are reported only for package-style imports, not relative ones.
 Only resolution failures are reported, so a tsconfig that is merely unusual is silent.
 
-Limits: tsconfig detection relies on what the resolver reports. Automatic discovery skips I/O
+Each working-tree configuration lookup allows up to 32 config text read attempts and 8 MiB of
+config text across discovery, inheritance, and references. The report names the config reached
+when the allowance runs out. Strict reads and strict limits both fail on this refusal. A refusal
+while selecting emission options can have zero unresolved imports. When separate lookups report
+the same configuration for different reasons, the traversal refusal determines the repair advice.
+
+Tsconfig detection relies on what the resolver reports. Automatic discovery skips ordinary I/O
 failures in existing user-config graphs (invalid UTF-8, no read permission), including generated
 targets reached through `extends` or references. Nuxt fallback loads its generated graph
 explicitly, so those I/O failures are reported when no user config prevents fallback.

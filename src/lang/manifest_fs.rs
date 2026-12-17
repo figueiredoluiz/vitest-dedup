@@ -1,5 +1,6 @@
-//! Package-aware filesystem boundary for the module resolver.
+//! Bounded metadata reads for working-tree module resolution.
 
+use super::nuxt::ManifestText;
 use oxc_resolver::{
     FileMetadata, FileSystem, FileSystemOs, Resolution, ResolveError, ResolveOptions,
     ResolverGeneric,
@@ -8,89 +9,205 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Resolver plus the first refused manifest from its current lookup, and what to do with one.
-pub(crate) struct ManifestResolver {
+/// Configuration budget refusal or the native error from a working-tree lookup.
+#[derive(Debug)]
+pub(super) enum LookupError {
+    Resolver(ResolveError),
+    ConfigLimit(PathBuf),
+}
+
+/// A refused metadata read recorded independently of the selected resolver error.
+pub(super) enum ReadRefusal<'a> {
+    Manifest,
+    Traversal(&'a Path),
+}
+
+/// Cache identity for resolving imports or emission options, or validating an explicit config.
+struct LookupScope {
+    path: PathBuf,
+    root: Option<PathBuf>,
+}
+
+/// Resolver with one active lookup scope and its shared filesystem.
+pub(super) struct ManifestResolver {
     resolver: ResolverGeneric<ManifestFileSystem>,
     fs: ManifestFileSystem,
-    refused: Arc<Mutex<Option<PathBuf>>>,
-    on_refusal: fn(&Path),
+    scope: Option<LookupScope>,
+    on_refusal: fn(ReadRefusal<'_>),
 }
 
 impl ManifestResolver {
-    /// Keeps ordinary resolver options and filesystem behavior, bounding only package manifests;
-    /// `on_refusal` records a required manifest the bounded reader refused.
-    pub(crate) fn new(options: ResolveOptions, on_refusal: fn(&Path)) -> Self {
-        let refused = Arc::new(Mutex::new(None));
-        let fs = ManifestFileSystem {
-            inner: FileSystemOs::new(),
-            refused: Arc::clone(&refused),
-        };
+    /// Keep Oxc's configuration policy and bound the metadata reads it requests.
+    pub(super) fn new(options: ResolveOptions, on_refusal: fn(ReadRefusal<'_>)) -> Self {
+        let fs = ManifestFileSystem::new();
         Self {
             resolver: ResolverGeneric::new_with_file_system(fs.clone(), options),
             fs,
-            refused,
+            scope: None,
             on_refusal,
         }
     }
 
-    /// Rejects the whole lookup if upstream tried to fall back past refused package metadata.
-    pub(crate) fn resolve_file(
-        &self,
+    /// Resolve an import in the configuration scope of its importer and analysis root.
+    pub(super) fn resolve_file(
+        &mut self,
         file: &Path,
         specifier: &str,
         root: &Path,
-    ) -> Result<Resolution, ResolveError> {
-        self.finish_lookup(super::nuxt::resolve_file(
-            &self.resolver,
-            &self.fs,
-            file,
-            specifier,
-            root,
-        ))
+    ) -> Result<Resolution, LookupError> {
+        self.lookup((file, Some(root)), |this| {
+            super::nuxt::resolve_file(&this.resolver, &this.fs, file, specifier, root)
+        })
     }
 
     /// Read the same TypeScript configuration as a project import resolution.
-    pub(crate) fn emit_options(
-        &self,
+    pub(super) fn emit_options(
+        &mut self,
         file: &Path,
         root: &Path,
-    ) -> Result<super::EmitOptions, ResolveError> {
-        self.finish_lookup(super::nuxt::emit_options(
-            &self.resolver,
-            &self.fs,
-            file,
-            root,
-        ))
+    ) -> Result<super::EmitOptions, LookupError> {
+        self.lookup((file, Some(root)), |this| {
+            super::nuxt::emit_options(&this.resolver, &this.fs, file, root)
+        })
     }
 
     /// Resolve a known transform config, without automatic discovery skipping its read error.
-    pub(crate) fn validate_tsconfig(&self, path: &Path) -> Result<(), ResolveError> {
-        self.finish_lookup(self.resolver.resolve_tsconfig(path).map(|_| ()))
+    pub(super) fn validate_tsconfig(&mut self, path: &Path) -> Result<(), LookupError> {
+        self.lookup((path, None), |this| {
+            this.resolver.resolve_tsconfig(path).map(|_| ())
+        })
     }
 
-    /// A refusal discovered during a lookup also invalidates the resolver's cached fallback.
-    fn finish_lookup<T>(&self, result: Result<T, ResolveError>) -> Result<T, ResolveError> {
-        let refused = self
-            .refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(path) = refused {
-            // Upstream treats read errors as missing metadata and caches ancestor/index fallback.
-            // These resolvers are thread-local, so clearing cannot race another lookup.
+    /// Reuse native cache entries only for a repeat of the same lookup identity.
+    fn lookup<T>(
+        &mut self,
+        (path, root): (&Path, Option<&Path>),
+        read: impl FnOnce(&Self) -> Result<T, ResolveError>,
+    ) -> Result<T, LookupError> {
+        let new_scope = || LookupScope {
+            path: path.to_owned(),
+            root: root.map(Path::to_owned),
+        };
+        let scope = self.scope.get_or_insert_with(new_scope);
+        if scope.path != path || scope.root.as_deref() != root {
             self.resolver.clear_cache();
-            (self.on_refusal)(&path);
-            return Err(ResolveError::InvalidPackageConfig(path));
+            *scope = new_scope();
         }
-        result
+        let result = read(self);
+        let reads = std::mem::take(
+            &mut *self
+                .fs
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if reads.manifest_refusal.is_some() {
+            (self.on_refusal)(ReadRefusal::Manifest);
+        }
+        let refusal = match (reads.config_refusal, reads.manifest_refusal) {
+            (Some(path), _) => {
+                // Count the failed import in the config report even when both limits fired.
+                (self.on_refusal)(ReadRefusal::Traversal(&path));
+                LookupError::ConfigLimit(path)
+            }
+            (None, Some(path)) => LookupError::Resolver(ResolveError::InvalidPackageConfig(path)),
+            (None, None) => return result.map_err(LookupError::Resolver),
+        };
+        // A refused lookup may cache a fallback or completed bases under its failed root.
+        self.resolver.clear_cache();
+        Err(refusal)
     }
 }
 
-/// Delegates path handling to Oxc while retaining any rejected manifest read.
+/// Native filesystem with lookup-local accounting shared by the generated Nuxt resolver.
 #[derive(Clone)]
 struct ManifestFileSystem {
     inner: FileSystemOs,
-    refused: Arc<Mutex<Option<PathBuf>>>,
+    reads: Arc<Mutex<MetadataReads>>,
+}
+
+/// Remaining configuration work and the first refusal of each kind.
+struct MetadataReads {
+    config_reads_left: usize,
+    config_bytes_left: u64,
+    manifest_refusal: Option<PathBuf>,
+    config_refusal: Option<PathBuf>,
+}
+
+impl Default for MetadataReads {
+    fn default() -> Self {
+        Self {
+            config_reads_left: 32,
+            config_bytes_left: 8 * 1024 * 1024,
+            manifest_refusal: None,
+            config_refusal: None,
+        }
+    }
+}
+
+impl MetadataReads {
+    /// Retain the first refused manifest so fallback cannot override it.
+    fn refuse_manifest(&mut self, path: &Path, error: &io::Error) {
+        if error.kind() != io::ErrorKind::NotFound {
+            self.manifest_refusal.get_or_insert_with(|| path.to_owned());
+        }
+    }
+
+    /// Account each requested config read before handing any text to Oxc.
+    fn read_config(&mut self, path: &Path) -> io::Result<String> {
+        if self.config_reads_left == 0 || self.config_refusal.is_some() {
+            return self.exhausted(path);
+        }
+        self.config_reads_left -= 1;
+        let is_manifest = path.file_name().is_some_and(|name| name == "package.json");
+        let (limit, description) = if is_manifest {
+            (
+                self.config_bytes_left.min(crate::package_json::MAX_BYTES),
+                "package manifest",
+            )
+        } else {
+            (self.config_bytes_left, "TypeScript config")
+        };
+        let mut bytes = Vec::new();
+        let read = crate::package_json::read_regular_bytes(path, limit, description, &mut bytes);
+        let hit_budget = limit == self.config_bytes_left
+            && read
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::FileTooLarge);
+        self.config_bytes_left = self.config_bytes_left.saturating_sub(bytes.len() as u64);
+        if hit_budget {
+            if is_manifest && limit == crate::package_json::MAX_BYTES {
+                self.manifest_refusal.get_or_insert_with(|| path.to_owned());
+            }
+            return self.exhausted(path);
+        }
+        let text = read.and_then(|()| FileSystemOs::validate_string(bytes));
+        if is_manifest {
+            return text
+                .map_err(|error| crate::package_json::manifest_error(path, error))
+                .inspect_err(|error| self.refuse_manifest(path, error));
+        }
+        text
+    }
+
+    /// Use the native terminal config-load path and retain the actual refusal for the caller.
+    fn exhausted<T>(&mut self, path: &Path) -> io::Result<T> {
+        self.config_refusal.get_or_insert_with(|| path.to_owned());
+        // In 11.24.3 this ends auto discovery. Other I/O errors cause an ancestor fallback.
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+impl ManifestText for ManifestFileSystem {
+    /// Keep package markers separate from Oxc's config graph reads.
+    fn manifest_text(&self, path: &Path) -> io::Result<String> {
+        crate::package_json::read(path).inspect_err(|error| {
+            self.reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .refuse_manifest(path, error);
+        })
+    }
 }
 
 impl FileSystem for ManifestFileSystem {
@@ -98,7 +215,7 @@ impl FileSystem for ManifestFileSystem {
     fn new() -> Self {
         Self {
             inner: FileSystemOs::new(),
-            refused: Arc::default(),
+            reads: Arc::default(),
         }
     }
 
@@ -107,28 +224,15 @@ impl FileSystem for ManifestFileSystem {
         if path.file_name().is_none_or(|name| name != "package.json") {
             return self.inner.read(path);
         }
-        let result = crate::package_json::read(path).map(String::into_bytes);
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
-        {
-            self.refused
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert_with(|| path.to_path_buf());
-        }
-        result
+        self.manifest_text(path).map(String::into_bytes)
     }
 
-    /// Preserves the same manifest policy when a resolver consumer requests text.
+    /// Charge config text requested by Oxc, including inherited files with custom names.
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        if path.file_name().is_some_and(|name| name == "package.json") {
-            return self.read(path).and_then(|bytes| {
-                String::from_utf8(bytes)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-            });
-        }
-        self.inner.read_to_string(path)
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read_config(path)
     }
 
     /// Keeps the resolver's metadata and symlink semantics.
@@ -151,6 +255,9 @@ impl FileSystem for ManifestFileSystem {
         self.inner.canonicalize(path)
     }
 }
+
+#[cfg(test)]
+mod traversal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -181,7 +288,7 @@ mod tests {
             fs.read_to_string(&manifest).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-        assert_eq!(*fs.refused.lock().unwrap(), Some(manifest));
+        assert_eq!(fs.reads.lock().unwrap().manifest_refusal, Some(manifest));
         let other = root.join("config.json");
         std::fs::write(&other, "{\"compilerOptions\":{}}").unwrap();
         assert_eq!(fs.read(&other).unwrap(), b"{\"compilerOptions\":{}}");

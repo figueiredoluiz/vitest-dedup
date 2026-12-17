@@ -22,8 +22,16 @@ const CONTEXTS: &str = r#"{"files":[],"references":[
     {"path":"./.nuxt/tsconfig.node.json"}
 ]}"#;
 
+/// Read a Nuxt package marker with the source view's manifest policy.
+pub(super) trait ManifestText: FileSystem {
+    /// Read and decode the manifest.
+    fn manifest_text(&self, path: &Path) -> io::Result<String> {
+        self.read_to_string(path)
+    }
+}
+
 /// Preserve automatic discovery first; only an unconfigured Nuxt project gets a fallback.
-pub(super) fn resolve_file<F: FileSystem + Clone + 'static>(
+pub(super) fn resolve_file<F: ManifestText + Clone + 'static>(
     resolver: &ResolverGeneric<F>,
     fs: &F,
     from: &Path,
@@ -42,7 +50,7 @@ pub(super) fn resolve_file<F: FileSystem + Clone + 'static>(
 }
 
 /// Read the selected TypeScript configuration's import emission settings.
-pub(super) fn emit_options<F: FileSystem + Clone + 'static>(
+pub(super) fn emit_options<F: ManifestText + Clone + 'static>(
     resolver: &ResolverGeneric<F>,
     fs: &F,
     from: &Path,
@@ -71,7 +79,7 @@ pub(super) fn emit_options<F: FileSystem + Clone + 'static>(
 }
 
 /// A resolver with Nuxt's generated configuration when normal discovery found none.
-fn generated_resolver<F: FileSystem + Clone + 'static>(
+fn generated_resolver<F: ManifestText + Clone + 'static>(
     fs: &F,
     from: &Path,
     root: &Path,
@@ -85,6 +93,7 @@ fn generated_resolver<F: FileSystem + Clone + 'static>(
     for name in ["app", "shared", "node"] {
         contexts |= is_file(fs, &project.join(format!(".nuxt/tsconfig.{name}.json")))?;
     }
+    let validation_path = generated_config_path(fs, from, &project);
     let fs = GeneratedConfig {
         inner: fs.clone(),
         config: Some((
@@ -95,13 +104,31 @@ fn generated_resolver<F: FileSystem + Clone + 'static>(
     // A fresh resolver prevents an absent-config cache entry from hiding this virtual file,
     // and avoids retaining a separate cache for every project in a long-lived process.
     let generated = ResolverGeneric::new_with_file_system(fs, super::resolve::options());
-    // Auto discovery skips I/O failures; validate the generated graph before selecting ownership.
-    generated.resolve_tsconfig(project.join("tsconfig.json"))?;
+    // Auto discovery skips I/O failures; validate using its cache key when it can reach this root.
+    generated.resolve_tsconfig(validation_path)?;
     Ok(Some(generated))
 }
 
+/// Match the importer's discovery path to the virtual config's canonical project.
+fn generated_config_path<F: FileSystem>(fs: &F, from: &Path, project: &Path) -> PathBuf {
+    let ordinary = resolver_path(project);
+    // Ordinary projects already use the same directory spelling in both operations.
+    let directory = if from.starts_with(ordinary.as_ref()) {
+        ordinary.as_ref()
+    } else {
+        from.ancestors()
+            .skip(1)
+            .find(|path| {
+                fs.canonicalize(path)
+                    .is_ok_and(|directory| directory == project)
+            })
+            .unwrap_or(ordinary.as_ref())
+    };
+    directory.join("tsconfig.json")
+}
+
 /// The closest recognized project, bounded by the analysis root and nested package boundaries.
-fn project<F: FileSystem>(
+fn project<F: ManifestText>(
     fs: &F,
     from: &Path,
     root: &Path,
@@ -133,7 +160,7 @@ fn project<F: FileSystem>(
         }
         let manifest = directory.join("package.json");
         if is_file(fs, &manifest)? {
-            let text = fs.read_to_string(&manifest)?;
+            let text = fs.manifest_text(&manifest)?;
             let nuxt = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .is_some_and(|value| {

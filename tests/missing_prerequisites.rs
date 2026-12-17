@@ -7,6 +7,9 @@
 use std::fs;
 use std::path::Path;
 
+#[path = "missing_prerequisites/config_traversal.rs"]
+mod config_traversal;
+
 const DUPLICATE_PAIR: &str = "\
 import { test, expect } from 'vitest'
 import { a } from './helpers/a'

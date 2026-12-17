@@ -58,6 +58,7 @@ impl<'a> ResolvedImport<'a> {
 struct RefusalSnapshot {
     confined: usize,
     manifest: usize,
+    traversal: usize,
     unread: usize,
 }
 
@@ -67,15 +68,21 @@ impl RefusalSnapshot {
         Self {
             confined: crate::lang::confinement_refusals(),
             manifest: crate::lang::manifest_refusals(),
+            traversal: crate::lang::traversal_refusals(),
             unread: UNREAD_IMPORTS.with(std::cell::Cell::get),
         }
     }
 
     /// Whether analysis completed without adding a diagnostic that prevents reuse.
     fn unchanged(&self) -> bool {
+        self.resolution_unchanged() && UNREAD_IMPORTS.with(std::cell::Cell::get) == self.unread
+    }
+
+    /// Whether resolution recorded no new refusal, even if an admitted source could not be read.
+    fn resolution_unchanged(&self) -> bool {
         crate::lang::confinement_refusals() == self.confined
             && crate::lang::manifest_refusals() == self.manifest
-            && UNREAD_IMPORTS.with(std::cell::Cell::get) == self.unread
+            && crate::lang::traversal_refusals() == self.traversal
     }
 }
 
@@ -96,11 +103,7 @@ impl ReplayCandidate<'_> {
                 .capacity()
                 .saturating_add(edge.dependency.capacity())
                 .saturating_add(self.exports.heap_bytes());
-            if self.unread == 1
-                && crate::lang::confinement_refusals() == self.before.confined
-                && crate::lang::manifest_refusals() == self.before.manifest
-                && retained <= remaining
-            {
+            if self.unread == 1 && self.before.resolution_unchanged() && retained <= remaining {
                 Some((
                     RefusedExports {
                         edge,
@@ -285,8 +288,7 @@ impl Modules {
             return None;
         }
         self.work.replay_checks += 1;
-        let confined_before = crate::lang::confinement_refusals();
-        let refused_before = crate::lang::manifest_refusals();
+        let before = RefusalSnapshot::capture();
         let resolved = self
             .sources
             .resolve(path, &proof.edge.specifier, setting.root);
@@ -295,8 +297,7 @@ impl Modules {
                 .work
                 .source_limit_refusals
                 .contains(&proof.edge.dependency)
-            || crate::lang::confinement_refusals() != confined_before
-            || crate::lang::manifest_refusals() != refused_before
+            || !before.resolution_unchanged()
         {
             // The source matched exactly, so normal analysis makes this same first lookup.
             imports.resolved_first = Some(resolved);

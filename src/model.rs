@@ -1947,6 +1947,8 @@ pub enum PrerequisiteKind {
 
 /// How to repair a configuration that names itself in its project references.
 pub(crate) const TSCONFIG_SELF_REFERENCE_FIX: &str = "remove the entry that references this file";
+/// How to repair a configuration that exceeds the graph read allowance.
+pub(crate) const TSCONFIG_TRAVERSAL_FIX: &str = "reduce the TypeScript configuration graph";
 /// How to repair an unusable configuration when a more specific fix is unknown.
 pub(crate) const TSCONFIG_UNREADABLE_FIX: &str = "repair or regenerate this file";
 
@@ -1968,9 +1970,22 @@ pub struct MissingPrerequisite {
 }
 
 impl MissingPrerequisite {
+    /// Whether this unreadable-config report carries the analyzer's aggregate refusal.
+    fn traversal_limited(&self) -> bool {
+        self.kind == PrerequisiteKind::TsconfigUnreadable && self.fix == TSCONFIG_TRAVERSAL_FIX
+    }
+
     /// One sentence for the banner of every reporter.
     fn sentence(&self) -> String {
         let imports = self.unresolved_imports;
+        if self.traversal_limited() {
+            return format!(
+                "TypeScript configuration loading reached its traversal allowance at `{}` \
+                 ({imports} unresolved import(s)). {}.",
+                self.path,
+                capitalize_first(TSCONFIG_TRAVERSAL_FIX)
+            );
+        }
         let advice = match (self.kind, self.fix.as_str()) {
             (PrerequisiteKind::TsconfigUnreadable, TSCONFIG_SELF_REFERENCE_FIX) => {
                 format!("{}.", capitalize_first(TSCONFIG_SELF_REFERENCE_FIX))
@@ -2193,7 +2208,7 @@ impl IncompleteCauses {
             files_over_memory_budget,
             findings_truncated,
             withheld_unchanged: _withheld_unchanged,
-            missing_prerequisites: _missing_prerequisites,
+            missing_prerequisites,
         } = self;
         *pair_budget_exhausted
             || *hook_scan_exhausted
@@ -2201,6 +2216,9 @@ impl IncompleteCauses {
             || *table_expansion_exhausted
             || *files_over_memory_budget > 0
             || *findings_truncated > 0
+            || missing_prerequisites
+                .iter()
+                .any(MissingPrerequisite::traversal_limited)
     }
 
     /// The prose banner every renderer prints, one sentence per cause that fired,
@@ -3310,7 +3328,7 @@ mod tests {
         };
         // Reads: the analyzed project could not be fully read.
         for set in [
-            (|c: &mut IncompleteCauses| c.discovery_failed = true) as fn(&mut _),
+            (|c: &mut IncompleteCauses| c.discovery_failed = true) as fn(&mut IncompleteCauses),
             |c: &mut IncompleteCauses| c.project_config_degraded = true,
             |c: &mut IncompleteCauses| c.nothing_read = true,
             |c: &mut IncompleteCauses| c.files_too_large = 1,
@@ -3323,7 +3341,8 @@ mod tests {
         }
         // Limits: this tool's own bounded work was capped.
         for set in [
-            (|c: &mut IncompleteCauses| c.pair_budget_exhausted = true) as fn(&mut _),
+            (|c: &mut IncompleteCauses| c.pair_budget_exhausted = true)
+                as fn(&mut IncompleteCauses),
             |c: &mut IncompleteCauses| c.hook_scan_exhausted = true,
             |c: &mut IncompleteCauses| c.binding_scan_exhausted = true,
             |c: &mut IncompleteCauses| c.files_over_memory_budget = 1,

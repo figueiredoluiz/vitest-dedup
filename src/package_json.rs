@@ -8,18 +8,36 @@ pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 
 /// Reads a UTF-8 regular manifest, following links to regular files only.
 pub(crate) fn read(path: &Path) -> io::Result<String> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
-        // A dangling link is present but unreadable, not an absent manifest to fall back past.
-        if error.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(path).is_ok() {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unreadable package manifest link",
-            )
-        } else {
-            error
-        }
-    })?;
-    admit(&metadata)?;
+    let mut bytes = Vec::new();
+    read_regular_bytes(path, MAX_BYTES, "package manifest", &mut bytes)
+        .and_then(|()| {
+            String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
+        .map_err(|error| manifest_error(path, error))
+}
+
+/// Convert a bounded read failure into the established manifest error.
+pub(crate) fn manifest_error(path: &Path, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::FileTooLarge => io::Error::new(io::ErrorKind::InvalidData, error),
+        // A dangling manifest cannot justify falling back to another package.
+        io::ErrorKind::NotFound if std::fs::symlink_metadata(path).is_ok() => io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unreadable package manifest link",
+        ),
+        _ => error,
+    }
+}
+
+/// Read regular metadata within the allowance, retaining any bytes read before an I/O failure.
+pub(crate) fn read_regular_bytes(
+    path: &Path,
+    limit: u64,
+    description: &str,
+    bytes: &mut Vec<u8>,
+) -> io::Result<()> {
+    admit(&std::fs::metadata(path)?, limit, description)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -29,27 +47,42 @@ pub(crate) fn read(path: &Path) -> io::Result<String> {
         options.custom_flags(libc::O_NONBLOCK);
     }
     let file = options.open(path)?;
-    admit(&file.metadata()?)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    admit(&file.metadata()?, limit, description)?;
+    file.take(limit.saturating_add(1)).read_to_end(bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "package manifest exceeds 1 MiB",
-        ));
-    }
-    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
-/// Rejects special files before opening or reading, and oversized regular files before allocation.
-fn admit(metadata: &std::fs::Metadata) -> io::Result<()> {
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "package manifest must be a regular file of at most 1 MiB",
+            io::ErrorKind::FileTooLarge,
+            format!("{description} exceeds {}", display_limit(limit)),
         ));
     }
     Ok(())
+}
+
+/// Check both the path and the opened handle before reading their data.
+fn admit(metadata: &std::fs::Metadata, limit: u64, description: &str) -> io::Result<()> {
+    let kind = if !metadata.is_file() {
+        io::ErrorKind::InvalidData
+    } else if metadata.len() > limit {
+        io::ErrorKind::FileTooLarge
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(
+        kind,
+        format!(
+            "{description} must be a regular file of at most {}",
+            display_limit(limit)
+        ),
+    ))
+}
+
+/// Preserve the established display for the package manifest byte limit.
+fn display_limit(limit: u64) -> String {
+    if limit == MAX_BYTES {
+        "1 MiB".to_owned()
+    } else {
+        format!("{limit} bytes")
+    }
 }
 
 #[cfg(test)]
