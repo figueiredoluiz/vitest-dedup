@@ -76,8 +76,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
-import { coverageOnHost, missingTestTargets, rustInventoryCandidates, targetReportingEnv } from './lib/coverage-platform.mjs'
+import { coverageOnHost, rustInventoryCandidates, targetReportingEnv } from './lib/coverage-platform.mjs'
 import { rustCoverageData } from './lib/coverage-rust-report.mjs'
+import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-run.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -356,6 +357,7 @@ const JS_MODULES = {
   'scripts/dev/route-variants.mjs': 95,
   'scripts/check/lib/coverage-platform.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
+  'scripts/check/lib/coverage-rust-run.mjs': 100,
   'scripts/check/lib/oracle-vitest-cache.mjs': 100,
   // Action pin gate measured 67/67 lines with owned YAML cases.
   'scripts/check/check-action-pins.mjs': 100,
@@ -600,23 +602,13 @@ function checkRust(failures) {
     // count has no other artefact to read.
     writeFileSync(logPath, log)
 
-    // A floor on work performed: the test run must have run tests. A filtered or empty run
-    // produces a report whose
-    // percentages are meaningless, and the only witness is the runner's own summary.
-    const ran = [...log.matchAll(/test result: ok\. (\d+) passed/g)].reduce(
-      (sum, match) => sum + Number(match[1]),
-      0,
+    // Retain count failures before target inventory, which can itself fail to read.
+    const ran = checkRustTestCount(log, RUST_MIN_TESTS, failures)
+    checkRustTestTargets(
+      log,
+      globSync('tests/*.rs', { cwd: ROOT }).map(path => path.replaceAll('\\', '/')).sort(),
+      failures,
     )
-    if (ran < RUST_MIN_TESTS) {
-      failures.push(
-        `rust: the coverage run executed ${ran} test(s), floor is ${RUST_MIN_TESTS}. ` +
-          'A coverage percentage over a suite that did not run is not a measurement.',
-      )
-    }
-    // The push hook runs the Rust suite only through this gate, so every integration target must
-    // have run here: a summed count cannot show that one whole target was skipped.
-    const missing = missingTestTargets(log, globSync('tests/*.rs', { cwd: ROOT }).map(path => path.replaceAll('\\', '/')).sort())
-    if (missing.length) failures.push(`rust: the coverage run did not run these test targets: ${missing.join(', ')}`)
 
     let report
     try {
