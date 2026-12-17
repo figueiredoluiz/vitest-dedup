@@ -205,7 +205,7 @@ const RUST_COVERAGE = ['npm', 'run', 'check:coverage:rust']
 const RUST_COVERAGE_INPUTS = [
   'scripts/check/check-coverage.mjs',
   'scripts/check/lib/coverage-rust-report.mjs',
-  'scripts/check/lib/coverage-rust-run.mjs',
+  'scripts/check/lib/coverage-rust-run.mjs', 'scripts/check/lib/coverage-rust-process.mjs',
 ]
 
 /**

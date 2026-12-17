@@ -76,9 +76,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
-import { coverageOnHost, rustInventoryCandidates, targetReportingEnv } from './lib/coverage-platform.mjs'
+import { coverageOnHost, rustInventoryCandidates } from './lib/coverage-platform.mjs'
 import { rustCoverageData } from './lib/coverage-rust-report.mjs'
 import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-run.mjs'
+import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-process.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -358,6 +359,7 @@ const JS_MODULES = {
   'scripts/check/lib/coverage-platform.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
+  'scripts/check/lib/coverage-rust-process.mjs': 100,
   'scripts/check/lib/oracle-vitest-cache.mjs': 100,
   // Action pin gate measured 67/67 lines with owned YAML cases.
   'scripts/check/check-action-pins.mjs': 100,
@@ -577,30 +579,7 @@ function checkRust(failures) {
   const reportPath = join(work, 'rust-cov.json')
   const logPath = join(work, 'rust-cov.log')
   try {
-    // Output is redirected, not streamed: an instrumented `cargo test` over the oxc dependency
-    // tree prints thousands of lines ; keep command output bounded.
-    // Both streams are kept on success as well: Cargo names each test target it runs on stderr,
-    // and the target check below reads those lines.
-    const run = spawnSync(
-      'cargo',
-      ['llvm-cov', '--all-features', '--workspace', '--locked', '--summary-only', '--json', '--output-path', reportPath],
-      { cwd: ROOT, env: targetReportingEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 },
-    )
-    const log = `${run.stdout ?? ''}${run.stderr ?? ''}`
-    if (run.error || run.status !== 0) {
-      writeFileSync(logPath, log)
-      console.error(log.split('\n').slice(-100).join('\n'))
-      throw new Error(
-        `cargo llvm-cov ${run.error ? `failed to start: ${run.error.message}` : `exited ${run.status ?? run.signal}`}. ` +
-          'Last 100 lines above. Install it with `cargo install cargo-llvm-cov` if it is missing.',
-      )
-    }
-    // Written unconditionally, kept only when asked for. On a run that SUCCEEDS this text is
-    // available nowhere else -- the failure path prints its last 100 lines and the success path
-    // used to discard it -- and a successful run is exactly when it is wanted, since the
-    // `RUST_MIN_TESTS` floor below is a count scraped out of it and an operator doubting that
-    // count has no other artefact to read.
-    writeFileSync(logPath, log)
+    const log = runRustCoverage(ROOT, reportPath, logPath)
 
     // Retain count failures before target inventory, which can itself fail to read.
     const ran = checkRustTestCount(log, RUST_MIN_TESTS, failures)
@@ -610,15 +589,7 @@ function checkRust(failures) {
       failures,
     )
 
-    let report
-    try {
-      report = JSON.parse(readFileSync(reportPath, 'utf8'))
-    } catch (error) {
-      throw new Error(
-        `cargo llvm-cov produced no parseable report at ${reportPath} (${error.message}). ` +
-          'A missing report is a failed measurement, never 0% coverage.',
-      )
-    }
+    const report = readRustCoverageReport(reportPath)
     const data = rustCoverageData(report)
     const instrumented = data.totals.lines?.count
     if (instrumented < RUST_MIN_INSTRUMENTED_LINES) {
