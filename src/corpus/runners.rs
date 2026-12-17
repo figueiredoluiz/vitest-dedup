@@ -2238,10 +2238,12 @@ impl<'a> Planner<'a> {
     /// Read one module's registrations using the planner's shared resolution cache.
     fn inventory(&self, module: Module<'_>, run: &mut Run) -> Option<Inventory> {
         let found = inventory::inventory(
-            module.path,
-            module.source,
-            module.parsed,
-            self.inventory_setting(),
+            inventory::Input::new(
+                module.path,
+                module.source,
+                module.parsed,
+                self.inventory_setting(),
+            ),
             &mut run.modules,
         );
         found.import_limit.is_none().then_some(found)

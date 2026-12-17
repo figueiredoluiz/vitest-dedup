@@ -37,6 +37,22 @@ resolution; the only importer of `oxc_*`), `inventory` (registration sites by pr
 and `rules` (findings). Unit tests check every layer, and `normal` has its own mutation scope
 (`npm run mutants:next-core`).
 
+### Unreleased Rust library API change
+
+The Rust `inventory::inventory` function now takes an `inventory::Input` and the mutable
+`inventory::Modules` cache. This is a source-breaking change for Rust library callers:
+
+```rust
+// Before
+inventory::inventory(path, source, parsed, setting, modules);
+// After
+inventory::inventory(inventory::Input::new(path, source, parsed, setting), modules);
+```
+
+`Input` borrows the same path, source, parsed syntax and settings. The source must be the exact
+text that produced the parsed syntax. CLI options, npm and Action interfaces, reports and
+analysis behavior are unchanged.
+
 ### Gates `npm run check` does not run
 
 They are slow: `check:memory`, `check:memory:scaling`, `check:coverage:rust`, `check:mutation`.

@@ -4,7 +4,7 @@
 //! records a bounded, ordered body and validates the modules that loading it evaluates.
 //! Instantiation must still prove argument binding, nested calls and caller context.
 
-use super::{inventory, Inventory, Modules, Setting, SiteKind};
+use super::{inventory, Input, Inventory, Modules, Setting, SiteKind};
 use crate::framework::Registers;
 use crate::lang::{self, proof, Declaration, Name, NodeId, Parsed, Sources, SymbolId};
 use crate::memory::HeapBytes;
@@ -373,7 +373,7 @@ fn resolved_template_with_read_budget(
         match exported(&parsed, &at.1)? {
             Export::Here(function) => {
                 let mut modules = Modules::with_sources(sources.clone());
-                let found = inventory(&at.0, &source, &parsed, setting, &mut modules);
+                let found = inventory(Input::new(&at.0, &source, &parsed, setting), &mut modules);
                 if found.import_limit.is_some() {
                     return Err(Refusal::Limit);
                 }

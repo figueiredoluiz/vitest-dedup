@@ -128,15 +128,17 @@ fn read(dir: &Path, source: &str, modules: &mut Modules) -> Inventory {
     fs::write(&path, source).unwrap();
     let parsed = parse(&path, source).unwrap();
     inventory(
-        &path,
-        source,
-        &parsed,
-        Setting {
-            dialect: &DIALECT,
-            globals: false,
-            root: dir,
-            major: crate::framework::Formatting::Unknown,
-        },
+        Input::new(
+            &path,
+            source,
+            &parsed,
+            Setting {
+                dialect: &DIALECT,
+                globals: false,
+                root: dir,
+                major: crate::framework::Formatting::Unknown,
+            },
+        ),
         modules,
     )
 }

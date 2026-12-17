@@ -600,15 +600,17 @@ fn read_parsed(
         (**found).clone()
     } else {
         inventory::inventory(
-            path,
-            source,
-            parsed,
-            inventory::Setting {
-                dialect: setting.dialect,
-                globals: setting.globals,
-                root: setting.root,
-                major: setting.formatting,
-            },
+            inventory::Input::new(
+                path,
+                source,
+                parsed,
+                inventory::Setting {
+                    dialect: setting.dialect,
+                    globals: setting.globals,
+                    root: setting.root,
+                    major: setting.formatting,
+                },
+            ),
             &mut run.modules,
         )
     };

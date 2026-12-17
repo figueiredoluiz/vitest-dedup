@@ -9,18 +9,51 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// The borrowed module and settings shared by every pass of one root reading.
-pub(super) struct Input<'a> {
+///
+/// The path identifies the module whose exact source produced `parsed`.
+///
+/// ```
+/// use std::path::Path;
+/// use vitest_dedup::{
+///     framework::{vitest::DIALECT, Formatting},
+///     inventory::{inventory, Input, Modules, Setting},
+///     lang::parse,
+/// };
+///
+/// let path = Path::new("example.test.ts");
+/// let source = "import { test } from 'vitest'; test('example', () => {});";
+/// let parsed = parse(path, source).expect("valid test module");
+/// let input = Input::new(path, source, &parsed, Setting {
+///     dialect: &DIALECT,
+///     globals: false,
+///     root: Path::new("."),
+///     major: Formatting::Vitest5,
+/// });
+/// let found = inventory(input, &mut Modules::default());
+/// assert_eq!(found.sites.len(), 1);
+/// ```
+pub struct Input<'a> {
     /// The module's path in the selected source view.
-    pub(super) path: &'a Path,
+    pub path: &'a Path,
     /// The source that produced the owned syntax.
-    pub(super) source: &'a str,
+    pub source: &'a str,
     /// The module's owned syntax and scope facts.
-    pub(super) parsed: &'a Parsed,
+    pub parsed: &'a Parsed,
     /// The dialect, root, globals and formatting for this reading.
-    pub(super) setting: Setting<'a>,
+    pub setting: Setting<'a>,
 }
 
-impl Input<'_> {
+impl<'a> Input<'a> {
+    /// Group one module's existing source, owned syntax and framework settings.
+    pub fn new(path: &'a Path, source: &'a str, parsed: &'a Parsed, setting: Setting<'a>) -> Self {
+        Self {
+            path,
+            source,
+            parsed,
+            setting,
+        }
+    }
+
     /// Read one pass through the unchanged module analyzer and fresh lookup state.
     fn analyse(&self, modules: &mut Modules) -> Inventory {
         module::analyse(

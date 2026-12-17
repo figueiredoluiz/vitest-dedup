@@ -428,15 +428,17 @@ mod tests {
             let parsed = crate::lang::parse(&path, &source).unwrap();
             let dialect = &crate::framework::vitest::DIALECT;
             let found = crate::inventory::inventory(
-                &path,
-                &source,
-                &parsed,
-                crate::inventory::Setting {
-                    dialect,
-                    globals: false,
-                    root: root.path(),
-                    major: crate::framework::Formatting::Vitest5,
-                },
+                crate::inventory::Input::new(
+                    &path,
+                    &source,
+                    &parsed,
+                    crate::inventory::Setting {
+                        dialect,
+                        globals: false,
+                        root: root.path(),
+                        major: crate::framework::Formatting::Vitest5,
+                    },
+                ),
                 &mut crate::inventory::Modules::default(),
             );
             let structure = Structure::of(&parsed, &found);

@@ -21,6 +21,7 @@ mod reading;
 pub mod runners;
 mod setup;
 pub use exports::Export;
+pub use reading::Input;
 pub(crate) use setup::setup_access;
 
 use crate::framework::{Dialect, Formatting, Registers};
@@ -408,23 +409,9 @@ pub(crate) fn take_unread_imports() -> bool {
     UNREAD_IMPORTS.with(|count| count.replace(0)) > 0
 }
 
-/// The registration sites of the module at `path`, following project imports through `modules`.
-pub fn inventory(
-    path: &Path,
-    source: &str,
-    parsed: &Parsed,
-    setting: Setting,
-    modules: &mut Modules,
-) -> Inventory {
-    reading::read(
-        reading::Input {
-            path,
-            source,
-            parsed,
-            setting,
-        },
-        modules,
-    )
+/// The registration sites described by `input`, following project imports through `modules`.
+pub fn inventory(input: Input<'_>, modules: &mut Modules) -> Inventory {
+    reading::read(input, modules)
 }
 
 #[cfg(test)]
