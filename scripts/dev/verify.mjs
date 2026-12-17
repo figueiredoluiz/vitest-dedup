@@ -261,7 +261,8 @@ export function hookCommands(mode, paths, docDiff) {
  * @returns {boolean} Whether Rust sources, Cargo metadata, or the coverage gate changed.
  */
 export function rustChanged(paths) {
-  return paths.some(path => path.endsWith('.rs') || /(^|\/)Cargo\.(toml|lock)$/.test(path) || path === 'scripts/check/check-coverage.mjs')
+  return paths.some(path => path.endsWith('.rs') || /(^|\/)Cargo\.(toml|lock)$/.test(path)
+    || path === 'scripts/check/check-coverage.mjs' || path === 'scripts/check/lib/coverage-rust-report.mjs')
 }
 
 const FORMAT = ['cargo', 'fmt', '--all', '--check']

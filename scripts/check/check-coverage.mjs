@@ -77,6 +77,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 import { coverageOnHost, missingTestTargets, rustInventoryCandidates, targetReportingEnv } from './lib/coverage-platform.mjs'
+import { rustCoverageData } from './lib/coverage-rust-report.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -354,6 +355,7 @@ const JS_MODULES = {
   'scripts/dev/proof-command.mjs': 95,
   'scripts/dev/route-variants.mjs': 95,
   'scripts/check/lib/coverage-platform.mjs': 100,
+  'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/oracle-vitest-cache.mjs': 100,
   // Action pin gate measured 67/67 lines with owned YAML cases.
   'scripts/check/check-action-pins.mjs': 100,
@@ -625,19 +627,8 @@ function checkRust(failures) {
           'A missing report is a failed measurement, never 0% coverage.',
       )
     }
-    const data = report.data?.[0]
-    if (!data?.totals || !Array.isArray(data.files)) {
-      throw new Error('the llvm-cov report carries no totals or file list; nothing was measured')
-    }
-    // Type before floor: `undefined < RUST_MIN_INSTRUMENTED_LINES` is false, so a renamed field
-    // would satisfy this floor and the gate would go on to grade a report it could not read.
+    const data = rustCoverageData(report)
     const instrumented = data.totals.lines?.count
-    if (!Number.isInteger(instrumented)) {
-      throw new Error(
-        `the llvm-cov report's totals.lines.count is ${JSON.stringify(instrumented)}, not an ` +
-          'integer; this gate and cargo-llvm-cov disagree about the report schema',
-      )
-    }
     if (instrumented < RUST_MIN_INSTRUMENTED_LINES) {
       failures.push(
         `rust: only ${instrumented} instrumented line(s), floor is ` +
