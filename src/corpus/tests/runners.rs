@@ -303,15 +303,17 @@ impl ProofProject {
         let parsed = crate::lang::parse(&path, source).unwrap();
         let mut run = Run::default();
         let found = crate::inventory::inventory(
-            &path,
-            source,
-            &parsed,
-            crate::inventory::Setting {
-                dialect: &DIALECT,
-                globals: false,
-                root: root.path(),
-                major: crate::framework::Formatting::Unknown,
-            },
+            crate::inventory::Input::new(
+                &path,
+                source,
+                &parsed,
+                crate::inventory::Setting {
+                    dialect: &DIALECT,
+                    globals: false,
+                    root: root.path(),
+                    major: crate::framework::Formatting::Unknown,
+                },
+            ),
             &mut run.modules,
         );
         Self {

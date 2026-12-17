@@ -249,15 +249,17 @@ fn repeated_star_bindings_require_the_same_terminal_module() {
         ..DIALECT
     };
     let inventory = inventory(
-        &path,
-        source,
-        &parsed,
-        Setting {
-            dialect: &dialect,
-            globals: false,
-            root: dir.path(),
-            major: crate::framework::Formatting::Unknown,
-        },
+        Input::new(
+            &path,
+            source,
+            &parsed,
+            Setting {
+                dialect: &dialect,
+                globals: false,
+                root: dir.path(),
+                major: crate::framework::Formatting::Unknown,
+            },
+        ),
         &mut Modules::default(),
     );
     assert_eq!(inventory.sites.len(), 1);

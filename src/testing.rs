@@ -6,7 +6,7 @@
 //! The setup lives here once so the two cannot drift.
 
 use crate::framework::vitest::DIALECT;
-use crate::inventory::{inventory, Inventory, Modules};
+use crate::inventory::{inventory, Input, Inventory, Modules};
 use crate::lang::{parse, Parsed};
 use crate::normal::{Exports, Normalizer, Setting, Structure};
 use std::fs;
@@ -31,15 +31,17 @@ pub(crate) fn project<T>(
     fs::write(&path, main).unwrap();
     let parsed = parse(&path, main).unwrap();
     let found = inventory(
-        &path,
-        main,
-        &parsed,
-        crate::inventory::Setting {
-            dialect: &DIALECT,
-            globals,
-            root: dir.path(),
-            major: crate::framework::Formatting::Unknown,
-        },
+        Input::new(
+            &path,
+            main,
+            &parsed,
+            crate::inventory::Setting {
+                dialect: &DIALECT,
+                globals,
+                root: dir.path(),
+                major: crate::framework::Formatting::Unknown,
+            },
+        ),
         &mut Modules::default(),
     );
     let structure = Structure::of(&parsed, &found);

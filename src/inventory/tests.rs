@@ -1,4 +1,6 @@
-use super::{inventory, Inventory, Label, Modules, Provenance, Reach, Setting, Site, SiteKind};
+use super::{
+    inventory, Input, Inventory, Label, Modules, Provenance, Reach, Setting, Site, SiteKind,
+};
 use crate::framework::vitest::DIALECT;
 use crate::framework::{HookTiming, Registers};
 use crate::lang::{parse, Lines};
@@ -42,7 +44,10 @@ fn inventory_with_tree(
         root: dir.path(),
         major: crate::framework::Formatting::Unknown,
     };
-    let found = inventory(&path, main, &parsed, setting, &mut Modules::default());
+    let found = inventory(
+        Input::new(&path, main, &parsed, setting),
+        &mut Modules::default(),
+    );
     (found, parsed)
 }
 
@@ -1154,13 +1159,13 @@ fn a_module_outside_the_root_is_not_followed() {
         }
     }
     let mut modules = Modules::default();
-    let outside = inventory(&path, main, &parsed, setting(&inner), &mut modules);
+    let outside = inventory(
+        Input::new(&path, main, &parsed, setting(&inner)),
+        &mut modules,
+    );
     assert!(outside.sites.is_empty());
     let inside = inventory(
-        &path,
-        main,
-        &parsed,
-        setting(dir.path()),
+        Input::new(&path, main, &parsed, setting(dir.path())),
         &mut Modules::default(),
     );
     assert_eq!(inside.sites.len(), 1);
@@ -1186,9 +1191,15 @@ fn a_shared_helper_is_read_under_each_projects_globals() {
         major: crate::framework::Formatting::Unknown,
     };
     let mut modules = Modules::default();
-    let without = inventory(&path, main, &parsed, setting(false), &mut modules);
+    let without = inventory(
+        Input::new(&path, main, &parsed, setting(false)),
+        &mut modules,
+    );
     assert!(without.sites.is_empty());
-    let with = inventory(&path, main, &parsed, setting(true), &mut modules);
+    let with = inventory(
+        Input::new(&path, main, &parsed, setting(true)),
+        &mut modules,
+    );
     assert_eq!(with.sites.len(), 1, "the helper registers under globals");
 }
 
@@ -1220,7 +1231,7 @@ fn a_lookup_cut_by_the_depth_limit_is_not_cached() {
         let path = dir.path().join(name);
         fs::write(&path, main).unwrap();
         let parsed = parse(&path, main).unwrap();
-        inventory(&path, main, &parsed, setting, &mut modules)
+        inventory(Input::new(&path, main, &parsed, setting), &mut modules)
             .sites
             .len()
     };

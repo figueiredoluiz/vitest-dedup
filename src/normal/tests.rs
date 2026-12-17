@@ -1,6 +1,6 @@
 use super::{Exports, Normalizer, Row, Setting, Structure, TableRow};
 use crate::framework::vitest::DIALECT;
-use crate::inventory::{inventory, Inventory, Modules, SiteKind};
+use crate::inventory::{inventory, Input, Inventory, Modules, SiteKind};
 use crate::lang::{parse, NodeId, Tree};
 use std::collections::HashMap;
 use std::fs;
@@ -1828,15 +1828,17 @@ fn run_forms(files: &[(&str, &str)], orders: &[&[&str]]) -> Vec<HashMap<(String,
             let source = fs::read_to_string(&path).unwrap();
             let parsed = parse(&path, &source).unwrap();
             let found = inventory(
-                &path,
-                &source,
-                &parsed,
-                crate::inventory::Setting {
-                    dialect: &DIALECT,
-                    globals: false,
-                    root: dir.path(),
-                    major: crate::framework::Formatting::Unknown,
-                },
+                Input::new(
+                    &path,
+                    &source,
+                    &parsed,
+                    crate::inventory::Setting {
+                        dialect: &DIALECT,
+                        globals: false,
+                        root: dir.path(),
+                        major: crate::framework::Formatting::Unknown,
+                    },
+                ),
                 &mut Modules::default(),
             );
             let structure = Structure::of(&parsed, &found);
