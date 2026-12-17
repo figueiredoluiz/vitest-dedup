@@ -347,6 +347,7 @@ const JS_TOTAL = 83
 const JS_MIN_TESTS = 100 // 235 today across the 15 enumerated suite files.
 
 const JS_MODULES = {
+  'scripts/check/check-coverage.mjs': 73, // Rust entry-point cases; JS execution remains unexercised.
   'scripts/dev/verify.mjs': 100,
   'scripts/dev/windows-context.mjs': 100,
   // The rest is the entry point.
@@ -473,7 +474,6 @@ const JS_MODULES = {
  */
 const JS_NOT_MEASURED = {
   'scripts/check/check-agent-skills.mjs': 'gate entry point, run as a process by CI and never imported',
-  'scripts/check/check-coverage.mjs': 'this file',
   'scripts/check/check-collection-oracle.mjs': 'gate entry point; needs a release binary and the pinned Vitest devDependency, and spawns both per directory',
   'scripts/check/lib/collection-probe-runner.mjs': 'loaded by Vitest as its test runner inside a Vitest worker, never imported by a node --test suite; the run excludes it from coverage because a spawned worker can leak it into the report, and the collection oracle gate checks it against a self-check directory',
   'scripts/check/lib/collect-benchmarks.mjs': 'run as a child process by `collectBenchmarks`, never imported; it loads the pinned `vitest4` package and needs a directory to collect, and the collection oracle gate checks its output against the analyzer on every case that declares Vitest 4, with a floor on benchmarks compared',
