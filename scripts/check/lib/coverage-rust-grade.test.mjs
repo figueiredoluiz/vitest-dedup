@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRequire } from 'node:module'
-import { reportRustModules } from './coverage-rust-grade.mjs'
+import { reportRustModules, reportRustTotals } from './coverage-rust-grade.mjs'
 import { pad, pct } from './coverage-format.mjs'
 
 const manifest = createRequire(import.meta.url)('../../../package.json')
@@ -125,4 +125,106 @@ test('gate: fast verification includes Rust grading assertions exactly once', ()
   const command = manifest.scripts['test:check-lib'].split(/\s+/)
   assert.deepEqual(command.slice(0, 2), ['node', '--test'])
   assert.equal(command.filter(path => path === 'scripts/check/lib/coverage-rust-grade.test.mjs').length, 1)
+})
+
+/** Distinct percentages and configured order prevent a selector from borrowing another total. */
+function totalPopulation() {
+  return { totals: { lines: { percent: 95 }, regions: { percent: 85 },
+    functions: { percent: 90 }, extra: { percent: 0 } },
+  policy: [
+    { kind: 'regions', floor: 85, read: totals => totals.regions?.percent },
+    { kind: 'functions', floor: 90, read: totals => totals.functions?.percent },
+    { kind: 'lines', floor: 95, read: totals => totals.lines?.percent },
+  ], target: 77, ran: 733 }
+}
+
+/** Capture aggregate output without replacing the caller's failure accumulator. */
+function observeTotals(t, input, failures = []) {
+  const lines = []
+  t.mock.method(console, 'log', line => lines.push(line))
+  reportRustTotals(failures, input)
+  return { lines, failures }
+}
+
+test('Rust totals: policy order, floors, target and count retain exact output', t => {
+  const observed = observeTotals(t, totalPopulation(), Object.freeze(['earlier failure']))
+  assert.equal(observed.lines.length, 5)
+  assert.deepEqual(observed.lines, ['\nrust totals',
+    '   85.00% regions (floor 85%, target 77%)',
+    '   90.00% functions (floor 90%, target 77%)',
+    '   95.00% lines (floor 95%, target 77%)', '  733 tests executed'])
+  assert.deepEqual(observed.failures, ['earlier failure'])
+})
+
+test('Rust totals: below-floor, missing and allowance-boundary measurements stay distinct', t => {
+  const input = totalPopulation()
+  input.totals.regions.percent = undefined
+  input.totals.functions.percent = 89.8
+  input.totals.lines.percent = 94.799
+  const observed = observeTotals(t, input, ['earlier failure'])
+  assert.equal(observed.failures.length, 3)
+  assert.deepEqual(observed.failures.map(line => line.split(':', 1)[0]),
+    ['earlier failure', 'rust total regions', 'rust total lines'])
+  assert.deepEqual(observed.lines, ['\nrust totals',
+    '  undefined% regions (floor 85%, target 77%)',
+    '   89.80% functions (floor 90%, target 77%)',
+    '   94.80% lines (floor 95%, target 77%)', '  733 tests executed'])
+})
+
+test('Rust totals: malformed percentages fail without dropping the other totals', t => {
+  const values = [undefined, null, NaN, Infinity, -Infinity, '95', true, {}, []]
+  assert.equal(values.length, 9)
+  for (const value of values) {
+    const input = totalPopulation()
+    input.totals.lines.percent = value
+    const observed = observeTotals(t, input)
+    assert.equal(observed.failures.length, 1)
+    assert.match(observed.failures[0], /^rust total lines:/)
+    assert.equal(observed.lines.length, 5)
+    assert.deepEqual(observed.lines.slice(0, 3), ['\nrust totals',
+      '   85.00% regions (floor 85%, target 77%)', '   90.00% functions (floor 90%, target 77%)'])
+  }
+})
+
+test('Rust totals: absent and null summaries retain visible uncertainty', t => {
+  const input = totalPopulation()
+  input.totals = { regions: null, functions: {}, lines: { percent: null } }
+  const observed = observeTotals(t, input)
+  assert.equal(observed.failures.length, 3)
+  assert.deepEqual(observed.failures.map(line => line.split(':', 1)[0]),
+    ['rust total regions', 'rust total functions', 'rust total lines'])
+  assert.deepEqual(observed.lines, ['\nrust totals',
+    '  undefined% regions (floor 85%, target 77%)',
+    '  undefined% functions (floor 90%, target 77%)',
+    '    null% lines (floor 95%, target 77%)', '  733 tests executed'])
+})
+
+test('Rust totals: empty policy retains heading and supplied zero test count', t => {
+  const observed = observeTotals(t, { totals: {}, policy: [], target: 3, ran: 0 }, Object.freeze([]))
+  assert.deepEqual(observed.lines, ['\nrust totals', '  0 tests executed'])
+  assert.deepEqual(observed.failures, [])
+})
+
+test('Rust totals: a different configured dimension uses its own measurement and floor', t => {
+  const input = { totals: { statements: { percent: 71 } },
+    policy: [{ kind: 'statements', floor: 70, read: totals => totals.statements?.percent }],
+    target: 2, ran: 4 }
+  const observed = observeTotals(t, input, Object.freeze([]))
+  assert.deepEqual(observed.lines, ['\nrust totals',
+    '   71.00% statements (floor 70%, target 2%)', '  4 tests executed'])
+  assert.deepEqual(observed.failures, [])
+})
+
+test('Rust totals: interrupted output stops later grading and the count line', t => {
+  const input = totalPopulation(), failures = ['earlier failure'], lines = []
+  input.totals.regions.percent = 0
+  input.totals.functions.percent = 0
+  input.totals.lines.percent = 0
+  t.mock.method(console, 'log', line => {
+    lines.push(line)
+    if (line.includes('% regions ')) throw new Error('owned total output failure')
+  })
+  assert.throws(() => reportRustTotals(failures, input), /owned total output failure/)
+  assert.equal(lines.length, 2)
+  assert.deepEqual(failures.map(line => line.split(':', 1)[0]), ['earlier failure', 'rust total regions'])
 })

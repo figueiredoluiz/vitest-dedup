@@ -40,7 +40,9 @@ const measurement = JSON.stringify({ data: [{
 function failingMeasurement(spec) {
   const report = JSON.parse(measurement)
   const summary = spec.moduleFloor ? report.data[0].files[0].summary : report.data[0].totals
-  summary.lines.percent = 0
+  if (spec.regionFloor) summary.regions.percent = 0
+  else if (spec.functionFloor) summary.functions.percent = 0
+  else summary.lines.percent = 0
   return JSON.stringify(report)
 }
 
@@ -189,13 +191,17 @@ const failureCases = [
   { failure: 'floor', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust total lines' },
   { failure: 'floor', name: 'module-floor', moduleFloor: true,
     steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust src/' },
+  { failure: 'floor', name: 'region-floor', regionFloor: true,
+    steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust total regions' },
+  { failure: 'floor', name: 'function-floor', functionFloor: true,
+    steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust total functions' },
 ]
 for (const spec of failureCases) for (const keep of [false, true]) {
   artifactCases.push({ ...spec, name: `${keep ? 'retained-' : ''}${spec.name ?? spec.failure}`, keep,
     steps: ['allocate', ...spec.steps, keep ? 'retained' : 'cleanup', 'error',
       ...(spec.failure === 'floor' ? ['error'] : [])] })
 }
-assert.equal(artifactCases.length, 18)
+assert.equal(artifactCases.length, 22)
 
 /** Require the producer failure or completed floor failure, never just any nonzero status. */
 function assertArtifactFailure(events, spec) {
