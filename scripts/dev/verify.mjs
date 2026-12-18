@@ -203,8 +203,8 @@ const CORPUS_GATES = [
 const RUST_TESTS = ['cargo', 'test', '--all-targets', '--all-features', '--locked']
 const RUST_COVERAGE = ['npm', 'run', 'check:coverage:rust']
 const RUST_COVERAGE_INPUTS = [
-  'scripts/check/check-coverage.mjs', 'scripts/check/lib/coverage-floor.mjs',
-  'scripts/check/lib/coverage-rust-report.mjs',
+  'scripts/check/check-coverage.mjs', 'scripts/check/lib/coverage-floor.mjs', 'scripts/check/lib/coverage-format.mjs',
+  'scripts/check/lib/coverage-rust-report.mjs', 'scripts/check/lib/coverage-rust-grade.mjs',
   'scripts/check/lib/coverage-rust-run.mjs', 'scripts/check/lib/coverage-rust-process.mjs',
 ]
 

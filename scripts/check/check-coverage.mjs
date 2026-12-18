@@ -81,6 +81,8 @@ import { rustCoverageData } from './lib/coverage-rust-report.mjs'
 import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-run.mjs'
 import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-process.mjs'
 import { checkCoverageFloor } from './lib/coverage-floor.mjs'
+import { pad, pct } from './lib/coverage-format.mjs'
+import { reportRustModules } from './lib/coverage-rust-grade.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -352,6 +354,8 @@ const JS_MODULES = {
   'scripts/dev/route-variants.mjs': 95,
   'scripts/check/lib/coverage-platform.mjs': 100,
   'scripts/check/lib/coverage-floor.mjs': 100,
+  'scripts/check/lib/coverage-format.mjs': 100,
+  'scripts/check/lib/coverage-rust-grade.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
   'scripts/check/lib/coverage-rust-process.mjs': 100,
@@ -515,10 +519,6 @@ const JS_PRODUCTION_GLOBS = [
 
 /** Normalizes paths from platform-specific coverage reports to the recorded POSIX keys. */
 const posix = (path) => path.split(sep).join('/')
-/** Aligns numeric coverage columns without changing their values. */
-const pad = (value, width) => String(value).padStart(width)
-/** Renders a percentage for the table without throwing when the report did not supply one. */
-const pct = (value) => (Number.isFinite(value) ? value.toFixed(2) : String(value))
 
 /**
  * Deletes a half's scratch directory, unless `VITEST_DEDUP_KEEP_COVERAGE_LOG` asks to keep it.
@@ -571,35 +571,7 @@ function checkRust(failures) {
       data.files.map((file) => [posix(relative(ROOT, file.filename)), file.summary]),
     )
 
-    console.log('\nrust coverage, per module (llvm-cov line coverage)')
-    console.log('   line%   floor   covered/lines  module')
-    for (const [module, floor] of Object.entries(RUST_MODULES)) {
-      const summary = measured.get(module)
-      if (!summary) {
-        failures.push(
-          `rust: module "${module}" carries a coverage floor but does not appear in the report. ` +
-            'A module vanishing from a coverage report looks exactly like a module that is fine.',
-        )
-        continue
-      }
-      const percentage = summary.lines?.percent
-      const ok = checkCoverageFloor(failures, `rust ${module}`, { measured: percentage, floor })
-      console.log(
-        `  ${ok ? ' ' : '!'}${pad(pct(percentage), 6)} ${pad(String(floor), 7)} ` +
-          `${pad(`${summary.lines?.covered}/${summary.lines?.count}`, 14)}  ${module}`,
-      )
-    }
-
-    // The reverse direction: a new production module must not arrive without a floor.
-    for (const module of measured.keys()) {
-      if (!(module in RUST_MODULES)) {
-        failures.push(
-          `rust: "${module}" is in the coverage report but has no floor in RUST_MODULES. ` +
-            'Add it with its measured value so it cannot regress unnoticed.',
-        )
-      }
-    }
-
+    reportRustModules(failures, { measured, modules: RUST_MODULES })
     console.log('\nrust totals')
     for (const [kind, floor] of Object.entries(RUST_TOTALS)) {
       const percentage = data.totals[kind]?.percent
