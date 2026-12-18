@@ -82,16 +82,18 @@ test('Rust run: an empty target inventory preserves the existing accumulator', (
 test('gate: native coverage inputs keep exact path matching', () => {
   const helper = 'scripts/check/lib/coverage-rust-run.mjs'
   const inputs = ['scripts/check/check-coverage.mjs', 'scripts/check/lib/coverage-rust-report.mjs',
-    helper, 'src/lib.rs', 'Cargo.toml', 'nested/Cargo.lock']
-  assert.equal(inputs.length, 6)
+    helper, 'scripts/check/lib/coverage-floor.mjs', 'src/lib.rs', 'Cargo.toml', 'nested/Cargo.lock']
+  assert.equal(inputs.length, 7)
   for (const input of inputs) assert.equal(rustChanged([input]), true, input)
   assert.equal(rustChanged(['scripts/check/lib/coverage-rust-run.test.mjs', 'scripts/check/lib/title-cases.mjs',
-    `${helper}.bak`, `nested/${helper}`]), false)
+    `${helper}.bak`, `nested/${helper}`, 'scripts/check/lib/coverage-floor.test.mjs',
+    'scripts/check/lib/coverage-floor.mjs.bak', 'nested/scripts/check/lib/coverage-floor.mjs']), false)
 })
 
 test('gate: helper changes retain native coverage exactly once in every affected scope', () => {
-  const helper = 'scripts/check/lib/coverage-rust-run.mjs'
-  for (const paths of [[helper], [helper, 'src/lib.rs'], [helper, 'package.json']]) {
+  const helpers = ['scripts/check/lib/coverage-rust-run.mjs', 'scripts/check/lib/coverage-floor.mjs']
+  assert.equal(helpers.length, 2)
+  for (const helper of helpers) for (const paths of [[helper], [helper, 'src/lib.rs'], [helper, 'package.json']]) {
     const steps = hookCommands('pre-push', paths).map(step => step.join(' '))
     assert.equal(steps.filter(step => step === 'npm run check:coverage:rust').length, 1)
     assert.equal(steps.includes('cargo test --all-targets --all-features --locked'), false)
