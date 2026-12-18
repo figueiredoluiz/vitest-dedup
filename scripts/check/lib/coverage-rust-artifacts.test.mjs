@@ -36,17 +36,21 @@ const measurement = JSON.stringify({ data: [{
   files: modules.map(module => ({ filename: join(root, module), summary: { lines: { count: 1, covered: 1, percent: 100 } } })),
 }] })
 
+/** Select an owned module or aggregate measurement while preserving the complete report. */
+function failingMeasurement(spec) {
+  const report = JSON.parse(measurement)
+  const summary = spec.moduleFloor ? report.data[0].files[0].summary : report.data[0].totals
+  summary.lines.percent = 0
+  return JSON.stringify(report)
+}
+
 /** Intercept report reads after the controller and its dependencies have loaded. */
 function mockArtifactRead(events, spec) {
   events.readSpy.mock.mockImplementation(() => {
     events.sequence.push('read')
     if (spec.failure === 'read') throw new Error('report read refused')
     if (spec.failure === 'json') return '{'
-    if (spec.failure === 'floor') {
-      const report = JSON.parse(measurement)
-      report.data[0].totals.lines.percent = 0
-      return JSON.stringify(report)
-    }
+    if (spec.failure === 'floor') return failingMeasurement(spec)
     return measurement
   })
 }
@@ -183,13 +187,15 @@ const failureCases = [
   { failure: 'read', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'report read refused' },
   { failure: 'json', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'no parseable report' },
   { failure: 'floor', steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust total lines' },
+  { failure: 'floor', name: 'module-floor', moduleFloor: true,
+    steps: ['child', 'write', 'inventory', 'read'], diagnostic: 'rust src/' },
 ]
 for (const spec of failureCases) for (const keep of [false, true]) {
-  artifactCases.push({ ...spec, name: `${keep ? 'retained-' : ''}${spec.failure}`, keep,
+  artifactCases.push({ ...spec, name: `${keep ? 'retained-' : ''}${spec.name ?? spec.failure}`, keep,
     steps: ['allocate', ...spec.steps, keep ? 'retained' : 'cleanup', 'error',
       ...(spec.failure === 'floor' ? ['error'] : [])] })
 }
-assert.equal(artifactCases.length, 16)
+assert.equal(artifactCases.length, 18)
 
 /** Require the producer failure or completed floor failure, never just any nonzero status. */
 function assertArtifactFailure(events, spec) {
