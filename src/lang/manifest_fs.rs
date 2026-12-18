@@ -7,7 +7,7 @@ use oxc_resolver::{
 };
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Configuration budget refusal or the native error from a working-tree lookup.
 #[derive(Debug)]
@@ -74,7 +74,9 @@ impl ManifestResolver {
     /// Resolve a known transform config, without automatic discovery skipping its read error.
     pub(super) fn validate_tsconfig(&mut self, path: &Path) -> Result<(), LookupError> {
         self.lookup((path, None), |this| {
-            this.resolver.resolve_tsconfig(path).map(|_| ())
+            this.fs
+                .discover(|| this.resolver.resolve_tsconfig(path))
+                .map(|_| ())
         })
     }
 
@@ -94,13 +96,7 @@ impl ManifestResolver {
             *scope = new_scope();
         }
         let result = read(self);
-        let reads = std::mem::take(
-            &mut *self
-                .fs
-                .reads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let reads = std::mem::take(&mut *self.fs.metadata_reads());
         if reads.manifest_refusal.is_some() {
             (self.on_refusal)(ReadRefusal::Manifest);
         }
@@ -111,7 +107,13 @@ impl ManifestResolver {
                 LookupError::ConfigLimit(path)
             }
             (None, Some(path)) => LookupError::Resolver(ResolveError::InvalidPackageConfig(path)),
-            (None, None) => return result.map_err(LookupError::Resolver),
+            (None, None) => {
+                if reads.discovery_failed {
+                    // The rejected config can leave parsed manifests and bases behind.
+                    self.resolver.clear_cache();
+                }
+                return result.map_err(LookupError::Resolver);
+            }
         };
         // A refused lookup may cache a fallback or completed bases under its failed root.
         self.resolver.clear_cache();
@@ -126,10 +128,45 @@ struct ManifestFileSystem {
     reads: Arc<Mutex<MetadataReads>>,
 }
 
+impl ManifestFileSystem {
+    /// Access the shared lookup state, including from cloned generated resolvers.
+    fn metadata_reads(&self) -> MutexGuard<'_, MetadataReads> {
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// End the manifest budget when config discovery returns or unwinds.
+struct PackageDiscovery<'a>(&'a ManifestFileSystem);
+
+impl Drop for PackageDiscovery<'_> {
+    fn drop(&mut self) {
+        self.0.metadata_reads().config_packages = None;
+    }
+}
+
+/// Manifest reads remaining during one native config discovery operation.
+struct ConfigPackageReads {
+    attempts_left: usize,
+    bytes_left: u64,
+}
+
+impl Default for ConfigPackageReads {
+    fn default() -> Self {
+        Self {
+            attempts_left: 64,
+            bytes_left: 8 * 1024 * 1024,
+        }
+    }
+}
+
 /// Remaining configuration work and the first refusal of each kind.
 struct MetadataReads {
     config_reads_left: usize,
     config_bytes_left: u64,
+    config_packages: Option<ConfigPackageReads>,
+    discovery_failed: bool,
     manifest_refusal: Option<PathBuf>,
     config_refusal: Option<PathBuf>,
 }
@@ -139,6 +176,8 @@ impl Default for MetadataReads {
         Self {
             config_reads_left: 32,
             config_bytes_left: 8 * 1024 * 1024,
+            config_packages: None,
+            discovery_failed: false,
             manifest_refusal: None,
             config_refusal: None,
         }
@@ -151,6 +190,40 @@ impl MetadataReads {
         if error.kind() != io::ErrorKind::NotFound {
             self.manifest_refusal.get_or_insert_with(|| path.to_owned());
         }
+    }
+
+    /// Charge native package discovery while keeping ordinary manifest reads on their own policy.
+    fn read_manifest(&mut self, path: &Path) -> io::Result<String> {
+        let Some(budget) = self.config_packages.as_mut() else {
+            return crate::package_json::read(path)
+                .inspect_err(|error| self.refuse_manifest(path, error));
+        };
+        if budget.attempts_left == 0 || self.config_refusal.is_some() {
+            return self.exhausted(path);
+        }
+        budget.attempts_left -= 1;
+        let limit = budget.bytes_left.min(crate::package_json::MAX_BYTES);
+        let mut bytes = Vec::new();
+        let read =
+            crate::package_json::read_regular_bytes(path, limit, "package manifest", &mut bytes);
+        let refused_size = read
+            .as_ref()
+            .err()
+            .and_then(crate::package_json::refused_size);
+        let hit_budget = refused_size.is_some_and(|size| size > budget.bytes_left);
+        budget.bytes_left = budget.bytes_left.saturating_sub(bytes.len() as u64);
+        if hit_budget {
+            if refused_size.is_some_and(|size| size > crate::package_json::MAX_BYTES) {
+                self.manifest_refusal.get_or_insert_with(|| path.to_owned());
+            }
+            return self.exhausted(path);
+        }
+        read.and_then(|()| {
+            String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
+        .map_err(|error| crate::package_json::manifest_error(path, error))
+        .inspect_err(|error| self.refuse_manifest(path, error))
     }
 
     /// Account each requested config read before handing any text to Oxc.
@@ -199,14 +272,28 @@ impl MetadataReads {
 }
 
 impl ManifestText for ManifestFileSystem {
-    /// Keep package markers separate from Oxc's config graph reads.
+    /// Share the working-tree manifest policy with Nuxt and native package resolution.
     fn manifest_text(&self, path: &Path) -> io::Result<String> {
-        crate::package_json::read(path).inspect_err(|error| {
-            self.reads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .refuse_manifest(path, error);
-        })
+        self.metadata_reads().read_manifest(path)
+    }
+
+    /// Reject a budget refusal even if native discovery returned an ancestor fallback.
+    fn discover<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, ResolveError>,
+    ) -> Result<T, ResolveError> {
+        self.metadata_reads().config_packages = Some(ConfigPackageReads::default());
+        let _phase = PackageDiscovery(self);
+        let result = read();
+        let refusal = {
+            let mut reads = self.metadata_reads();
+            reads.discovery_failed |= result.is_err();
+            reads.config_refusal.clone()
+        };
+        match refusal {
+            Some(path) => Err(ResolveError::TsconfigNotFound(path)),
+            None => result,
+        }
     }
 }
 
@@ -229,10 +316,7 @@ impl FileSystem for ManifestFileSystem {
 
     /// Charge config text requested by Oxc, including inherited files with custom names.
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        self.reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .read_config(path)
+        self.metadata_reads().read_config(path)
     }
 
     /// Keeps the resolver's metadata and symlink semantics.
@@ -258,6 +342,9 @@ impl FileSystem for ManifestFileSystem {
 
 #[cfg(test)]
 mod traversal_tests;
+
+#[cfg(test)]
+mod package_discovery_tests;
 
 #[cfg(test)]
 mod tests {

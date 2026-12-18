@@ -22,11 +22,19 @@ const CONTEXTS: &str = r#"{"files":[],"references":[
     {"path":"./.nuxt/tsconfig.node.json"}
 ]}"#;
 
-/// Read a Nuxt package marker with the source view's manifest policy.
+/// Apply the selected source view's policy during config discovery and Nuxt marker reads.
 pub(super) trait ManifestText: FileSystem {
     /// Read and decode the manifest.
     fn manifest_text(&self, path: &Path) -> io::Result<String> {
         self.read_to_string(path)
+    }
+
+    /// Run one native config discovery operation before resolving any ordinary imports.
+    fn discover<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, ResolveError>,
+    ) -> Result<T, ResolveError> {
+        read()
     }
 }
 
@@ -40,11 +48,15 @@ pub(super) fn resolve_file<F: ManifestText + Clone + 'static>(
 ) -> Result<Resolution, ResolveError> {
     let from = resolver_path(from);
     let from = from.as_ref();
-    if resolver.find_tsconfig(from)?.is_some() {
+    if fs.discover(|| resolver.find_tsconfig(from))?.is_some() {
         return resolver.resolve_file(from, specifier);
     }
     match generated_resolver(fs, from, root)? {
-        Some(generated) => generated.resolve_file(from, specifier),
+        Some(generated) => {
+            // Select the importer's config while package metadata reads are still bounded.
+            fs.discover(|| generated.find_tsconfig(from))?;
+            generated.resolve_file(from, specifier)
+        }
         None => resolver.resolve_file(from, specifier),
     }
 }
@@ -58,10 +70,10 @@ pub(super) fn emit_options<F: ManifestText + Clone + 'static>(
 ) -> Result<super::EmitOptions, ResolveError> {
     let from = resolver_path(from);
     let from = from.as_ref();
-    let config = if let Some(config) = resolver.find_tsconfig(from)? {
+    let config = if let Some(config) = fs.discover(|| resolver.find_tsconfig(from))? {
         Some(config)
     } else if let Some(generated) = generated_resolver(fs, from, root)? {
-        generated.find_tsconfig(from)?
+        fs.discover(|| generated.find_tsconfig(from))?
     } else {
         None
     };
@@ -94,7 +106,7 @@ fn generated_resolver<F: ManifestText + Clone + 'static>(
         contexts |= is_file(fs, &project.join(format!(".nuxt/tsconfig.{name}.json")))?;
     }
     let validation_path = generated_config_path(fs, from, &project);
-    let fs = GeneratedConfig {
+    let generated_fs = GeneratedConfig {
         inner: fs.clone(),
         config: Some((
             project.join("tsconfig.json"),
@@ -103,9 +115,9 @@ fn generated_resolver<F: ManifestText + Clone + 'static>(
     };
     // A fresh resolver prevents an absent-config cache entry from hiding this virtual file,
     // and avoids retaining a separate cache for every project in a long-lived process.
-    let generated = ResolverGeneric::new_with_file_system(fs, super::resolve::options());
+    let generated = ResolverGeneric::new_with_file_system(generated_fs, super::resolve::options());
     // Auto discovery skips I/O failures; validate using its cache key when it can reach this root.
-    generated.resolve_tsconfig(validation_path)?;
+    fs.discover(|| generated.resolve_tsconfig(validation_path))?;
     Ok(Some(generated))
 }
 

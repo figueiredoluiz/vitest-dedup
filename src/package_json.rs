@@ -30,6 +30,37 @@ pub(crate) fn manifest_error(path: &Path, error: io::Error) -> io::Error {
     }
 }
 
+/// A size observed without widening the read allowance.
+#[derive(Debug)]
+struct SizeRefusal {
+    observed: u64,
+    message: String,
+}
+
+impl std::fmt::Display for SizeRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SizeRefusal {}
+
+/// Report the length that proved a bounded read exceeded its allowance.
+pub(crate) fn refused_size(error: &io::Error) -> Option<u64> {
+    error
+        .get_ref()?
+        .downcast_ref::<SizeRefusal>()
+        .map(|refusal| refusal.observed)
+}
+
+/// Keep the observed size with the error for callers enforcing overlapping ceilings.
+fn size_error(observed: u64, message: String) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        SizeRefusal { observed, message },
+    )
+}
+
 /// Read regular metadata within the allowance, retaining any bytes read before an I/O failure.
 pub(crate) fn read_regular_bytes(
     path: &Path,
@@ -50,8 +81,8 @@ pub(crate) fn read_regular_bytes(
     admit(&file.metadata()?, limit, description)?;
     file.take(limit.saturating_add(1)).read_to_end(bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
+        return Err(size_error(
+            bytes.len() as u64,
             format!("{description} exceeds {}", display_limit(limit)),
         ));
     }
@@ -60,20 +91,19 @@ pub(crate) fn read_regular_bytes(
 
 /// Check both the path and the opened handle before reading their data.
 fn admit(metadata: &std::fs::Metadata, limit: u64, description: &str) -> io::Result<()> {
-    let kind = if !metadata.is_file() {
-        io::ErrorKind::InvalidData
-    } else if metadata.len() > limit {
-        io::ErrorKind::FileTooLarge
-    } else {
-        return Ok(());
-    };
-    Err(io::Error::new(
-        kind,
+    let message = || {
         format!(
             "{description} must be a regular file of at most {}",
             display_limit(limit)
-        ),
-    ))
+        )
+    };
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message()));
+    }
+    if metadata.len() > limit {
+        return Err(size_error(metadata.len(), message()));
+    }
+    Ok(())
 }
 
 /// Preserve the established display for the package manifest byte limit.
@@ -99,7 +129,12 @@ mod tests {
         fs::write(&path, " ".repeat(MAX_BYTES as usize)).unwrap();
         assert_eq!(read(&path).unwrap().len(), MAX_BYTES as usize);
         fs::write(&path, " ".repeat(MAX_BYTES as usize + 1)).unwrap();
-        assert_eq!(read(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let size_error = read(&path).unwrap_err();
+        assert_eq!(size_error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            size_error.to_string(),
+            "package manifest must be a regular file of at most 1 MiB"
+        );
         fs::write(&path, [0xff]).unwrap();
         assert_eq!(read(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::remove_file(&path).unwrap();
