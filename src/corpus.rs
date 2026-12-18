@@ -405,7 +405,7 @@ impl FileCorpus {
 const MAX_TABLE_CASES_PER_FILE: usize = 65_536;
 
 /// Caches one run shares across its files and the current file's table work.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Run {
     sources: lang::Sources,
     diagnostics: bool,
@@ -415,6 +415,12 @@ pub struct Run {
     diagnostic_tables: table_frames::TableWork,
     modules: inventory::Modules,
     exports: normal::Exports,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Self::with_sources(lang::Sources::default())
+    }
 }
 
 impl Run {

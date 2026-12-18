@@ -46,10 +46,31 @@ pub trait SourceTree: Debug + Send + Sync {
 }
 
 /// The source authority shared by every import consumer and its run-scoped caches.
-#[derive(Clone, Debug, Default)]
-pub struct Sources(Option<Arc<dyn SourceTree>>);
+#[derive(Clone, Debug)]
+pub struct Sources(SourceView);
+
+#[derive(Clone, Debug)]
+enum SourceView {
+    /// Clones share an identity for the working resolver's active cache.
+    Working(Arc<()>),
+    Committed(Arc<dyn SourceTree>),
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self(SourceView::Working(Arc::new(())))
+    }
+}
 
 impl Sources {
+    /// Only a committed view supplies a virtual filesystem catalog.
+    fn tree(&self) -> Option<&Arc<dyn SourceTree>> {
+        match &self.0 {
+            SourceView::Working(_) => None,
+            SourceView::Committed(tree) => Some(tree),
+        }
+    }
+
     /// Relativize identities through this authority, including equivalent host/root spellings.
     /// A committed catalog never borrows filesystem canonicalization from the working tree.
     pub(crate) fn relative(&self, path: &Path, root: &Path) -> Option<PathBuf> {
@@ -62,7 +83,7 @@ impl Sources {
 
     /// Canonical path within the selected source authority.
     pub(crate) fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        match &self.0 {
+        match self.tree() {
             None => std::fs::canonicalize(path),
             Some(tree) => tree.canonicalize(path),
         }
@@ -70,12 +91,12 @@ impl Sources {
 
     /// Pin a committed source tree; a missing virtual path can never become a working file.
     pub fn committed(tree: Arc<dyn SourceTree>) -> Self {
-        Self(Some(tree))
+        Self(SourceView::Committed(tree))
     }
 
     /// Bounded project-source text from the selected view.
     pub(crate) fn read(&self, path: &Path) -> Option<String> {
-        match &self.0 {
+        match self.tree() {
             None => crate::discovery::read_bounded(path, crate::discovery::MAX_SOURCE_FILE_BYTES)
                 .ok()
                 .flatten(),
@@ -86,7 +107,7 @@ impl Sources {
     /// Read text within a caller's limit, checking the catalog's size before requesting bytes.
     /// Oversized input is a refusal to inspect, independent of whether it would decode.
     pub(crate) fn read_bounded(&self, path: &Path, limit: u64) -> Option<String> {
-        let Some(tree) = &self.0 else {
+        let Some(tree) = self.tree() else {
             return crate::discovery::read_bounded(path, limit).ok().flatten();
         };
         let bytes = bounded_committed_bytes(tree.as_ref(), path, limit)?;
@@ -96,7 +117,7 @@ impl Sources {
     /// Probe optional metadata within a byte limit. Undecodable bytes give no proof and leave
     /// the historical source catalog readable.
     pub(crate) fn probe_bounded(&self, path: &Path, limit: u64) -> Option<String> {
-        match &self.0 {
+        match self.tree() {
             None => crate::discovery::read_bounded(path, limit).ok().flatten(),
             Some(tree) => {
                 String::from_utf8(bounded_committed_bytes(tree.as_ref(), path, limit)?).ok()
@@ -170,7 +191,7 @@ impl Sources {
 
     /// Classify an entry within the current source view, retaining metadata errors.
     fn entry_kind(&self, path: &Path) -> io::Result<Option<SourceKind>> {
-        if let Some(tree) = &self.0 {
+        if let Some(tree) = self.tree() {
             return Ok(tree.kind(path));
         }
         match std::fs::symlink_metadata(path) {
@@ -222,7 +243,7 @@ impl Sources {
         let (package, linked) = match self.entry_kind(&package) {
             Ok(None) => return Ok(None),
             Ok(Some(SourceKind::Directory)) => Some((package, false)),
-            Ok(Some(SourceKind::Symlink)) if self.0.is_none() => self
+            Ok(Some(SourceKind::Symlink)) if self.tree().is_none() => self
                 .canonicalize(modules)
                 .ok()
                 .zip(self.canonicalize(&package).ok())
@@ -272,10 +293,13 @@ impl Sources {
                 _ => return false,
             }
         }
-        let Some(tree) = &self.0 else {
-            return present.iter().all(|config| {
-                resolve::validate_tsconfig(crate::confine::ordinary_path(config).as_ref())
-            });
+        let tree = match &self.0 {
+            SourceView::Working(view) => {
+                return present.iter().all(|config| {
+                    resolve::validate_tsconfig(view, crate::confine::ordinary_path(config).as_ref())
+                });
+            }
+            SourceView::Committed(tree) => tree,
         };
         // Discovery reads an absolute path; the module keeps its catalog identity.
         let module = directory.join(from.file_name().unwrap_or_default());
@@ -300,8 +324,9 @@ impl Sources {
 
     /// Import emission settings for this source view, absent when configuration could not be read.
     pub(crate) fn emit_options(&self, from: &Path, root: &Path) -> Option<super::EmitOptions> {
-        let Some(tree) = &self.0 else {
-            return resolve::emit_options(from, root);
+        let tree = match &self.0 {
+            SourceView::Working(view) => return resolve::emit_options(view, from, root),
+            SourceView::Committed(tree) => tree,
         };
         let fs = CommittedFs::of(Arc::clone(tree));
         let resolver = ResolverGeneric::new_with_file_system(fs.clone(), resolve::options());
@@ -335,8 +360,11 @@ impl Sources {
     ) -> Option<PathBuf> {
         let specifier = super::text::to_utf8(specifier)?;
         let specifier = specifier.as_ref();
-        let Some(tree) = &self.0 else {
-            return resolve::resolve_file(from, specifier, root);
+        let tree = match &self.0 {
+            SourceView::Working(view) => {
+                return resolve::resolve_file_in_view(Some(view), from, specifier, root);
+            }
+            SourceView::Committed(tree) => tree,
         };
         // This resolver lasts one lookup; its opaque caches are never retained by the engine.
         let fs = CommittedFs::of(Arc::clone(tree));
@@ -467,7 +495,7 @@ fn absent_committed_package_path(path: &Path, tree: &dyn SourceTree) -> bool {
 impl crate::memory::HeapBytes for Sources {
     /// Runs charge the shared catalog once; inventory/export cache aliases do not charge it.
     fn heap_bytes(&self) -> usize {
-        self.0.as_ref().map_or(0, |tree| tree.retained_bytes())
+        self.tree().map_or(0, |tree| tree.retained_bytes())
     }
 }
 

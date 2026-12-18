@@ -2,6 +2,82 @@
 use super::*;
 use std::sync::Mutex;
 
+/// A fresh working view resolves the current config, even for the same importer.
+#[test]
+fn fresh_working_view_reads_edited_config() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let config = root.join("tsconfig.json");
+    let importer = root.join("run.test.tsx");
+    fs::write(&importer, "import '~helper';").unwrap();
+    for file in ["first.ts", "second.ts"] {
+        fs::write(root.join(file), "export const value = 1;").unwrap();
+    }
+
+    for (helper, verbatim) in [("first.ts", true), ("second.ts", false)] {
+        let settings = serde_json::json!({
+            "compilerOptions": {
+                "paths": { "~helper": [format!("./{helper}")] },
+                "verbatimModuleSyntax": verbatim
+            }
+        });
+        fs::write(&config, settings.to_string()).unwrap();
+        let sources = Sources::default();
+        assert_eq!(
+            sources.module_key(&importer, "~helper", &root),
+            format!("file:{helper}")
+        );
+        assert_eq!(
+            sources
+                .clone()
+                .emit_options(&importer, &root)
+                .unwrap()
+                .verbatim,
+            verbatim
+        );
+    }
+}
+
+/// A fresh view charges a larger config even if the prior view accepted the same path.
+#[test]
+fn fresh_working_view_checks_the_current_config_budget() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let importer = root.join("run.test.tsx");
+    fs::write(&importer, "").unwrap();
+    let bases: Vec<_> = (0..32)
+        .map(|index| {
+            let name = format!("base-{index}.json");
+            fs::write(root.join(&name), "{}").unwrap();
+            format!("./{name}")
+        })
+        .collect();
+    let config = root.join("tsconfig.json");
+    let write_config = |bases: &[String]| {
+        let settings = serde_json::json!({
+            "extends": bases,
+            "compilerOptions": { "verbatimModuleSyntax": true }
+        });
+        fs::write(&config, settings.to_string()).unwrap();
+    };
+    write_config(&bases[..31]);
+    let original = Sources::default();
+    assert!(original.emit_options(&importer, &root).unwrap().verbatim);
+
+    write_config(&bases);
+    let fresh = Sources::default();
+    let before = resolve::traversal_refusals();
+    assert!(fresh.emit_options(&importer, &root).is_none());
+    assert_eq!(resolve::traversal_refusals(), before + 1);
+
+    write_config(&bases[..31]);
+    assert!(fresh.emit_options(&importer, &root).unwrap().verbatim);
+}
+
 /// Nuxt metadata and generated aliases come from the pinned catalog despite conflicting host files.
 #[test]
 fn nuxt_generated_config_never_borrows_working_tree_metadata() {

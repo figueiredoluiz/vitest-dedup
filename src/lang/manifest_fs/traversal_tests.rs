@@ -2,6 +2,55 @@
 
 use super::*;
 
+/// Ownership is decided for each importer, even when both files have the same parent.
+#[test]
+fn config_discovery_preserves_each_importers_owner() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let tests = root.join("tests");
+    fs::create_dir(&tests).unwrap();
+    let outer = root.join("outer.ts");
+    let inner = tests.join("inner.ts");
+    for file in [&outer, &inner] {
+        fs::write(file, "export const value = 1;").unwrap();
+    }
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"compilerOptions":{"paths":{"~binding":["./outer.ts"]},"verbatimModuleSyntax":true}}"#,
+    )
+    .unwrap();
+    fs::write(
+        tests.join("tsconfig.json"),
+        r#"{"files":["inner.test.ts"],"compilerOptions":{"paths":{"~binding":["./inner.ts"]}}}"#,
+    )
+    .unwrap();
+    let outer_importer = tests.join("outer.test.ts");
+    let inner_importer = tests.join("inner.test.ts");
+    for file in [&outer_importer, &inner_importer] {
+        fs::write(file, "import '~binding';").unwrap();
+    }
+    let cases = [
+        (&outer_importer, &outer, true),
+        (&inner_importer, &inner, false),
+    ];
+    for order in [cases, [cases[1], cases[0]]] {
+        let mut resolver = ManifestResolver::new(super::super::resolve::options(), |_| {});
+        for (from, expected, verbatim) in order {
+            let result = resolver.resolve_file(from, "~binding", root).unwrap();
+            assert_eq!(
+                result.path().canonicalize().unwrap(),
+                expected.canonicalize().unwrap()
+            );
+            assert_eq!(
+                resolver.emit_options(from, root).unwrap().verbatim,
+                verbatim
+            );
+        }
+    }
+}
+
 /// The same config graph has one admission result, irrespective of prior cache contents.
 #[test]
 fn config_traversal_admission_is_stable_with_a_warm_cache() {
