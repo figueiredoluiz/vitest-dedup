@@ -80,6 +80,7 @@ import { coverageOnHost, rustInventoryCandidates } from './lib/coverage-platform
 import { rustCoverageData } from './lib/coverage-rust-report.mjs'
 import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-run.mjs'
 import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-process.mjs'
+import { checkCoverageFloor } from './lib/coverage-floor.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -111,14 +112,6 @@ const NODE_FLOOR = [22, 5]
 const globSync = fs.globSync
 
 const TARGET_PERCENTAGE = 98 // The owner's bar. Not yet reachable; MINIMUM ratchets toward it.
-
-// Drift allowance, applied to every floor. A Rust toolchain bump changes which lines LLVM
-// considers instrumented, and a Node bump changes its line accounting, so a zero-slack floor
-// would go red on a dependency update rather than on a regression. 0.2pp of the largest module
-// here is about five lines: too small to hide a real regression, large enough to absorb a
-// retooling. If a floor needs more than this, lower the floor by hand with a note -- do not widen
-// the allowance.
-const TOLERANCE_PP = 0.2
 
 // ---------------------------------------------------------------------------------------------
 // THE RATCHET. Line-coverage floors are whole percentages, rounded down from the measurement.
@@ -358,6 +351,7 @@ const JS_MODULES = {
   'scripts/dev/proof-command.mjs': 95,
   'scripts/dev/route-variants.mjs': 95,
   'scripts/check/lib/coverage-platform.mjs': 100,
+  'scripts/check/lib/coverage-floor.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
   'scripts/check/lib/coverage-rust-process.mjs': 100,
@@ -543,32 +537,6 @@ function keepOrRemove(work, what) {
   rmSync(work, { recursive: true, force: true })
 }
 
-/** Compares a measured percentage against its recorded floor, tolerance included. */
-function checkFloor(failures, label, measured, floor) {
-  // Type before floor, and this is the chokepoint every percentage in this file passes through.
-  // `undefined + TOLERANCE_PP` and a NaN percentage both compare `false` against the floor, so a
-  // report that lost a field, or an lcov line that failed to parse into a number, would satisfy
-  // every floor here and the gate would report success over a measurement it never made. That is
-  // the same shape `.github/workflows/ci.yml`'s smoke-test floors carried.
-  if (!Number.isFinite(measured)) {
-    failures.push(
-      `${label}: the measured value is ${JSON.stringify(measured)}, not a number. A floor cannot ` +
-        'be checked against a non-number, and a comparison that silently returns false is a ' +
-        'passing gate over a failed measurement.',
-    )
-    return false
-  }
-  if (measured + TOLERANCE_PP < floor) {
-    failures.push(
-      `${label}: ${measured.toFixed(2)}% is below the recorded floor of ${floor}% ` +
-        `(tolerance ${TOLERANCE_PP}pp). Coverage got worse. Add the tests, or -- if the drop is ` +
-        'justified -- lower the floor in this script with the reason in the commit message.',
-    )
-    return false
-  }
-  return true
-}
-
 // ---------------------------------------------------------------------------------------------
 // Rust
 // ---------------------------------------------------------------------------------------------
@@ -615,7 +583,7 @@ function checkRust(failures) {
         continue
       }
       const percentage = summary.lines?.percent
-      const ok = checkFloor(failures, `rust ${module}`, percentage, floor)
+      const ok = checkCoverageFloor(failures, `rust ${module}`, { measured: percentage, floor })
       console.log(
         `  ${ok ? ' ' : '!'}${pad(pct(percentage), 6)} ${pad(String(floor), 7)} ` +
           `${pad(`${summary.lines?.covered}/${summary.lines?.count}`, 14)}  ${module}`,
@@ -635,7 +603,7 @@ function checkRust(failures) {
     console.log('\nrust totals')
     for (const [kind, floor] of Object.entries(RUST_TOTALS)) {
       const percentage = data.totals[kind]?.percent
-      checkFloor(failures, `rust total ${kind}`, percentage, floor)
+      checkCoverageFloor(failures, `rust total ${kind}`, { measured: percentage, floor })
       console.log(
         `  ${pad(pct(percentage), 6)}% ${kind} (floor ${floor}%, target ${TARGET_PERCENTAGE}%)`,
       )
@@ -771,7 +739,7 @@ function checkJs(failures) {
       }
       totalFound += entry.found
       totalHit += entry.hit
-      const ok = checkFloor(failures, `js ${module}`, entry.percent, floor)
+      const ok = checkCoverageFloor(failures, `js ${module}`, { measured: entry.percent, floor })
       console.log(
         `  ${ok ? ' ' : '!'}${pad(pct(entry.percent), 6)} ${pad(String(floor), 7)} ` +
           `${pad(`${entry.hit}/${entry.found}`, 14)}  ${module}`,
@@ -801,7 +769,7 @@ function checkJs(failures) {
     }
 
     const total = totalFound === 0 ? 0 : (100 * totalHit) / totalFound
-    checkFloor(failures, 'js total', total, JS_TOTAL)
+    checkCoverageFloor(failures, 'js total', { measured: total, floor: JS_TOTAL })
     console.log('\njs totals')
     console.log(
       `  ${total.toFixed(2)}% line over the ${Object.keys(measured).length} measured module(s) ` +
