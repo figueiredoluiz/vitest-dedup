@@ -83,6 +83,7 @@ import { checkCoverageFloor } from './lib/coverage-floor.mjs'
 import { pad, pct } from './lib/coverage-format.mjs'
 import { reportRustModules, reportRustTotals } from './lib/coverage-rust-grade.mjs'
 import { runJsCoverage } from './lib/coverage-js-run.mjs'
+import { parseLcov } from './lib/coverage-js-lcov.mjs'
 import { jsTestSummary } from './lib/coverage-js-summary.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -362,6 +363,7 @@ const JS_MODULES = {
   'scripts/check/lib/coverage-format.mjs': 100,
   'scripts/check/lib/coverage-rust-grade.mjs': 100,
   'scripts/check/lib/coverage-js-run.mjs': 100,
+  'scripts/check/lib/coverage-js-lcov.mjs': 100,
   'scripts/check/lib/coverage-js-summary.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
@@ -591,29 +593,6 @@ function checkRust(failures) {
 // JavaScript
 // ---------------------------------------------------------------------------------------------
 
-/** Parses the subset of lcov that Node's reporter emits: `SF:`, `LF:`, `LH:`. */
-function parseLcov(text) {
-  const files = new Map()
-  let current = null
-  let found = 0
-  let hit = 0
-  for (const line of text.split('\n')) {
-    if (line.startsWith('SF:')) {
-      current = posix(line.slice(3).trim())
-      found = 0
-      hit = 0
-    } else if (line.startsWith('LF:')) {
-      found = Number(line.slice(3))
-    } else if (line.startsWith('LH:')) {
-      hit = Number(line.slice(3))
-    } else if (line.trim() === 'end_of_record' && current !== null) {
-      files.set(current, { found, hit, percent: found === 0 ? 0 : (100 * hit) / found })
-      current = null
-    }
-  }
-  return files
-}
-
 /** Runs the enumerated JS suites and checks line coverage without treating missing files as zero. */
 function checkJs(failures) {
   const work = mkdtempSync(join(tmpdir(), 'vitest-dedup-cov-js-'))
@@ -643,7 +622,7 @@ function checkJs(failures) {
 
     let lcov
     try {
-      lcov = parseLcov(readFileSync(lcovPath, 'utf8'))
+      lcov = parseLcov(readFileSync(lcovPath, 'utf8'), posix)
     } catch (error) {
       throw new Error(
         `Node produced no parseable lcov report at ${lcovPath} (${error.message}). ` +

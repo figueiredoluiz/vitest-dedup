@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { parse } from '@babel/parser'
+import { parseLcov } from './coverage-js-lcov.mjs'
 import { jsTestSummary } from './coverage-js-summary.mjs'
 
 const test = isMainThread ? nodeTest : () => {}
@@ -19,6 +20,7 @@ test('JS summary: the fast suite registers these cases exactly once', () => {
   const command = manifest.scripts['test:check-lib'].split(/\s+/)
   assert.deepEqual(command.slice(0, 2), ['node', '--test'])
   assert.equal(command.filter(path => path === 'scripts/check/lib/coverage-js-summary.test.mjs').length, 1)
+  assert.equal(command.filter(path => path === 'scripts/check/lib/coverage-js-lcov.test.mjs').length, 1)
 })
 
 test('JS summary: distinct fields retain values across prefixes and line endings', () => {
@@ -56,21 +58,36 @@ test('JS summary: an optional field preserves uncertainty without refusing the m
     { pass: 2, fail: 1, skipped: Infinity })
 })
 
-test('JS summary: counts skipped tests in a real spec report', t => {
+/** Build a Node suite and its measured production module in one disposable directory. */
+function createNodeCoverageFixture(t) {
   const directory = fs.mkdtempSync(join(tmpdir(), 'coverage-js-summary-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
-  const fixture = join(directory, 'summary.test.mjs')
-  fs.writeFileSync(fixture, `import test from 'node:test'
-test('first', () => {})
+  const fixtures = {
+    'measured.mjs': 'export const sample = 2\n',
+    'summary.test.mjs': `import assert from 'node:assert/strict'
+import test from 'node:test'
+import { sample } from './measured.mjs'
+test('first', () => assert.equal(sample, 2))
 test('second', () => {})
 test.skip('skipped', () => {})
-`)
+`,
+  }
+  for (const [name, source] of Object.entries(fixtures)) fs.writeFileSync(join(directory, name), source)
+  return directory
+}
+
+test('JS coverage: counts skipped tests and reads line totals from real Node reports', t => {
+  const cwd = createNodeCoverageFixture(t)
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
-  const report = childProcess.execFileSync(process.execPath, ['--test', '--test-reporter=spec', fixture], {
-    encoding: 'utf8', env, timeout: 10000,
-  })
-  assert.deepEqual(jsTestSummary(stripVTControlCharacters(report)), { pass: 2, fail: 0, skipped: 1 })
+  const options = { cwd, encoding: 'utf8', env, timeout: 10000 }
+  const spec = childProcess.execFileSync(process.execPath, ['--test', '--test-reporter=spec', 'summary.test.mjs'], options)
+  const lcov = childProcess.execFileSync(process.execPath, [
+    '--test', '--experimental-test-coverage', '--test-coverage-exclude=**/*.test.mjs',
+    '--test-reporter=lcov', 'summary.test.mjs',
+  ], options)
+  assert.deepEqual(jsTestSummary(stripVTControlCharacters(spec)), { pass: 2, fail: 0, skipped: 1 })
+  assert.deepEqual([...parseLcov(lcov, String)], [['measured.mjs', { found: 1, hit: 1, percent: 100 }]])
 })
 
 /** Build a complete positive coverage report from the controller's existing module policy. */
@@ -157,7 +174,7 @@ async function observeSummary(spec, work) {
     'coverage-rust-process', 'coverage-floor', 'coverage-format', 'coverage-rust-grade']) {
     await import(new URL(`./${name}.mjs`, import.meta.url))
   }
-  const lcov = positiveCoverage()
+  const lcov = spec.lcov ?? positiveCoverage()
   installSummaryContext(spec, work, lcov)
   try { await import(new URL('../check-coverage.mjs', import.meta.url)) }
   catch (cause) { throw new Error('coverage controller import failed', { cause }) }
@@ -231,6 +248,12 @@ const controllerCases = [
   { name: 'missing mandatory summary', log: 'ℹ pass 120\nℹ skip 7', error: diagnostic, reads: ['summary'] },
   { name: 'too little recorded work', log: 'ℹ pass 97\nℹ fail 0\nℹ skip 2', error: 'executed 99 test(s)' },
   {
+    name: 'LCOV report with no closed source record',
+    log: 'ℹ pass 120\nℹ fail 0\nℹ skip 0',
+    lcov: 'end_of_record\nSF:unfinished.mjs\nLF:4\nLH:4',
+    error: 'the lcov report names no files',
+  },
+  {
     name: 'nonzero process with readable report',
     log: 'ℹ pass 120\nℹ fail 0\nℹ skip 0',
     run: { status: 2, stderr: 'owned stderr' },
@@ -263,7 +286,7 @@ const controllerCases = [
     error: 'could not write child log',
   },
 ]
-assert.equal(controllerCases.length, 9)
+assert.equal(controllerCases.length, 10)
 if (isMainThread) for (const spec of controllerCases) {
   test(`JS summary controller: ${spec.name}`, { timeout: 30000 }, t => runSummaryWorker(t, spec))
 } else {
