@@ -92,7 +92,12 @@ function positiveCoverage() {
 /** Read only the two owned reports after loading dependencies; refuse every unexpected read. */
 function installReportReads(reports, work, events) {
   mock.method(fs, 'readFileSync', file => {
-    if (file === join(work, 'js-test.log')) { events.reads.push('summary'); return reports.log }
+    if (file === join(work, 'js-test.log')) {
+      events.reads.push('summary')
+      assert.equal(events.childLogs.length, 1, 'the child log must precede the report read')
+      if (reports.log === undefined) throw new Error('missing spec report')
+      return reports.log
+    }
     if (file === join(work, 'js-cov.lcov')) { events.reads.push('lcov'); return reports.lcov }
     throw new Error('unexpected report read')
   })
@@ -100,10 +105,14 @@ function installReportReads(reports, work, events) {
 }
 
 /** Observe only the filesystem and console effects belonging to this isolated worker. */
-function mockSummaryEffects(work, events) {
+function mockSummaryEffects(work, events, writeError) {
   mock.method(fs, 'mkdtempSync', () => work)
   mock.method(fs, 'globSync', () => [])
-  mock.method(fs, 'writeFileSync', () => {})
+  mock.method(fs, 'writeFileSync', (path, content) => {
+    assert.equal(path, join(work, 'js-child.log'))
+    events.childLogs.push(content)
+    if (writeError) throw new Error(writeError)
+  })
   mock.method(fs, 'rmSync', path => { events.removals.push(path) })
   mock.method(console, 'log', (...args) => { events.logs.push(args.join(' ')) })
   mock.method(console, 'error', (...args) => { events.errors.push(args.join(' ')) })
@@ -111,12 +120,30 @@ function mockSummaryEffects(work, events) {
 
 /** Replace the producer without changing the real entry point's exit. */
 function installSummaryContext(spec, work, lcov) {
-  const events = { children: 0, reads: [], logs: [], errors: [], removals: [] }
-  mockSummaryEffects(work, events)
-  mock.method(childProcess, 'spawnSync', () => {
+  const events = { children: 0, childLogs: [], reads: [], logs: [], errors: [], removals: [] }
+  mockSummaryEffects(work, events, spec.writeError)
+  mock.method(childProcess, 'spawnSync', (executable, argv, options) => {
     events.children++
+    assert.equal(executable, process.execPath)
+    assert.deepEqual(argv.slice(0, 8), [
+      '--test',
+      '--experimental-test-coverage',
+      '--test-coverage-exclude=**/*.test.mjs',
+      '--test-coverage-exclude=**/collection-probe-runner.mjs',
+      '--test-reporter=spec',
+      `--test-reporter-destination=${join(work, 'js-test.log')}`,
+      '--test-reporter=lcov',
+      `--test-reporter-destination=${join(work, 'js-cov.lcov')}`,
+    ])
+    assert.ok(argv.includes('scripts/dev/verify.test.mjs'))
+    assert.deepEqual(options, {
+      cwd: join(import.meta.dirname, '../../..'),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    })
     installReportReads({ log: spec.log, lcov }, work, events)
-    return { status: 0, stdout: 'owned child output', stderr: '' }
+    return { status: 0, stdout: 'owned child output', stderr: '', ...spec.run }
   })
   process.argv = [process.execPath, controller, '--js']
   delete process.env.VITEST_DEDUP_KEEP_COVERAGE_LOG
@@ -137,11 +164,20 @@ async function observeSummary(spec, work) {
   parentPort.postMessage('summary-checked')
 }
 
-/** Check the distinct count, diagnostics and whether grading read the report. */
+/** Verify the captured process output and the report reads that followed it. */
+function assertChildCapture(events, spec) {
+  assert.equal(events.children, 1)
+  assert.deepEqual(events.reads, spec.reads ?? ['summary', 'lcov'])
+  assert.deepEqual(events.childLogs, [spec.childLog ?? 'exit 0\nowned child output'])
+  if (spec.output) {
+    assert.deepEqual(events.removals, [])
+    assert.ok(events.errors.includes(spec.output))
+  }
+}
+
+/** Check the reported count, terminal result and cleanup after grading. */
 function assertSummaryResult(observed, completed, spec) {
   const expected = spec.error ? 1 : 0
-  assert.equal(observed.events.children, 1)
-  assert.deepEqual(observed.events.reads, spec.missing ? ['summary'] : ['summary', 'lcov'])
   const failures = observed.events.errors.filter(line => line.trimStart().startsWith('FAIL:'))
   assert.equal(failures.length, expected)
   if (spec.error) assert.ok(observed.events.errors.some(line => line.includes(spec.error)))
@@ -158,6 +194,7 @@ function assertSummaryExit({ code, observed, completed, failure }, spec) {
   assert.equal(code, spec.error ? 1 : 0)
   assert.ok(observed, 'missing native exit observations')
   assert.equal(observed.code, code)
+  assertChildCapture(observed.events, spec)
   assertSummaryResult(observed, completed, spec)
 }
 
@@ -188,13 +225,45 @@ function runSummaryWorker(t, spec) {
 }
 
 const controllerCases = [
-  { name: 'distinct positive counts', log: 'ℹ pass 120\nℹ fail 0\nℹ skip 7', ran: 127 },
+  { name: 'distinct positive counts in a colored report', log: '\x1b[36mℹ\x1b[0m pass 120\nℹ fail 0\nℹ skip 7', ran: 127 },
   { name: 'optional count reaches the work floor', log: 'ℹ pass 97\nℹ fail 0\nℹ skipped 3', ran: 100 },
   { name: 'reported failures', log: 'ℹ pass 120\nℹ fail 3\nℹ skip 7', error: '3 test(s) failed' },
-  { name: 'missing mandatory summary', log: 'ℹ pass 120\nℹ skip 7', error: diagnostic, missing: true },
+  { name: 'missing mandatory summary', log: 'ℹ pass 120\nℹ skip 7', error: diagnostic, reads: ['summary'] },
   { name: 'too little recorded work', log: 'ℹ pass 97\nℹ fail 0\nℹ skip 2', error: 'executed 99 test(s)' },
+  {
+    name: 'nonzero process with readable report',
+    log: 'ℹ pass 120\nℹ fail 0\nℹ skip 0',
+    run: { status: 2, stderr: 'owned stderr' },
+    childLog: 'exit 2\nowned child output\nowned stderr',
+    output: 'owned child output\nowned stderr',
+    error: '0 test(s) failed during the coverage run (exit 2)',
+  },
+  {
+    name: 'signal with readable report',
+    log: 'ℹ pass 120\nℹ fail 0\nℹ skip 0',
+    run: { status: null, signal: 'SIGTERM' },
+    childLog: 'signal SIGTERM\nowned child output',
+    error: '0 test(s) failed during the coverage run (signal SIGTERM)',
+  },
+  {
+    name: 'launch error with missing spec report',
+    run: { status: null, error: { message: 'launch refused' }, stdout: '', stderr: 'owned launch error' },
+    childLog: 'launch refused\nowned launch error',
+    reads: ['summary'],
+    output: 'owned launch error',
+    error: 'the JS test run produced no report',
+  },
+  {
+    name: 'child log write fails before spec report read',
+    run: { status: 2 },
+    writeError: 'could not write child log',
+    childLog: 'exit 2\nowned child output',
+    reads: [],
+    output: 'owned child output',
+    error: 'could not write child log',
+  },
 ]
-assert.equal(controllerCases.length, 5)
+assert.equal(controllerCases.length, 9)
 if (isMainThread) for (const spec of controllerCases) {
   test(`JS summary controller: ${spec.name}`, { timeout: 30000 }, t => runSummaryWorker(t, spec))
 } else {
