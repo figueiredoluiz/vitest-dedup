@@ -252,6 +252,75 @@ fn tsconfig_self_reference_is_reported_as_incomplete() {
     assert_eq!(counted[0].fix, "repair or regenerate this file");
 }
 
+/// The per-file bound measures the selected inherited text and leaves valid duplicates eligible.
+#[test]
+fn tsconfig_file_size_is_bounded() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/recall/framework-tsconfig-file-read");
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for file in ["tsconfig.json", "helper.ts", "twin.test.ts"] {
+        fs::copy(fixture.join(file), root.join(file)).unwrap();
+    }
+    let mut text = fs::read(fixture.join("settings.json")).unwrap();
+    text.resize(1024 * 1024, b' ');
+    let config = root.join("settings.json");
+    fs::write(&config, &text).unwrap();
+    let args = &["--threshold", "100", "--fail-on-incomplete=reads"];
+    let allowed = run(root, args);
+    assert_eq!(allowed.json["testsAnalyzed"], 2);
+    assert_eq!(allowed.json["unresolvedTests"], 0);
+    assert_eq!(allowed.json["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(allowed.json["findings"][0]["rule"], "duplicate-test");
+    assert_clean(&allowed);
+    assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
+
+    text.push(b' ');
+    fs::write(config, text).unwrap();
+    let refused = run(root, args);
+    assert_eq!(refused.json["testsAnalyzed"], 2);
+    assert_eq!(refused.json["unresolvedTests"], 0);
+    let entries = prerequisites(&refused);
+    assert_eq!(entries.len(), 1, "size refusal: {:?}", refused.json);
+    assert_eq!(entries[0]["kind"], "tsconfig-unreadable");
+    assert_eq!(entries[0]["path"], "settings.json");
+    assert_eq!(entries[0]["fix"], "reduce this file to 1 MiB or less");
+    assert!(refused.stdout.contains("Reduce this file to 1 MiB or less"));
+    assert_eq!(entries[0]["unresolvedImports"], 2);
+    assert_eq!(refused.json["findings"].as_array().unwrap().len(), 0);
+    assert_eq!(refused.json["incomplete"], true);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+}
+
+/// A size refusal during TSX emission reports configuration without inventing failed imports.
+#[test]
+fn tsconfig_file_size_without_project_imports() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "only.test.tsx",
+        "import {test} from 'vitest'\ntest('only', () => {})\n",
+    );
+    let mut text = b"{}".to_vec();
+    text.resize(1024 * 1024 + 1, b' ');
+    fs::write(root.join("tsconfig.json"), text).unwrap();
+    let refused = run(root, &["--fail-on-incomplete=reads"]);
+    assert_eq!(refused.json["testsAnalyzed"], 1);
+    assert_eq!(refused.json["unresolvedTests"], 0);
+    let entries = prerequisites(&refused);
+    assert_eq!(
+        entries.len(),
+        1,
+        "emission size refusal: {:?}",
+        refused.json
+    );
+    assert_eq!(entries[0]["kind"], "tsconfig-unreadable");
+    assert_eq!(entries[0]["path"], "tsconfig.json");
+    assert_eq!(entries[0]["unresolvedImports"], 0);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+}
+
 /// A distinct, readable reference retains the duplicate pair under strict reads.
 #[test]
 fn valid_tsconfig_reference_retains_duplicate_findings() {
