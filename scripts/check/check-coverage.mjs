@@ -69,8 +69,7 @@
 //   - no production source file is unaccounted for -- every file matched by the scope globs must
 //     either carry a floor or be named in `JS_NOT_MEASURED` with a reason. A new file cannot
 //     arrive uncovered and unnoticed.
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -83,6 +82,7 @@ import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-pro
 import { checkCoverageFloor } from './lib/coverage-floor.mjs'
 import { pad, pct } from './lib/coverage-format.mjs'
 import { reportRustModules, reportRustTotals } from './lib/coverage-rust-grade.mjs'
+import { runJsCoverage } from './lib/coverage-js-run.mjs'
 import { jsTestSummary } from './lib/coverage-js-summary.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -361,6 +361,7 @@ const JS_MODULES = {
   'scripts/check/lib/coverage-floor.mjs': 100,
   'scripts/check/lib/coverage-format.mjs': 100,
   'scripts/check/lib/coverage-rust-grade.mjs': 100,
+  'scripts/check/lib/coverage-js-run.mjs': 100,
   'scripts/check/lib/coverage-js-summary.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
@@ -617,51 +618,15 @@ function parseLcov(text) {
 function checkJs(failures) {
   const work = mkdtempSync(join(tmpdir(), 'vitest-dedup-cov-js-'))
   const lcovPath = join(work, 'js-cov.lcov')
-  const testLogPath = join(work, 'js-test.log')
-  const childLogPath = join(work, 'js-child.log')
   const initialFailures = failures.length
   let passed = false
-  let testLog = ''
-  let childResult = ''
-  let childOutput = ''
+  const capture = { testLog: '', childResult: '', childOutput: '' }
   try {
-    const argv = [
-      '--test',
-      '--experimental-test-coverage',
-      // Only production sources carry floors; the suites themselves are measured by
-      // `check-duplication.mjs`'s `js-tests` scope, not by this one.
-      '--test-coverage-exclude=**/*.test.mjs',
-      // A spawned Vitest worker loads the collection probe's runner, and its coverage can land
-      // in this run's report on a CI runner even though no suite imports the file here
-      // (`lib/collection-oracle.mjs` strips the propagating variable). Excluding it keeps the
-      // report a function of THIS process's suites, so the JS_NOT_MEASURED entry below stays
-      // true on every host and every run.
-      '--test-coverage-exclude=**/collection-probe-runner.mjs',
-      '--test-reporter=spec',
-      `--test-reporter-destination=${testLogPath}`,
-      '--test-reporter=lcov',
-      `--test-reporter-destination=${lcovPath}`,
-      ...JS_TEST_FILES,
-    ]
-    const run = spawnSync(process.execPath, argv, {
-      cwd: ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024,
-    })
-    childResult = run.error?.message ?? (run.signal ? `signal ${run.signal}` : `exit ${run.status}`)
-    childOutput = [run.stdout, run.stderr].filter(Boolean).join('\n')
-    writeFileSync(childLogPath, `${childResult}\n${childOutput}`)
-
-    try {
-      testLog = stripVTControlCharacters(readFileSync(testLogPath, 'utf8'))
-    } catch {
-      throw new Error(`the JS test run produced no report at ${testLogPath}`)
-    }
-    const { pass, fail, skipped } = jsTestSummary(testLog)
-    if (run.error || run.status !== 0 || fail > 0) {
+    const childFailed = runJsCoverage({ root: ROOT, testFiles: JS_TEST_FILES, work, lcovPath }, capture)
+    const { pass, fail, skipped } = jsTestSummary(capture.testLog)
+    if (childFailed || fail > 0) {
       failures.push(
-        `js: ${fail} test(s) failed during the coverage run (${childResult}). Coverage measured ` +
+        `js: ${fail} test(s) failed during the coverage run (${capture.childResult}). Coverage measured ` +
           'against a failing suite is not a measurement.',
       )
     }
@@ -754,6 +719,7 @@ function checkJs(failures) {
     if (passed) {
       keepOrRemove(work, `JS coverage diagnostics in ${work}`)
     } else {
+      const { testLog, childResult, childOutput } = capture
       console.error(`JS coverage diagnostics kept in ${work}`)
       if (childResult) console.error(`Node test process: ${childResult}`)
       const failureSummary = /^✖ failing tests:/m.exec(testLog)
