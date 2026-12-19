@@ -83,6 +83,7 @@ import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-pro
 import { checkCoverageFloor } from './lib/coverage-floor.mjs'
 import { pad, pct } from './lib/coverage-format.mjs'
 import { reportRustModules, reportRustTotals } from './lib/coverage-rust-grade.mjs'
+import { jsTestSummary } from './lib/coverage-js-summary.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -360,6 +361,7 @@ const JS_MODULES = {
   'scripts/check/lib/coverage-floor.mjs': 100,
   'scripts/check/lib/coverage-format.mjs': 100,
   'scripts/check/lib/coverage-rust-grade.mjs': 100,
+  'scripts/check/lib/coverage-js-summary.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
   'scripts/check/lib/coverage-rust-process.mjs': 100,
@@ -656,13 +658,7 @@ function checkJs(failures) {
     } catch {
       throw new Error(`the JS test run produced no report at ${testLogPath}`)
     }
-    const read = (label) => Number(testLog.match(new RegExp(`^. ${label} (\\d+)$`, 'm'))?.[1] ?? NaN)
-    const pass = read('pass')
-    const fail = read('fail')
-    const skipped = read('skip')
-    if (!Number.isFinite(pass) || !Number.isFinite(fail)) {
-      throw new Error('could not read a pass/fail summary from the JS coverage run')
-    }
+    const { pass, fail, skipped } = jsTestSummary(testLog)
     if (run.error || run.status !== 0 || fail > 0) {
       failures.push(
         `js: ${fail} test(s) failed during the coverage run (${childResult}). Coverage measured ` +
