@@ -82,7 +82,7 @@ import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-ru
 import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-process.mjs'
 import { checkCoverageFloor } from './lib/coverage-floor.mjs'
 import { pad, pct } from './lib/coverage-format.mjs'
-import { reportRustModules } from './lib/coverage-rust-grade.mjs'
+import { reportRustModules, reportRustTotals } from './lib/coverage-rust-grade.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -119,7 +119,11 @@ const TARGET_PERCENTAGE = 98 // The owner's bar. Not yet reachable; MINIMUM ratc
 // THE RATCHET. Line-coverage floors are whole percentages, rounded down from the measurement.
 // To tighten: raise one number.
 // ---------------------------------------------------------------------------------------------
-const RUST_TOTALS = { lines: 96, regions: 96, functions: 95 }
+const RUST_TOTALS = [
+  { kind: 'lines', floor: 96, read: totals => totals.lines?.percent },
+  { kind: 'regions', floor: 96, read: totals => totals.regions?.percent },
+  { kind: 'functions', floor: 95, read: totals => totals.functions?.percent },
+]
 const RUST_MIN_TESTS = 600 // Work-performed floor, not the current suite size.
 const RUST_MIN_INSTRUMENTED_LINES = 12_000 // Minimum instrumented source population.
 
@@ -572,15 +576,9 @@ function checkRust(failures) {
     )
 
     reportRustModules(failures, { measured, modules: RUST_MODULES })
-    console.log('\nrust totals')
-    for (const [kind, floor] of Object.entries(RUST_TOTALS)) {
-      const percentage = data.totals[kind]?.percent
-      checkCoverageFloor(failures, `rust total ${kind}`, { measured: percentage, floor })
-      console.log(
-        `  ${pad(pct(percentage), 6)}% ${kind} (floor ${floor}%, target ${TARGET_PERCENTAGE}%)`,
-      )
-    }
-    console.log(`  ${ran} tests executed`)
+    reportRustTotals(failures, {
+      totals: data.totals, policy: RUST_TOTALS, target: TARGET_PERCENTAGE, ran,
+    })
   } finally {
     keepOrRemove(work, `cargo llvm-cov output at ${logPath}, report at ${reportPath}`)
   }

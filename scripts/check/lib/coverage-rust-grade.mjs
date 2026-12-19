@@ -42,3 +42,16 @@ export function reportRustModules(failures, { measured, modules }) {
   }
   checkUnbudgetedModules(failures, { measured, modules })
 }
+
+/** Grade each configured total through its trusted selector before printing its existing row. */
+export function reportRustTotals(failures, { totals, policy, target, ran }) {
+  console.log('\nrust totals')
+  for (const { kind, floor, read } of policy) {
+    const percentage = read(totals)
+    checkCoverageFloor(failures, `rust total ${kind}`, { measured: percentage, floor })
+    console.log(
+      `  ${pad(pct(percentage), 6)}% ${kind} (floor ${floor}%, target ${target}%)`,
+    )
+  }
+  console.log(`  ${ran} tests executed`)
+}
