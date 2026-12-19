@@ -5,7 +5,7 @@ use oxc_resolver::{ResolveError, ResolveOptions, Resolver, TsconfigDiscovery};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Extensions of the source files a project import may name.
 pub(super) const EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -40,7 +40,19 @@ pub fn resolve(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf> {
 /// file), resolved as [`resolve`] does; `None` for a package, a file under `node_modules` or one
 /// outside `root`.
 pub fn resolve_file(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf> {
-    let resolved = lookup(|resolver| resolver.resolve_file(from, specifier, root));
+    resolve_file_in_view(None, from, specifier, root)
+}
+
+/// Resolve a working import with the cache identity of its source view.
+pub(super) fn resolve_file_in_view(
+    view: Option<&Arc<()>>,
+    from: &Path,
+    specifier: &str,
+    root: &Path,
+) -> Option<PathBuf> {
+    let resolved = lookup(view, |resolver| {
+        resolver.resolve_file(from, specifier, root)
+    });
     if let Err(error) = &resolved {
         record_gap(from, specifier, error);
     }
@@ -57,17 +69,18 @@ pub fn resolve_file(from: &Path, specifier: &str, root: &Path) -> Option<PathBuf
 }
 
 /// Import emission settings selected for working source, absent when the lookup failed.
-pub(super) fn emit_options(from: &Path, root: &Path) -> Option<super::EmitOptions> {
-    lookup(|resolver| resolver.emit_options(from, root)).ok()
+pub(super) fn emit_options(view: &Arc<()>, from: &Path, root: &Path) -> Option<super::EmitOptions> {
+    lookup(Some(view), |resolver| resolver.emit_options(from, root)).ok()
 }
 
 /// Whether an explicit working-tree tsconfig resolves under the project metadata policy.
-pub(super) fn validate_tsconfig(path: &Path) -> bool {
-    lookup(|resolver| resolver.validate_tsconfig(path)).is_ok()
+pub(super) fn validate_tsconfig(view: &Arc<()>, path: &Path) -> bool {
+    lookup(Some(view), |resolver| resolver.validate_tsconfig(path)).is_ok()
 }
 
 /// Serialize working resolution, including cache scope changes and config budget reporting.
 fn lookup<T>(
+    view: Option<&Arc<()>>,
     read: impl FnOnce(&mut ManifestResolver) -> Result<T, LookupError>,
 ) -> Result<T, LookupError> {
     static RESOLVER: LazyLock<Mutex<ManifestResolver>> =
@@ -75,6 +88,7 @@ fn lookup<T>(
     let mut resolver = RESOLVER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    resolver.select_view(view);
     read(&mut resolver)
 }
 

@@ -32,6 +32,7 @@ struct LookupScope {
 pub(super) struct ManifestResolver {
     resolver: ResolverGeneric<ManifestFileSystem>,
     fs: ManifestFileSystem,
+    view: Option<Arc<()>>,
     scope: Option<LookupScope>,
     on_refusal: fn(ReadRefusal<'_>),
 }
@@ -43,8 +44,23 @@ impl ManifestResolver {
         Self {
             resolver: ResolverGeneric::new_with_file_system(fs.clone(), options),
             fs,
+            view: None,
             scope: None,
             on_refusal,
+        }
+    }
+
+    /// Retain only the active source view's cache, even when the next view uses the same path.
+    pub(super) fn select_view(&mut self, view: Option<&Arc<()>>) {
+        let same_view = match (&self.view, view) {
+            (None, None) => true,
+            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+            _ => false,
+        };
+        if !same_view {
+            self.resolver.clear_cache();
+            self.scope = None;
+            self.view = view.cloned();
         }
     }
 

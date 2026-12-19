@@ -83,6 +83,48 @@ fn package_discovery_admits_manifest_bytes_at_the_limit_and_retries() {
     assert_discovered(&mut cold, root, &importer);
 }
 
+/// Sharing preset packages with another importer cannot lower the discovery charge.
+#[test]
+fn package_discovery_charges_shared_presets_for_each_importer() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let config = root.join("tsconfig.json");
+    package_graph(root, &config);
+    let overflow = root.join("node_modules/overflow");
+    fs::create_dir(&overflow).unwrap();
+    let overflow_manifest = overflow.join("package.json");
+    fs::write(&overflow_manifest, r#"{"exports":"./tsconfig.json"}"#).unwrap();
+    fs::write(overflow.join("tsconfig.json"), "{}").unwrap();
+
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+    settings["extends"]
+        .as_array_mut()
+        .unwrap()
+        .push("overflow".into());
+    fs::write(nested.join("tsconfig.json"), settings.to_string()).unwrap();
+
+    let healthy = root.join("healthy.test.ts");
+    let excessive = nested.join("excessive.test.ts");
+    for from in [&healthy, &excessive] {
+        fs::write(from, "import '~/helper';").unwrap();
+    }
+    for warm in [false, true] {
+        let mut resolver = ManifestResolver::new(super::super::resolve::options(), |_| {});
+        if warm {
+            assert_discovered(&mut resolver, root, &healthy);
+        }
+        assert!(matches!(
+            resolver.resolve_file(&excessive, "~/helper", root),
+            Err(LookupError::ConfigLimit(path))
+                if path.canonicalize().unwrap() == overflow_manifest.canonicalize().unwrap()
+        ));
+        assert_discovered(&mut resolver, root, &healthy);
+    }
+}
+
 /// A failed config must not prepay the manifests for a repaired graph at the same path.
 #[test]
 fn package_discovery_retries_native_errors_with_the_full_manifest_charge() {
