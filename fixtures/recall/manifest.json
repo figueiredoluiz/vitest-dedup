@@ -6030,6 +6030,26 @@
       ]
     },
     {
+      "name": "framework-tsconfig-file-read",
+      "path": "framework-tsconfig-file-read",
+      "rule": "duplicate-test",
+      "role": "positive",
+      "origin": "synthetic",
+      "verdict": "generated",
+      "classifiedAt": "2026-12-16",
+      "expectedTests": 2,
+      "expectedIncomplete": false,
+      "expectedUnresolved": 0,
+      "expectedFindings": [
+        {
+          "rule": "duplicate-test",
+          "severity": "error",
+          "titles": ["doubles a number through an extensionless import", "doubles a number through an explicit import"]
+        }
+      ],
+      "expectedAbsent": []
+    },
+    {
       "name": "framework-tsconfig-extends-outside-root",
       "path": "framework-tsconfig-extends-outside-root/app",
       "rule": "duplicate-test",

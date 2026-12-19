@@ -10,8 +10,8 @@ use crate::lang::{
     take_package_gaps, take_recorded_tsconfig_gaps, ResolutionGaps, TsconfigGap, TsconfigGapDetails,
 };
 use crate::model::{
-    MissingPrerequisite, PrerequisiteKind, TSCONFIG_SELF_REFERENCE_FIX, TSCONFIG_TRAVERSAL_FIX,
-    TSCONFIG_UNREADABLE_FIX,
+    MissingPrerequisite, PrerequisiteKind, TSCONFIG_FILE_SIZE_FIX, TSCONFIG_SELF_REFERENCE_FIX,
+    TSCONFIG_TRAVERSAL_FIX, TSCONFIG_UNREADABLE_FIX,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -109,12 +109,17 @@ fn assess_gaps<'a>(
     missing
 }
 
-/// An observed traversal refusal owns the repair when several lookups named the same config.
+/// Prefer reportable read limits when several lookups named the same config.
 fn unreadable_config_fix(details: TsconfigGapDetails) -> &'static str {
-    match (details.traversal_limited, details.self_reference) {
-        (true, _) => TSCONFIG_TRAVERSAL_FIX,
-        (false, true) => TSCONFIG_SELF_REFERENCE_FIX,
-        (false, false) => TSCONFIG_UNREADABLE_FIX,
+    match (
+        details.traversal_limited,
+        details.file_too_large,
+        details.self_reference,
+    ) {
+        (true, _, _) => TSCONFIG_TRAVERSAL_FIX,
+        (false, true, _) => TSCONFIG_FILE_SIZE_FIX,
+        (false, false, true) => TSCONFIG_SELF_REFERENCE_FIX,
+        (false, false, false) => TSCONFIG_UNREADABLE_FIX,
     }
 }
 

@@ -1949,6 +1949,8 @@ pub enum PrerequisiteKind {
 pub(crate) const TSCONFIG_SELF_REFERENCE_FIX: &str = "remove the entry that references this file";
 /// How to repair a configuration that exceeds the graph read allowance.
 pub(crate) const TSCONFIG_TRAVERSAL_FIX: &str = "reduce the TypeScript configuration graph";
+/// How to repair a configuration that exceeds the per-file read allowance.
+pub(crate) const TSCONFIG_FILE_SIZE_FIX: &str = "reduce this file to 1 MiB or less";
 /// How to repair an unusable configuration when a more specific fix is unknown.
 pub(crate) const TSCONFIG_UNREADABLE_FIX: &str = "repair or regenerate this file";
 
@@ -1987,8 +1989,11 @@ impl MissingPrerequisite {
             );
         }
         let advice = match (self.kind, self.fix.as_str()) {
-            (PrerequisiteKind::TsconfigUnreadable, TSCONFIG_SELF_REFERENCE_FIX) => {
-                format!("{}.", capitalize_first(TSCONFIG_SELF_REFERENCE_FIX))
+            (
+                PrerequisiteKind::TsconfigUnreadable,
+                fix @ (TSCONFIG_SELF_REFERENCE_FIX | TSCONFIG_FILE_SIZE_FIX),
+            ) => {
+                format!("{}.", capitalize_first(fix))
             }
             (PrerequisiteKind::TsconfigUnreadable, _) => {
                 format!("{}.", capitalize_first(TSCONFIG_UNREADABLE_FIX))

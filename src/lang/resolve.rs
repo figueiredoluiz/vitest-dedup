@@ -97,7 +97,7 @@ thread_local! {
     /// refused: what the file imports from that package is unknown.
     static MANIFEST_REFUSED: Cell<usize> = const { Cell::new(0) };
 
-    /// Incremented for each traversal refusal observed during this thread's working lookups.
+    /// Incremented for each config read-limit refusal on this thread.
     static TRAVERSAL_REFUSED: Cell<usize> = const { Cell::new(0) };
 
     /// Incremented on the analyzing thread when a resolution leaves the analysis root through
@@ -179,19 +179,21 @@ fn record_refusal(refusal: ReadRefusal<'_>) {
         ReadRefusal::Manifest => {
             MANIFEST_REFUSED.with(|count| count.set(count.get() + 1));
         }
-        ReadRefusal::Traversal(path) => {
+        ReadRefusal::Config { path, file_limited } => {
             TRAVERSAL_REFUSED.with(|count| count.set(count.get() + 1));
-            TSCONFIG_GAPS
+            let mut gaps = TSCONFIG_GAPS
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let details = gaps
                 .entry(TsconfigGap::Unreadable(path.to_owned()))
-                .or_default()
-                .traversal_limited = true;
+                .or_default();
+            details.traversal_limited |= !file_limited;
+            details.file_too_large |= file_limited;
         }
     }
 }
 
-/// Count traversal refusals so callers can distinguish an incomplete lookup from a miss.
+/// Count config read-limit refusals so callers can distinguish an incomplete lookup from a miss.
 pub(crate) fn traversal_refusals() -> usize {
     TRAVERSAL_REFUSED.with(Cell::get)
 }
@@ -261,6 +263,7 @@ pub(crate) struct TsconfigGapDetails {
     pub(crate) unresolved_imports: usize,
     pub(crate) self_reference: bool,
     pub(crate) traversal_limited: bool,
+    pub(crate) file_too_large: bool,
 }
 
 /// Process-wide on purpose: resolution runs on the extraction's scoped threads and the shell

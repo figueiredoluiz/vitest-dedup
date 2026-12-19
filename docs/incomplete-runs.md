@@ -62,6 +62,7 @@ a `fix` and `unresolvedImports`, and the terminal and HTML banners print it as a
 | `tsconfig-extends` | A tsconfig's `extends` target does not exist. Nothing under that tsconfig then resolves, relative imports included. | `nuxt prepare` for a path under `.nuxt` in a project with a `nuxt.config.*` or a `nuxt` dependency; the install command for a package target; otherwise `generate or restore this file`. |
 | `tsconfig-unreadable` | The target is invalid or Nuxt fallback needs a generated target that cannot be read. An empty file or one holding only comments loads as an empty config. | `repair or regenerate this file` |
 | `tsconfig-unreadable` | A tsconfig directly references itself. | `remove the entry that references this file` |
+| `tsconfig-unreadable` | A working-tree TypeScript configuration file exceeds the per-file allowance of 1 MiB. | `reduce this file to 1 MiB or less` |
 | `tsconfig-unreadable` | Configuration loading reaches the aggregate allowance of 32 reads or 8 MiB. | `reduce the TypeScript configuration graph` |
 | `tsconfig-unreadable` | A working-tree configuration discovery operation reaches its separate allowance of 64 package manifest read attempts or 8 MiB of package manifest text. | `reduce the TypeScript configuration graph` |
 | `node-modules` | A project's `package.json` lists dependencies, and an import of a package from a file in that project could not be resolved, where `node_modules` is missing or empty in that file's directory and in every parent directory. One entry per such project directory, with its own `path` (relative to the analyzed root, such as `packages/web/node_modules`), count and install command. `vitest`, `node:` and Node core module imports do not count, nor do imports spelled as something other than a package (relative and absolute paths, `#` imports, `~/` and `@/` aliases, URLs, drive paths). An alias written like a package (`@app/missing`) cannot be told apart by its spelling and does count. | `pnpm install`, `bun install`, `yarn install` or `npm ci` for the nearest `pnpm-lock.yaml`, `bun.lock`/`bun.lockb`, `yarn.lock` or `package-lock.json`; otherwise `install the dependencies`. |
@@ -81,6 +82,10 @@ config text across discovery, inheritance, and references. The report names the 
 when the allowance runs out. Strict reads and strict limits both fail on this refusal. A refusal
 while selecting emission options can have zero unresolved imports. When separate lookups report
 the same configuration for different reasons, the traversal refusal determines the repair advice.
+
+Each selected working-tree TypeScript configuration file is also limited to 1 MiB. This
+includes files loaded through inheritance, references, and Nuxt's generated configuration.
+A file-size refusal triggers strict reads and can be reported with zero unresolved imports.
 
 Tsconfig detection relies on what the resolver reports. Automatic discovery skips ordinary I/O
 failures in existing user-config graphs (invalid UTF-8, no read permission), including generated
