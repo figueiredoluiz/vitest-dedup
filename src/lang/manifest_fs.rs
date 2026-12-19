@@ -19,7 +19,7 @@ pub(super) enum LookupError {
 /// A refused metadata read recorded independently of the selected resolver error.
 pub(super) enum ReadRefusal<'a> {
     Manifest,
-    Traversal(&'a Path),
+    Config { path: &'a Path, file_limited: bool },
 }
 
 /// Cache identity for resolving imports or emission options, or validating an explicit config.
@@ -119,7 +119,10 @@ impl ManifestResolver {
         let refusal = match (reads.config_refusal, reads.manifest_refusal) {
             (Some(path), _) => {
                 // Count the failed import in the config report even when both limits fired.
-                (self.on_refusal)(ReadRefusal::Traversal(&path));
+                (self.on_refusal)(ReadRefusal::Config {
+                    path: &path,
+                    file_limited: reads.config_file_limited,
+                });
                 LookupError::ConfigLimit(path)
             }
             (None, Some(path)) => LookupError::Resolver(ResolveError::InvalidPackageConfig(path)),
@@ -185,6 +188,7 @@ struct MetadataReads {
     discovery_failed: bool,
     manifest_refusal: Option<PathBuf>,
     config_refusal: Option<PathBuf>,
+    config_file_limited: bool,
 }
 
 impl Default for MetadataReads {
@@ -196,6 +200,7 @@ impl Default for MetadataReads {
             discovery_failed: false,
             manifest_refusal: None,
             config_refusal: None,
+            config_file_limited: false,
         }
     }
 }
@@ -249,25 +254,33 @@ impl MetadataReads {
         }
         self.config_reads_left -= 1;
         let is_manifest = path.file_name().is_some_and(|name| name == "package.json");
-        let (limit, description) = if is_manifest {
-            (
-                self.config_bytes_left.min(crate::package_json::MAX_BYTES),
-                "package manifest",
-            )
+        let (file_limit, description) = if is_manifest {
+            (crate::package_json::MAX_BYTES, "package manifest")
         } else {
-            (self.config_bytes_left, "TypeScript config")
+            (crate::config::MAX_CONFIG_FILE_BYTES, "TypeScript config")
         };
+        let limit = self.config_bytes_left.min(file_limit);
         let mut bytes = Vec::new();
         let read = crate::package_json::read_regular_bytes(path, limit, description, &mut bytes);
-        let hit_budget = limit == self.config_bytes_left
-            && read
-                .as_ref()
-                .is_err_and(|error| error.kind() == io::ErrorKind::FileTooLarge);
+        let size_error = read
+            .as_ref()
+            .err()
+            .filter(|error| error.kind() == io::ErrorKind::FileTooLarge);
+        let hit_budget = size_error.is_some_and(|error| {
+            limit == self.config_bytes_left
+                || (!is_manifest
+                    && crate::package_json::refused_size(error)
+                        .is_some_and(|size| size > self.config_bytes_left))
+        });
         self.config_bytes_left = self.config_bytes_left.saturating_sub(bytes.len() as u64);
         if hit_budget {
             if is_manifest && limit == crate::package_json::MAX_BYTES {
                 self.manifest_refusal.get_or_insert_with(|| path.to_owned());
             }
+            return self.exhausted(path);
+        }
+        if !is_manifest && size_error.is_some() {
+            self.config_file_limited = true;
             return self.exhausted(path);
         }
         let text = read.and_then(|()| FileSystemOs::validate_string(bytes));

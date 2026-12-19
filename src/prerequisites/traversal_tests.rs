@@ -9,16 +9,21 @@ fn traversal_cause_survives_grouped_config_errors() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
     let config = TsconfigGap::Unreadable(root.join("tsconfig.json"));
-    for (self_reference, traversal_limited, expected_fix) in [
-        (false, false, TSCONFIG_UNREADABLE_FIX),
-        (true, false, TSCONFIG_SELF_REFERENCE_FIX),
-        (false, true, TSCONFIG_TRAVERSAL_FIX),
-        (true, true, TSCONFIG_TRAVERSAL_FIX),
+    for (self_reference, file_too_large, traversal_limited, expected_fix) in [
+        (false, false, false, TSCONFIG_UNREADABLE_FIX),
+        (true, false, false, TSCONFIG_SELF_REFERENCE_FIX),
+        (false, true, false, TSCONFIG_FILE_SIZE_FIX),
+        (true, true, false, TSCONFIG_FILE_SIZE_FIX),
+        (false, false, true, TSCONFIG_TRAVERSAL_FIX),
+        (true, false, true, TSCONFIG_TRAVERSAL_FIX),
+        (false, true, true, TSCONFIG_TRAVERSAL_FIX),
+        (true, true, true, TSCONFIG_TRAVERSAL_FIX),
     ] {
         let details = TsconfigGapDetails {
             unresolved_imports: 2,
             self_reference,
             traversal_limited,
+            file_too_large,
         };
         let causes = IncompleteCauses {
             missing_prerequisites: assess_gaps(

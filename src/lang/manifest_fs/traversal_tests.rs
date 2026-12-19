@@ -220,6 +220,37 @@ fn config_traversal_byte_ceilings_report_independent_refusals() {
     assert_eq!(reads.config_refusal, None);
 }
 
+/// A size-only refusal carries the file repair, and a proven graph refusal keeps priority.
+#[test]
+fn config_file_size_preserves_the_graph_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let cap = crate::config::MAX_CONFIG_FILE_BYTES;
+    let mut text = b"{}".to_vec();
+    text.resize(cap as usize + 1, b' ');
+    std::fs::write(&path, text).unwrap();
+    for (remaining, file_limited) in [(cap - 1, false), (cap, false), (cap + 1, true)] {
+        let mut reads = MetadataReads {
+            config_bytes_left: remaining,
+            ..MetadataReads::default()
+        };
+        assert_eq!(
+            reads.read_config(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(reads.config_refusal.as_ref(), Some(&path));
+        assert_eq!(reads.config_file_limited, file_limited);
+        assert_eq!(reads.manifest_refusal, None);
+    }
+    let mut resolver = ManifestResolver::new(ResolveOptions::default(), |_| {});
+    assert!(matches!(
+        resolver.validate_tsconfig(&path),
+        Err(LookupError::ConfigLimit(refused)) if refused == path
+    ));
+    std::fs::write(&path, "{}").unwrap();
+    resolver.validate_tsconfig(&path).unwrap();
+}
+
 /// A refused lookup preserves the spelling of an importer that cannot be canonicalized.
 #[test]
 fn config_traversal_preserves_uncanonicalized_importer_identity() {
@@ -259,8 +290,9 @@ fn config_traversal_reports_both_metadata_refusals() {
         let mut resolver = ManifestResolver::new(ResolveOptions::default(), |refusal| {
             let index = match refusal {
                 ReadRefusal::Manifest => 0,
-                ReadRefusal::Traversal(path) => {
+                ReadRefusal::Config { path, file_limited } => {
                     assert_eq!(path, Path::new("reached.json"));
+                    assert!(!file_limited);
                     1
                 }
             };
