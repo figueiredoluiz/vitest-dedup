@@ -7,7 +7,7 @@ function count(match) {
 export function jsTestSummary(testLog) {
   const pass = count(testLog.match(/^. pass (\d+)$/m))
   const fail = count(testLog.match(/^. fail (\d+)$/m))
-  const skipped = count(testLog.match(/^. skip (\d+)$/m))
+  const skipped = count(testLog.match(/^. skip(?:ped)? (\d+)$/m))
   if (!Number.isFinite(pass) || !Number.isFinite(fail)) {
     throw new Error('could not read a pass/fail summary from the JS coverage run')
   }
