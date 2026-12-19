@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { parse } from '@babel/parser'
 import { jsTestSummary } from './coverage-js-summary.mjs'
@@ -32,7 +33,7 @@ test('JS summary: distinct fields retain values across prefixes and line endings
 })
 
 test('JS summary: first whole-line matches win and leading zeros retain numeric conversion', () => {
-  const log = 'ℹ pass 0012\nℹ fail 03\nℹ skip 004\nℹ pass 99\nℹ fail 99\nℹ skip 99'
+  const log = 'ℹ pass 0012\nℹ fail 03\nℹ skip 004\nℹ pass 99\nℹ fail 99\nℹ skipped 99'
   assert.deepEqual(jsTestSummary(log), { pass: 12, fail: 3, skipped: 4 })
 })
 
@@ -46,13 +47,30 @@ test('JS summary: absent, malformed and overflowing mandatory fields retain the 
 })
 
 test('JS summary: an optional field preserves uncertainty without refusing the mandatory counts', () => {
-  const cases = ['', '\nℹ skip text', '\nℹ skip -1', '\nℹ skipped 4']
+  const cases = ['', '\nℹ skip text', '\nℹ skip -1', '\nℹ skipped 4 suffix']
   assert.equal(cases.length, 4)
   for (const suffix of cases) {
     assert.deepEqual(jsTestSummary('ℹ pass 2\nℹ fail 1' + suffix), { pass: 2, fail: 1, skipped: NaN })
   }
   assert.deepEqual(jsTestSummary('ℹ pass 2\nℹ fail 1\nℹ skip ' + '9'.repeat(400)),
     { pass: 2, fail: 1, skipped: Infinity })
+})
+
+test('JS summary: counts skipped tests in a real spec report', t => {
+  const directory = fs.mkdtempSync(join(tmpdir(), 'coverage-js-summary-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const fixture = join(directory, 'summary.test.mjs')
+  fs.writeFileSync(fixture, `import test from 'node:test'
+test('first', () => {})
+test('second', () => {})
+test.skip('skipped', () => {})
+`)
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const report = childProcess.execFileSync(process.execPath, ['--test', '--test-reporter=spec', fixture], {
+    encoding: 'utf8', env, timeout: 10000,
+  })
+  assert.deepEqual(jsTestSummary(stripVTControlCharacters(report)), { pass: 2, fail: 0, skipped: 1 })
 })
 
 /** Build a complete positive coverage report from the controller's existing module policy. */
@@ -171,7 +189,7 @@ function runSummaryWorker(t, spec) {
 
 const controllerCases = [
   { name: 'distinct positive counts', log: 'ℹ pass 120\nℹ fail 0\nℹ skip 7', ran: 127 },
-  { name: 'optional count reaches the work floor', log: 'ℹ pass 97\nℹ fail 0\nℹ skip 3', ran: 100 },
+  { name: 'optional count reaches the work floor', log: 'ℹ pass 97\nℹ fail 0\nℹ skipped 3', ran: 100 },
   { name: 'reported failures', log: 'ℹ pass 120\nℹ fail 3\nℹ skip 7', error: '3 test(s) failed' },
   { name: 'missing mandatory summary', log: 'ℹ pass 120\nℹ skip 7', error: diagnostic, missing: true },
   { name: 'too little recorded work', log: 'ℹ pass 97\nℹ fail 0\nℹ skip 2', error: 'executed 99 test(s)' },
