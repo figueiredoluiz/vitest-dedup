@@ -79,11 +79,10 @@ import { coverageOnHost, rustInventoryCandidates } from './lib/coverage-platform
 import { rustCoverageData } from './lib/coverage-rust-report.mjs'
 import { checkRustTestCount, checkRustTestTargets } from './lib/coverage-rust-run.mjs'
 import { runRustCoverage, readRustCoverageReport } from './lib/coverage-rust-process.mjs'
-import { checkCoverageFloor } from './lib/coverage-floor.mjs'
-import { pad, pct } from './lib/coverage-format.mjs'
 import { reportRustModules, reportRustTotals } from './lib/coverage-rust-grade.mjs'
 import { runJsCoverage } from './lib/coverage-js-run.mjs'
 import { parseLcov } from './lib/coverage-js-lcov.mjs'
+import { reportJsModules, reportJsTotals } from './lib/coverage-js-report.mjs'
 import { jsTestSummary } from './lib/coverage-js-summary.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -364,6 +363,7 @@ const JS_MODULES = {
   'scripts/check/lib/coverage-rust-grade.mjs': 100,
   'scripts/check/lib/coverage-js-run.mjs': 100,
   'scripts/check/lib/coverage-js-lcov.mjs': 100,
+  'scripts/check/lib/coverage-js-report.mjs': 100,
   'scripts/check/lib/coverage-js-summary.mjs': 100,
   'scripts/check/lib/coverage-rust-report.mjs': 100,
   'scripts/check/lib/coverage-rust-run.mjs': 100,
@@ -633,28 +633,8 @@ function checkJs(failures) {
       throw new Error('the lcov report names no files; nothing was measured')
     }
 
-    console.log('\njs coverage, per module (node --experimental-test-coverage, line coverage)')
-    console.log('   line%   floor   covered/lines  module')
-    let totalFound = 0
-    let totalHit = 0
     const { measured, deferred } = coverageOnHost(JS_MODULES)
-    for (const [module, floor] of Object.entries(measured)) {
-      const entry = lcov.get(module)
-      if (!entry) {
-        failures.push(
-          `js: module "${module}" carries a coverage floor but does not appear in the lcov ` +
-            'report. A module that stopped being loaded looks exactly like a module that is fine.',
-        )
-        continue
-      }
-      totalFound += entry.found
-      totalHit += entry.hit
-      const ok = checkCoverageFloor(failures, `js ${module}`, { measured: entry.percent, floor })
-      console.log(
-        `  ${ok ? ' ' : '!'}${pad(pct(entry.percent), 6)} ${pad(String(floor), 7)} ` +
-          `${pad(`${entry.hit}/${entry.found}`, 14)}  ${module}`,
-      )
-    }
+    const totals = reportJsModules(failures, { lcov, measured })
 
     // Nothing production may be silently absent: every file the scope globs match must either
     // carry a floor or be named, with a reason, in JS_NOT_MEASURED.
@@ -678,21 +658,10 @@ function checkJs(failures) {
       }
     }
 
-    const total = totalFound === 0 ? 0 : (100 * totalHit) / totalFound
-    checkCoverageFloor(failures, 'js total', { measured: total, floor: JS_TOTAL })
-    console.log('\njs totals')
-    console.log(
-      `  ${total.toFixed(2)}% line over the ${Object.keys(measured).length} measured module(s) ` +
-        `(floor ${JS_TOTAL}%, target ${TARGET_PERCENTAGE}%)`,
-    )
-    console.log(
-      `  ${Object.keys(JS_NOT_MEASURED).length} production file(s) not measured at all, each with ` +
-        'a recorded reason in JS_NOT_MEASURED',
-    )
-    console.log(`  ${ran} tests executed across ${JS_TEST_FILES.length} file(s)`)
-    for (const [module, floor] of Object.entries(deferred)) {
-      console.log(`  ${module}: native coverage deferred to macOS CI (floor ${floor}%)`)
-    }
+    reportJsTotals(failures, {
+      totals, deferred, ran, floor: JS_TOTAL, target: TARGET_PERCENTAGE,
+      count: Object.keys(measured).length, unmeasured: Object.keys(JS_NOT_MEASURED).length, files: JS_TEST_FILES.length,
+    })
     passed = failures.length === initialFailures
   } finally {
     if (passed) {
