@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { parse } from '@babel/parser'
 import { parseLcov } from './coverage-js-lcov.mjs'
+import { JS_MODULES } from './coverage-js-policy.mjs'
 import { jsTestSummary } from './coverage-js-summary.mjs'
 
 const test = isMainThread ? nodeTest : () => {}
@@ -92,16 +92,7 @@ test('JS coverage: counts skipped tests and reads line totals from real Node rep
 
 /** Build a complete positive coverage report from the controller's existing module policy. */
 function positiveCoverage() {
-  const body = parse(fs.readFileSync(controller, 'utf8'), { sourceType: 'module' }).program.body
-  const tables = body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : [])
-    .filter(node => node.id.type === 'Identifier' && node.id.name === 'JS_MODULES')
-  assert.equal(tables.length, 1)
-  assert.equal(tables[0].init.type, 'ObjectExpression')
-  const names = tables[0].init.properties.map(property => {
-    assert.equal(property.type, 'ObjectProperty')
-    assert.equal(property.key.type, 'StringLiteral')
-    return property.key.value
-  })
+  const names = Object.keys(JS_MODULES)
   assert.ok(names.length > 0)
   return names.map(name => `SF:${name}\nLF:100\nLH:100\nend_of_record\n`).join('')
 }
