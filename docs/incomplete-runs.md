@@ -31,6 +31,11 @@ Logical guards are not evaluated, so even an inactive branch can conservatively 
 incomplete. A registration value used only as the left operand of `&&` does not supply its result.
 Some logical results, including local aliases of framework functions, are not yet recognized.
 
+With zero extracted tests, the terminal points to recorded per-file reasons if analysis refused
+every file read. A file read only in part can still need globals or build-transform support, so
+those hints remain. Zero extraction remains incomplete and returns an operational error unless an
+applicable quality-gate failure takes precedence.
+
 ### Choosing which causes count
 
 `--fail-on-incomplete` or `--fail-on-incomplete=any` counts every cause, because the classes call

@@ -58,6 +58,19 @@ fn process_code(code: ExitCode) -> ProcessExitCode {
     ProcessExitCode::from(u8::try_from(code.code()).unwrap_or(2))
 }
 
+/// Selects zero-extraction advice from the recorded exclusions for the files read.
+fn zero_extraction_advice(all_reads_refused: bool) -> &'static str {
+    if all_reads_refused {
+        "Every file read was refused. Check the per-file diagnostics and recorded analysis \
+         exclusions for this run."
+    } else {
+        "The analyzer extracted no tests from the files that were read. Check whether the project \
+         enables `test.globals = true` (or re-run with --globals), and whether a build-time \
+         transform such as `unplugin-auto-import` injects Vitest APIs that are absent from the \
+         source this static analyzer reads."
+    }
+}
+
 /// Relativizes a diagnostic path, normalizes separators and sanitizes repository-controlled text.
 /// All stderr path diagnostics use this helper so display rules remain consistent.
 fn diagnostic_path(path: &std::path::Path, root: &std::path::Path) -> Sanitized {
@@ -523,6 +536,7 @@ fn run_with_engine(
     // frontend, so reporting it as analyzed overstates coverage on exactly the runs where coverage
     // matters most.
     let mut files_read = 0usize;
+    let mut files_refused = 0usize;
     let mut read_errors = 0usize;
     // Discovery sets `incomplete` for files it refused to read (oversized, unsupported language).
     // Those reasons were previously dropped, leaving the flag with no explanation behind it.
@@ -776,6 +790,7 @@ fn run_with_engine(
             inline_suppressions.scan(&source, &relative);
         }
         let (entry, partial) = (read.excluded_file, read.partial);
+        files_refused += usize::from(!admitted);
         take_helper_sources(
             read.helper_sources,
             &config.root,
@@ -877,12 +892,9 @@ fn run_with_engine(
                 writeln!(
                     stderr,
                     "\nvitest-dedup: discovered {} test file(s) but extracted no tests.\n\
-                     This is not a clean result -- nothing was analyzed. The analyzer extracted \
-                     no tests from the files that were read. Check whether the project \
-                     enables `test.globals = true` (or re-run with --globals), and whether a \
-                     build-time transform such as `unplugin-auto-import` injects Vitest APIs \
-                     that are absent from the source this static analyzer reads.",
-                    discovered.files.len()
+                     This is not a clean result -- nothing was analyzed. {}",
+                    discovered.files.len(),
+                    zero_extraction_advice(files_refused == files_read),
                 )?;
             }
         } else {

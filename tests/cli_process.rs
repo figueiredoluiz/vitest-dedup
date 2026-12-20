@@ -136,9 +136,9 @@ mod tests {
     }
 
     /// One ordinary file with nothing extracted keeps the `globals` advice: the empty table does not
-    /// explain it. The same holds when the empty table's file also failed to parse.
+    /// explain it. A parse refusal points to its recorded exclusion; a partial read keeps advice.
     #[test]
-    fn the_analyzer_keeps_the_globals_advice_unless_every_file_is_proven_empty() {
+    fn the_analyzer_distinguishes_empty_tables_unexplained_files_and_refusals() {
         let (_, mixed) = run_files(&[
             ("empty.test.ts", EMPTY_TABLE),
             ("plain.test.ts", "import { test } from 'vitest';\nfoo();\n"),
@@ -153,7 +153,10 @@ mod tests {
              test.each([])('x %s', (v) => { expect(v).toBe(1); });\nconst = ;\n",
         )]);
         assert!(
-            broken.contains("--globals") && !broken.contains("statically empty"),
+            broken.contains("recorded analysis exclusions")
+                && broken.contains("parse-error")
+                && !broken.contains("--globals")
+                && !broken.contains("statically empty"),
             "{broken}"
         );
         // A suite whose children are not read (an ambient `it` without `globals`) is a declaration
@@ -175,7 +178,9 @@ mod tests {
              test.each([])('x %s', (v) => { expect(v).toBe(1); });\neval('1');\n",
         )]);
         assert!(
-            refused.contains("--globals") && !refused.contains("statically empty"),
+            refused.contains("--globals")
+                && !refused.contains("recorded analysis exclusions")
+                && !refused.contains("statically empty"),
             "{refused}"
         );
     }
@@ -636,6 +641,101 @@ mod tests {
 
         assert_eq!(report["testsAnalyzed"], 0, "{report:#?}");
         assert_eq!(report["incomplete"], true, "{report:#?}");
+    }
+
+    /// Recorded exclusions explain zero extraction without speculative binding advice.
+    #[test]
+    fn zero_extraction_with_recorded_refusals_uses_reported_reasons() {
+        for count in [1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            for index in 0..count {
+                std::fs::write(
+                    directory.path().join(format!("broken-{index}.test.ts")),
+                    "import { test } from 'vitest';\nconst = ;\n",
+                )
+                .unwrap();
+            }
+            let (stderr, report) =
+                run_json_with_stderr(directory.path(), ExitCode::OperationalError);
+            assert_eq!(report["testsAnalyzed"], 0, "{report:#?}");
+            assert_eq!(report["filesAnalyzed"], count, "{report:#?}");
+            assert_eq!(report["incomplete"], true, "{report:#?}");
+            let excluded = report["excludedFiles"].as_array().unwrap();
+            assert_eq!(excluded.len(), count, "{report:#?}");
+            for entry in excluded {
+                assert_eq!(entry["reason"], "parse-error", "{entry:#?}");
+                assert_eq!(entry["testsTotal"], 0, "{entry:#?}");
+                assert_eq!(entry["testsExcluded"], 0, "{entry:#?}");
+            }
+            assert!(stderr.contains("recorded analysis exclusions"), "{stderr}");
+            assert!(stderr.contains("parse-error"), "{stderr}");
+            assert!(!stderr.contains("--globals"), "{stderr}");
+            assert!(!stderr.contains("unplugin-auto-import"), "{stderr}");
+        }
+    }
+
+    /// A partial exclusion does not explain an ambient declaration's missing binding.
+    #[test]
+    fn partial_exclusions_keep_globals_advice_for_ambient_tests() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("ambient.test.ts"),
+            "eval('1');\ntest('ambient', () => { expect(1).toBe(1); });\n",
+        )
+        .unwrap();
+        let (stderr, report) = run_json_with_stderr(directory.path(), ExitCode::OperationalError);
+        assert_eq!(report["testsAnalyzed"], 0, "{report:#?}");
+        assert_eq!(report["filesAnalyzed"], 1);
+        assert_eq!(report["excludedFiles"].as_array().unwrap().len(), 1);
+        assert_eq!(report["excludedFiles"][0]["reason"], "unresolved-context");
+        assert!(stderr.contains("--globals"), "{stderr}");
+        assert!(!stderr.contains("recorded analysis exclusions"), "{stderr}");
+
+        let report = run_json(directory.path(), &["--globals"]);
+        assert_eq!(report["testsAnalyzed"], 1, "{report:#?}");
+        assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(report["excludedFiles"].as_array().unwrap().len(), 1);
+        assert_eq!(report["excludedFiles"][0]["testsTotal"], 1);
+        assert_eq!(report["excludedFiles"][0]["testsExcluded"], 1);
+        assert_eq!(report["incomplete"], true);
+    }
+
+    /// A refusal must not hide an unexcluded file's binding hint or ordinary findings.
+    #[test]
+    fn zero_extraction_with_mixed_refusals_keeps_binding_advice_and_positives() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("broken.test.ts"),
+            "import { test } from 'vitest';\nconst = ;\n",
+        )
+        .unwrap();
+        let ordinary = directory.path().join("ordinary.test.ts");
+        std::fs::write(
+            &ordinary,
+            "test('ambient', () => { expect(1).toBe(1); });\n",
+        )
+        .unwrap();
+        let (stderr, report) = run_json_with_stderr(directory.path(), ExitCode::OperationalError);
+        assert_eq!(report["testsAnalyzed"], 0, "{report:#?}");
+        assert_eq!(report["filesAnalyzed"], 2, "{report:#?}");
+        assert_eq!(report["excludedFiles"].as_array().unwrap().len(), 1);
+        assert!(stderr.contains("--globals"), "{stderr}");
+        assert!(stderr.contains("unplugin-auto-import"), "{stderr}");
+        assert!(!stderr.contains("recorded analysis exclusions"), "{stderr}");
+
+        std::fs::write(
+            &ordinary,
+            "import { test, expect } from 'vitest';\n\
+             test('one',()=>expect(1).toBe(1));\n\
+             test('two',()=>expect(1).toBe(1));\n",
+        )
+        .unwrap();
+        let (_, report) = run_json_with_stderr(directory.path(), ExitCode::QualityGateFailed);
+        assert_eq!(report["testsAnalyzed"], 2, "{report:#?}");
+        assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(report["findings"][0]["rule"], "duplicate-test");
+        assert_eq!(report["incomplete"], true, "{report:#?}");
+        assert_eq!(report["excludedFiles"].as_array().unwrap().len(), 1);
     }
 
     /// Regression fixture for CLI reporting: imported but empty file is an independent
