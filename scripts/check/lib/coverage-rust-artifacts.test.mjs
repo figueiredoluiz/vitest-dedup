@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { parse } from '@babel/parser'
+import { RUST_MODULES } from './coverage-rust-policy.mjs'
 
 const test = isMainThread ? nodeTest : () => {}
 const manifest = createRequire(import.meta.url)('../../../package.json')
@@ -20,16 +20,7 @@ test('gate: fast verification includes the artifact scenarios exactly once', () 
 
 const controller = join(import.meta.dirname, '../check-coverage.mjs')
 const root = resolve(import.meta.dirname, '../../..')
-const controllerSource = fs.readFileSync(controller, 'utf8')
-const moduleTable = parse(controllerSource, { sourceType: 'module' }).program.body
-  .flatMap(statement => statement.type === 'VariableDeclaration' ? statement.declarations : [])
-  .find(declaration => declaration.id.type === 'Identifier' && declaration.id.name === 'RUST_MODULES')?.init
-assert.equal(moduleTable?.type, 'ObjectExpression')
-const modules = moduleTable.properties.map(property => {
-  assert.equal(property.type, 'ObjectProperty')
-  assert.equal(property.key.type, 'StringLiteral')
-  return property.key.value
-})
+const modules = Object.keys(RUST_MODULES)
 assert.ok(modules.length > 0)
 const measurement = JSON.stringify({ data: [{
   totals: { lines: { count: 12000, percent: 100 }, regions: { percent: 100 }, functions: { percent: 100 } },

@@ -84,6 +84,8 @@ import { runJsCoverage } from './lib/coverage-js-run.mjs'
 import { parseLcov } from './lib/coverage-js-lcov.mjs'
 import { reportJsModules, reportJsTotals } from './lib/coverage-js-report.mjs'
 import { jsTestSummary } from './lib/coverage-js-summary.mjs'
+import { JS_MIN_TESTS, JS_MODULES, JS_NOT_MEASURED, JS_TOTAL } from './lib/coverage-js-policy.mjs'
+import { RUST_MIN_INSTRUMENTED_LINES, RUST_MIN_TESTS, RUST_MODULES, RUST_TOTALS } from './lib/coverage-rust-policy.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -115,389 +117,6 @@ const NODE_FLOOR = [22, 5]
 const globSync = fs.globSync
 
 const TARGET_PERCENTAGE = 98 // The owner's bar. Not yet reachable; MINIMUM ratchets toward it.
-
-// ---------------------------------------------------------------------------------------------
-// THE RATCHET. Line-coverage floors are whole percentages, rounded down from the measurement.
-// To tighten: raise one number.
-// ---------------------------------------------------------------------------------------------
-const RUST_TOTALS = [
-  { kind: 'lines', floor: 96, read: totals => totals.lines?.percent },
-  { kind: 'regions', floor: 96, read: totals => totals.regions?.percent },
-  { kind: 'functions', floor: 95, read: totals => totals.functions?.percent },
-]
-const RUST_MIN_TESTS = 600 // Work-performed floor, not the current suite size.
-const RUST_MIN_INSTRUMENTED_LINES = 12_000 // Minimum instrumented source population.
-
-const RUST_MODULES = {
-  'src/analysis.rs': 84,
-  // Rust 1.100 and Oxc 0.159 baseline: 85.71% (previous floor 95%).
-  'src/atomic_write.rs': 85.7,
-  'src/pairs.rs': 100,
-  'src/cli.rs': 98,
-  'src/config.rs': 98,
-  // Config-path confinement: measured at 94.40% (118/125 instrumented lines). Uncovered: the
-  // no-existing-ancestor fallback of `soft_canonicalize`, the `.` and root-`..` arms of lexical
-  // normalization, and the symlink-unavailable skip in the test helper.
-  'src/confine.rs': 94,
-  // Extracted CLI rendering: measured at 98.72% (308/312 instrumented lines).
-  'src/diagnostics.rs': 98,
-  'src/exclusions.rs': 100,
-  'src/discovery.rs': 94,
-  // Bounded ignore loading: first measured at 96.61% (314/325 instrumented lines).
-  'src/discovery/ignores.rs': 96,
-  // JavaScript string text: measured at 91.94% (57/62); the 5 uncovered lines are the `panic!`
-  // arms of this file's own test helpers, reached only by a malformed test input.
-  // Lowered 2026-11-04 to 90.70% (39/43): the template-text reader and its test went with the
-  // earlier analyzer; the 4 uncovered lines are this file's test-helper `panic!` arms.
-  'src/lang/js_text.rs': 90,
-  // Lossless UTF-16 boundaries: first measured at 99.20% (124/125 instrumented lines).
-  'src/lang/text.rs': 99,
-  'src/lang/manifest_fs.rs': 99,
-  // Installable-package classification: first measured at 100% (51/51).
-  'src/lang/packages.rs': 100,
-  // Moving CLI subprocess tests into integration targets changes which lines count here.
-  // The combined upgrade measured 95.70% (912/953, previous floor 97%).
-  'src/main.rs': 95.7,
-  // Native memory readers: measured 41/44 instrumented lines (93.18%) on macOS.
-  'src/rss.rs': 93,
-  'src/stdout.rs': 100,
-  // New in this PR (commit a84a42d) and initially landed with no floor at all, which is what
-  // caught it: the module added functions the tests did not reach, and `rust total functions`
-  // dropped to 95.10%, below the 95.4% floor. Raised by testing what each `HeapBytes` impl
-  // *computes* -- every `Modifier`/`EachRows`/`MockFactory`/`FixtureValue` variant's arm, the
-  // `Arc<str>` apportionment through `MockedModule`, and `FieldBytes`/`ContextFieldBytes` summing
-  // exactly to their totals -- rather than asserting any of them merely returns. Functions are
-  // 100% (49/49) after that pass. Two of those functions are exercised only directly, not from
-  // any production call site, and are tested anyway rather than left unmeasured:
-  // `Context::heap_bytes` (production reaches `ContextFieldBytes::of` directly, bypassing the
-  // trait method -- the direct test pins the two paths agreeing) and the `usize` arm of
-  // `inline_only!` (no field in today's IR is a bare `usize`; every collection reports capacity
-  // through arithmetic that never calls `.heap_bytes()` on the count itself).
-  'src/memory.rs': 98,
-  // Lowered 2026-11-04 to 96.98%: the earlier analyzer's IR (`Context` serialization, hook guards,
-  // `TestCase` helpers) lost its only producer and is uncovered until it is deleted.
-  'src/model.rs': 96,
-  'src/package_json.rs': 94,
-  'src/prerequisites.rs': 99,
-  'src/modes.rs': 97,
-  'src/modes/listing.rs': 94.6,
-  // Initial Git catalog measurement: 89.67% (269/300 lines); defensive plumbing failures count.
-  'src/modes/revision.rs': 89,
-  // `src/reporters.rs` is the module root: the `Reporter` trait, the dispatch table, and the shared
-  // test-support constructors. It was in the coverage report with no floor here, which this gate
-  // refuses by design -- an unlisted module is retention nobody budgeted, the same argument
-  // `check-memory.mjs` makes about an unlisted context field. Recorded at its measured 100.0%, so it
-  // cannot drift down unnoticed.
-  'src/reporters.rs': 100,
-  'src/reporters/html.rs': 99,
-  'src/reporters/json.rs': 98,
-  // Lowered 2026-11-04 to 98.51%: the legacy test-record path lost its only producer with the
-  // earlier analyzer and is uncovered until it is deleted.
-  'src/reporters/jsonl.rs': 98,
-  'src/reporters/sarif.rs': 99,
-  'src/reporters/shared.rs': 100,
-  'src/reporters/terminal.rs': 96,
-  // Raised together after a pass driven by llvm-cov's own uncovered-line list rather than by
-  // guesswork, so what is left is named rather than merely unmeasured. Measured by this gate at
-  // 97.04% (885/912) and 98.89% (2494/2522).
-  //
-  // `framework/vitest/config.rs`: 97.64% of its PRODUCTION lines. The 12 that are not covered are two
-  // blocks that no input can reach. `detect_globals`'s `TestObject::Malformed` arm needs a
-  // `test: {` whose `}` is missing, but that arm only runs inside an object literal whose own
-  // closing brace has already been matched, and brace depth cannot fall from that literal's
-  // opening level to zero without passing through the level that closes the inner `test: {` on
-  // the way -- so `locate_test_object` always answers `Found` there. (The arm itself is pinned by
-  // a direct call in `locate_test_object_reports_malformed_when_the_test_brace_never_closes`.)
-  // `read_bounded`'s post-read length check is the losing side of a deliberate stat/read race: it
-  // fires only if the file grows between `metadata()` and `read_to_end`, which no deterministic
-  // test can arrange. The remaining gap to the reported figure is this file's own inline test
-  // module -- 12 never-taken `panic!` arms in tests that predate this pass, exactly the effect
-  // caveat 1 above describes.
-  'src/framework/vitest/config.rs': 97,
-  // `framework/vitest/projects.rs`: 99.83% of its PRODUCTION lines. The two that are not covered are the
-  // `MAX_GLOB_WALK_ENTRIES` break in `expand_project_path` (20,000 filesystem entries to trip,
-  // which is not worth putting in a unit test) and the `i >= element.end` guard at the top of
-  // `resolve_project_entry`, which re-does a `skip_trivia` that `split_top_level` has already
-  // used to filter the element out -- it cannot be true.
-  // Rust 1.100 and Oxc 0.159 baseline: 97.65% and 99.61% (previous floors 98% and 100%).
-  'src/framework/vitest/projects.rs': 97.6,
-  'src/framework/vitest/version.rs': 99.6,
-  // The framework seam and the Vitest adapter's dialect: every runtime line is exercised by the
-  // dialect's own tests and by the extractor reading it.
-  'src/framework.rs': 100,
-  'src/framework/vitest.rs': 100,
-  'src/framework/vitest/titles.rs': 87,
-  // Placeholder recognition: 91.25% on Rust 1.100 and Oxc 0.159 (previous floor 92%).
-  'src/framework/vitest/stub.rs': 91.2,
-  // The next core, measured when it landed. What stays uncovered is mostly a `None` arm for a
-  // node shape the ESTree serialization never produces (a specifier without `local`, a member
-  // without `property`).
-  // Rust 1.100 and Oxc 0.159 baseline: 98.00% (previous floor 100%).
-  'src/lang.rs': 98,
-  'src/lang/build.rs': 97,
-  'src/lang/limits.rs': 96,
-  'src/lang/resolve.rs': 96,
-  // Nuxt generated-config discovery: first measured at 90.54% (134/148 lines).
-  'src/lang/nuxt.rs': 90,
-  // Committed filesystem adapter: every instrumented line must remain covered.
-  'src/lang/sources.rs': 100,
-  'src/lang/scopes.rs': 96,
-  'src/lang/syntax.rs': 93,
-  'src/lang/tree.rs': 97,
-  'src/inventory.rs': 96,
-  'src/inventory/exports.rs': 97,
-  'src/inventory/loads.rs': 98,
-  'src/inventory/reading.rs': 98,
-  'src/inventory/setup.rs': 100,
-  // Retained import syntax and refusal replay: 154/157 instrumented lines (98.09%).
-  'src/inventory/imports.rs': 98,
-  // Bounded import traversal: focused measurement covers 123/130 lines (94.62%).
-  'src/inventory/imports/traversal.rs': 94,
-  'src/inventory/module.rs': 95,
-  // Indexed span containment is guarded by exhaustive queries and an owned-chain work bound.
-  'src/inventory/reach.rs': 99,
-  // Runner invocation proofs: first measured at 89.52% (487/544 lines).
-  'src/inventory/runners.rs': 89.5,
-  // Returned-object construction: first measured 199/211 lines (94.31%).
-  'src/inventory/runners/returned.rs': 94,
-  'src/normal.rs': 96,
-  'src/normal/form.rs': 90,
-  'src/normal/identity.rs': 90,
-  'src/normal/rows.rs': 90,
-  'src/normal/row_identity.rs': 95,
-  // Loop and iteration-callback populations: first measured 241/249 lines (96.79%).
-  'src/normal/population.rs': 95,
-  // Primitive and readonly literal-input proofs: first measured 604/667 lines (90.55%).
-  'src/normal/row_values.rs': 90.5,
-  'src/normal/titles.rs': 93,
-  // Active suite admission: measured at 98.08% (51/52 lines).
-  'src/normal/suites.rs': 98,
-  // Hook effect proof: measured at 99.23% (129/130 lines).
-  'src/normal/hooks.rs': 99.2,
-  // Statement completions: the wrapper, measured at 100% (33/33 lines).
-  'src/normal/completion.rs': 100,
-  // The completion evaluator: 96.41% on Rust 1.100 and Oxc 0.159 (previous floor 96.7%).
-  'src/lang/completion.rs': 96.4,
-  'src/lang/proof.rs': 100,
-  // Shared operand construction/completion: first measured 191/199 lines (95.98%).
-  'src/lang/operands.rs': 95,
-  'src/corpus.rs': 99,
-  // Bounded suite invocations: first measured 160/173 lines (92.49%).
-  'src/corpus/table_frames.rs': 92.4,
-  // Owned primitive representations: all 29 instrumented lines exercised.
-  'src/lang/scalar.rs': 100,
-  // Retained next-engine ownership: first measured at 100% (165/165 lines).
-  'src/corpus/memory.rs': 100,
-  // Initial owned-record measurements; existing module floors are unchanged.
-  'src/corpus/records.rs': 98.5,
-  'src/reporters/jsonl/owned.rs': 89.7,
-  // Whole-suite collection: measured at 93.60% (117/125 lines).
-  'src/corpus/suites.rs': 93,
-  // Hook-chain collection: measured at 99.47% (189/190 lines).
-  'src/corpus/hooks.rs': 99.4,
-  // First-party runner expansion: first measured at 94.18% (372/395 lines).
-  'src/corpus/runners.rs': 94.1,
-  'src/rules.rs': 100,
-  'src/rules/names.rs': 100,
-  'src/rules/rows.rs': 100,
-  'src/rules/parameters.rs': 100,
-  'src/rules/near.rs': 100,
-  // Directional event inclusion: measured at 100% (56/56 lines).
-  'src/rules/subsumed.rs': 100,
-  // Suite reporting and child suppression: measured at 99.00% (99/100 lines).
-  'src/rules/suites.rs': 99,
-  'src/rules/suites/scopes.rs': 99.1,
-  // Hook pair reporting: measured at 98.84% (85/86 lines).
-  'src/rules/hooks.rs': 98.8,
-  // The behavior trace: raised from its first floor (84.78%) after a pass driven by llvm-cov's
-  // own uncovered-line list — statement and expression families, splice and recognizer
-  // rejections, callee and destructuring paths. The 57 remaining uncovered lines are depth
-  // bounds and grammar-guaranteed children.
-  // Rust 1.100 and Oxc 0.159 baseline: 92.19% (previous floor 95%).
-  'src/behavior.rs': 92.1,
-  // Trace-only dataflow normalizations: raised from its first floor (89.70%) in the same pass —
-  // pattern forms, effect families and the pruning guards.
-  'src/behavior/dataflow.rs': 94,
-  // Whole-pattern accounting and substitution eligibility: measured at 100% (30/30 lines).
-  'src/behavior/bindings.rs': 100,
-  // Test-only fixture harness: measured at 100.00% (35/35 lines).
-  'src/testing.rs': 100,
-}
-
-// Re-pinned 2026-09-19, after `check-mutation-score.mjs` and then the memory gates' five modules
-// joined the table. It went DOWN, from 89.4 to 86.7, because two of the five are gate entry
-// points whose measurement paths need a release binary -- a lower total over more measured files
-// is the honest direction here, and the alternative was leaving them in JS_NOT_MEASURED where
-// their real coverage would not have counted at all. The note this replaces deferred the move until the concurrent change landed;
-// it has, so the floor is measured rather than deferred again. Every module in the table also
-// carries its own floor, so the total is a backstop and not the only thing guarding anything.
-//
-// Re-pinned 2026-09-20 to 88.2, up from 86.7, when `check-doc-accuracy.mjs` joined the table at
-// 95.9%. A module that arrives ABOVE the total has to move the total with it, or the backstop
-// silently acquires slack -- the whole set could then regress by the difference and still pass.
-// Re-pinned 2026-09-27 to 83.2, DOWN from 88.2 -- the one direction this ratchet is not supposed
-// to move, so the reason is recorded here rather than only in a commit message. Nothing became
-// less tested. `lib/fixture-directives.test.mjs` landed and measured two files that had been
-// exempt in JS_NOT_MEASURED: `lib/fixture-directives.mjs` (97.4%, fine) and `lib/isolation.mjs`
-// (48.6%, not fine). Adding a large poorly-covered file to the denominator moved the average.
-// The exemption was hiding it; the floor now shows it. `lib/isolation.mjs` is the debt this step
-// creates and it is the next thing to raise -- when it does rise, this total must be re-pinned
-// upward in the same commit.
-const JS_TOTAL = 83
-const JS_MIN_TESTS = 100 // 235 today across the 15 enumerated suite files.
-
-const JS_MODULES = {
-  'scripts/check/check-coverage.mjs': 73, // Rust entry-point cases; JS execution remains unexercised.
-  'scripts/dev/verify.mjs': 100,
-  'scripts/dev/windows-context.mjs': 100,
-  // The rest is the entry point.
-  'scripts/dev/cargo-tests.mjs': 96,
-  // The rest of each is the entry point and the subprocess calls a real run makes.
-  'scripts/dev/probe.mjs': 77,
-  'scripts/dev/revert-proof.mjs': 97,
-  'scripts/dev/proof-command.mjs': 95,
-  'scripts/dev/route-variants.mjs': 95,
-  'scripts/check/lib/coverage-platform.mjs': 100,
-  'scripts/check/lib/coverage-floor.mjs': 100,
-  'scripts/check/lib/coverage-format.mjs': 100,
-  'scripts/check/lib/coverage-rust-grade.mjs': 100,
-  'scripts/check/lib/coverage-js-run.mjs': 100,
-  'scripts/check/lib/coverage-js-lcov.mjs': 100,
-  'scripts/check/lib/coverage-js-report.mjs': 100,
-  'scripts/check/lib/coverage-js-summary.mjs': 100,
-  'scripts/check/lib/coverage-rust-report.mjs': 100,
-  'scripts/check/lib/coverage-rust-run.mjs': 100,
-  'scripts/check/lib/coverage-rust-process.mjs': 100,
-  'scripts/check/lib/oracle-vitest-cache.mjs': 100,
-  // Action pin gate measured 67/67 lines with owned YAML cases.
-  'scripts/check/check-action-pins.mjs': 100,
-  'scripts/check/check-docstrings.mjs': 100,
-  // Both were in JS_NOT_MEASURED as "reached only through a gate that needs a release binary".
-  // `lib/fixture-directives.test.mjs` (2026-09-27) made that false for the parser, and pulled
-  // `lib/isolation.mjs` in with it. Floors are set at the measured value, as ratchets. The
-  // parser is the gate for every fixture in the corpus, so its floor is deliberately high;
-  // isolation.mjs is the dimension-checking half of a gate whose other half still needs the
-  // binary, which is why it sits under 50%.
-  'scripts/check/lib/fixture-directives.mjs': 97,
-  'scripts/check/lib/isolation.mjs': 48,
-  '.github/actions/vitest-dedup/index.js': 85,
-  'npm/lib/launcher.mjs': 98,
-  'npm/bin/vitest-dedup.js': 100,
-  'npm/lib/targets.mjs': 100,
-  // The two memory gates are entry points that need a release binary, so most of each file is a
-  // measurement path no unit test can reach. What IS covered is the part that runs before the
-  // binary is resolved -- argument handling -- which `lib/memory-record.test.mjs` spawns both
-  // scripts to exercise, because an unknown flag silently ignored is its own defect. They are in
-  // this table rather than in JS_NOT_MEASURED because the coverage is real; the floors are low
-  // and honest rather than absent and invisible.
-  'scripts/check/check-memory-scaling.mjs': 54,
-  'scripts/check/check-memory.mjs': 65,
-  // The documentation-accuracy gate. Unlike the two memory gates above it is a pure reader --
-  // no binary, no corpus, no spawn -- so its own suite reaches nearly all of it, and the
-  // floor is correspondingly high rather than honestly low.
-  'scripts/check/check-doc-accuracy.mjs': 95,
-  'scripts/check/check-mutation-score.mjs': 98,
-  // Both modules arrived in the public-repository tree with dedicated suites but no coverage
-  // policy entry. The secret scanner's suite was also omitted from this enumerated run. Register
-  // the measured floors rather than leaving every unrelated change behind a red completeness gate.
-  'scripts/check/check-secret-scan.mjs': 82,
-  // The collection oracle. Its suite covers the comparison, both record views and the config it
-  // writes; the uncovered lines are the two spawns (Vitest and the analyzer), which the gate runs.
-  'scripts/check/lib/collection-oracle.mjs': 85,
-  'scripts/check/lib/collection-oracle-stubs.mjs': 100,
-  'scripts/check/lib/hooks-differential.mjs': 100,
-  'scripts/check/lib/title-cases.mjs': 100,
-  'scripts/check/lib/oracle-cases.mjs': 100,
-  'scripts/check/lib/next-duplicates.mjs': 100,
-  'scripts/check/lib/external-corpus-retention.mjs': 98,
-  // The attribution-leak gate. A pure reader like the two above, and the floor is 100 because this
-  // one has a trap worth recording: its name sweep only runs where the untracked benchmark manifest
-  // is on disk, so the first floor here was measured at 88.6% on a machine that HAD the manifest and
-  // CI -- which does not -- reached 84.2% and failed. The number was real and its scope was not
-  // checked. The fix was not a lower floor but a test that builds a manifest in a temporary root, so
-  // both branches are driven wherever the suite runs and the two environments agree.
-  // The runtime oracle. Its suite drives every judgment through an injected run; what stays
-  // uncovered is the real spawn and its report read, exercised by the gate itself in
-  // `npm run check` — the same shape the collection oracle's floor absorbs.
-  'scripts/check/check-behavior-runtime.mjs': 76,
-  'scripts/check/check-name-leak.mjs': 100,
-  // The entry point every pure-reader gate shares. Its whole body is the three decisions a gate
-  // would otherwise each make alone -- a throw is a failure, failures go to stderr, an imported
-  // module does nothing -- so its own suite drives all of them with the streams injected.
-  'scripts/check/lib/gate-main.mjs': 100,
-  'scripts/check/lib/js-tokens.mjs': 87,
-  'scripts/check/lib/memory-corpus.mjs': 97,
-  'scripts/check/lib/memory-record.mjs': 94,
-  'scripts/check/lib/recall-runner.mjs': 87,
-  'scripts/check/lib/corpus-labels.mjs': 98,
-  'scripts/check/lib/corpus-evaluation.mjs': 98,
-  'scripts/check/lib/owned-records.mjs': 100,
-  'scripts/check/lib/corpus-comparison.mjs': 98,
-  'scripts/check/lib/excluded-share.mjs': 100,
-  'scripts/check/evaluate-corpus.mjs': 98,
-  'scripts/check/lib/output-equivalence.mjs': 98,
-  'scripts/check/lib/equivalence-shim.mjs': 100,
-  // The driver's `main` builds a baseline with Cargo and runs the Rust test executables, which no
-  // unit test does; argument parsing and tag selection are the covered part.
-  'scripts/check/check-output-equivalence.mjs': 46,
-  'scripts/check/lib/manifest-schema.mjs': 100,
-  // Reached only as a dependency of `memory-record.mjs`, which imports it for the exit-code
-  // contract. Its own callers all spawn a release binary, so the covered lines are the parsing
-  // and the contract check, not the spawn paths -- it was in JS_NOT_MEASURED until the memory
-  // gates started importing it, and the gate caught the stale exemption rather than leaving a
-  // hole that is no longer there.
-  'scripts/check/lib/run-analyzer.mjs': 58,
-  'scripts/check/lib/rust-test-modules.mjs': 97,
-  // 79.3, not 81.7, and nothing became less tested: `planChangelog` was removed with the manual
-  // changelog, and it was 77 COVERED lines. What remains uncovered is the same CLI entrypoint block
-  // as before -- unreachable from an import-based test by construction -- so a fixed numerator over
-  // a smaller denominator is a lower percentage. Two guards the deleted tests reached incidentally
-  // (the exactly-one-site check, `cargoLockVersion` by name) now have direct tests, which is the
-  // part of this drop that was real.
-  'scripts/release/bump-version.mjs': 79,
-  // The pure release identity guard is imported by recovery-release.test.mjs (15/30 lines).
-  // The gh CLI adapter runs as a separate process in the workflow, outside this coverage run.
-  'scripts/release/check-recovery-release.mjs': 50,
-  // Measured at 85/87 lines (97.70%), including the portable CLI subprocess test
-  // through Node's inherited coverage environment.
-  'scripts/release/recover-npm-binaries.mjs': 97,
-  'scripts/release/release-comparison.mjs': 98,
-  'scripts/release/platform-package.mjs': 100,
-  'scripts/release/prepare-npm-packages.mjs': 65,
-  'scripts/release/publish-npm-packages.mjs': 97,
-  // The pure tag/ref/commit guard is exercised by release-context.test.mjs. Its CLI environment
-  // adapter runs in the workflow, outside the in-process coverage run (21/36 lines measured).
-  'scripts/release/validate-release-context.mjs': 58,
-  'scripts/release/verify-npm-binaries.mjs': 76,
-  'scripts/release/version-sites.mjs': 97,
-}
-
-/**
- * Production JS that the suites below do not load, each with the reason. Named here rather than
- * left out, because "absent from the report" and "fine" print identically -- this is the list that
- * makes the hole countable; closing it is tracked in the open issues.
- *
- * A file that is neither here nor in `JS_MODULES` fails the gate.
- */
-const JS_NOT_MEASURED = {
-  'scripts/check/check-agent-skills.mjs': 'gate entry point, run as a process by CI and never imported',
-  'scripts/check/check-collection-oracle.mjs': 'gate entry point; needs a release binary and the pinned Vitest devDependency, and spawns both per directory',
-  'scripts/check/lib/collection-probe-runner.mjs': 'loaded by Vitest as its test runner inside a Vitest worker, never imported by a node --test suite; the run excludes it from coverage because a spawned worker can leak it into the report, and the collection oracle gate checks it against a self-check directory',
-  'scripts/check/lib/collect-benchmarks.mjs': 'run as a child process by `collectBenchmarks`, never imported; it loads the pinned `vitest4` package and needs a directory to collect, and the collection oracle gate checks its output against the analyzer on every case that declares Vitest 4, with a floor on benchmarks compared',
-  'scripts/check/check-title-properties.mjs': 'gate entry point; needs a release binary and the pinned Vitest devDependency, and spawns both over the generated title cases; the generation, shrinking and verdict it runs live in lib/title-cases.mjs, which its suite covers',
-  'scripts/check/check-hooks-differential.mjs': 'gate entry point; needs a release binary and the pinned Vitest devDependency, and spawns both over the generated cases',
-  'scripts/check/check-duplicates-corpus.mjs': 'gate entry point; needs a release binary',
-  'scripts/check/check-duplication.mjs': 'gate entry point; needs jscpd',
-  'scripts/check/check-fixture-isolation.mjs': 'gate entry point; needs a release binary',
-  'scripts/check/check-recall.mjs': 'gate entry point; needs a release binary, and its assertions are over that binary\'s output rather than over in-process state',
-  'scripts/check/check-release-workflow.mjs': 'gate entry point, run as a process by CI',
-  'scripts/check/run-action-tests.mjs': 'test-runner wrapper; running it under coverage would recurse',
-  'scripts/check/run-external-corpus.mjs': 'needs ~1GB of clones and a local, untracked manifest of the third-party repositories to clone',
-  'scripts/check/verify-titles.mjs': 'gate entry point; needs a release binary AND the pinned Vitest devDependency (it spawns both to diff rendered titles against the runtime), and its interesting logic is the spawn sequence rather than in-process state',
-  'scripts/check/run-npm-tests.mjs': 'test-runner wrapper; running it under coverage would recurse',
-  'scripts/release/check-npm-trusted-publishing.mjs': 'local npm-version preflight, outside the enumerated coverage suites',
-  'scripts/release/check-release-version.mjs': 'gate entry point, run as a process by CI',
-}
 
 /** The JS suites the coverage run drives. Enumerated, never globbed -- see `run-npm-tests.mjs`. */
 const JS_TEST_FILES = [
@@ -550,6 +169,27 @@ function keepOrRemove(work, what) {
 // Rust
 // ---------------------------------------------------------------------------------------------
 
+/** Grade a parsed Rust report against the instrumented population and module policy. */
+function reportRustMeasurement(failures, report, ran) {
+  const data = rustCoverageData(report)
+  const instrumented = data.totals.lines?.count
+  if (instrumented < RUST_MIN_INSTRUMENTED_LINES) {
+    failures.push(
+      `rust: only ${instrumented} instrumented line(s), floor is ` +
+        `${RUST_MIN_INSTRUMENTED_LINES}. The report covers a fraction of the crate.`,
+    )
+  }
+
+  const measured = new Map(
+    data.files.map((file) => [posix(relative(ROOT, file.filename)), file.summary]),
+  )
+
+  reportRustModules(failures, { measured, modules: RUST_MODULES })
+  reportRustTotals(failures, {
+    totals: data.totals, policy: RUST_TOTALS, target: TARGET_PERCENTAGE, ran,
+  })
+}
+
 /** Runs instrumented Rust tests and checks each measured module against its recorded floor. */
 function checkRust(failures) {
   const work = mkdtempSync(join(tmpdir(), 'vitest-dedup-cov-rust-'))
@@ -567,23 +207,7 @@ function checkRust(failures) {
     )
 
     const report = readRustCoverageReport(reportPath)
-    const data = rustCoverageData(report)
-    const instrumented = data.totals.lines?.count
-    if (instrumented < RUST_MIN_INSTRUMENTED_LINES) {
-      failures.push(
-        `rust: only ${instrumented} instrumented line(s), floor is ` +
-          `${RUST_MIN_INSTRUMENTED_LINES}. The report covers a fraction of the crate.`,
-      )
-    }
-
-    const measured = new Map(
-      data.files.map((file) => [posix(relative(ROOT, file.filename)), file.summary]),
-    )
-
-    reportRustModules(failures, { measured, modules: RUST_MODULES })
-    reportRustTotals(failures, {
-      totals: data.totals, policy: RUST_TOTALS, target: TARGET_PERCENTAGE, ran,
-    })
+    reportRustMeasurement(failures, report, ran)
   } finally {
     keepOrRemove(work, `cargo llvm-cov output at ${logPath}, report at ${reportPath}`)
   }
@@ -592,6 +216,78 @@ function checkRust(failures) {
 // ---------------------------------------------------------------------------------------------
 // JavaScript
 // ---------------------------------------------------------------------------------------------
+
+/** Check the child result and count completed or intentionally skipped work. */
+function checkJsRun(failures, capture, childFailed) {
+  const { pass, fail, skipped } = jsTestSummary(capture.testLog)
+  if (childFailed || fail > 0) {
+    failures.push(
+      `js: ${fail} test(s) failed during the coverage run (${capture.childResult}). Coverage measured ` +
+        'against a failing suite is not a measurement.',
+    )
+  }
+  // A floor on work performed. Skipped counts, for the same reason `run-npm-tests.mjs` counts
+  // it: the install simulation legitimately skips without a release build and must not drag the floor down.
+  const ran = pass + (Number.isFinite(skipped) ? skipped : 0)
+  if (ran < JS_MIN_TESTS) {
+    failures.push(
+      `js: the coverage run executed ${ran} test(s) across ${JS_TEST_FILES.length} file(s), ` +
+        `floor is ${JS_MIN_TESTS}.`,
+    )
+  }
+  return ran
+}
+
+/** Read the existing scratch report and reject a measurement with no closed records. */
+function readJsCoverageReport(lcovPath) {
+  let lcov
+  try {
+    lcov = parseLcov(readFileSync(lcovPath, 'utf8'), posix)
+  } catch (error) {
+    throw new Error(
+      `Node produced no parseable lcov report at ${lcovPath} (${error.message}). ` +
+        'A missing report is a failed measurement, never 0% coverage.',
+    )
+  }
+  if (lcov.size === 0) {
+    throw new Error('the lcov report names no files; nothing was measured')
+  }
+  return lcov
+}
+
+/** Require an explicit floor or exclusion for every production module in scope. */
+function checkJsInventory(failures, lcov) {
+  // Nothing production may be silently absent: every file the scope globs match must either
+  // carry a floor or be named, with a reason, in JS_NOT_MEASURED.
+  const production = [...new Set(JS_PRODUCTION_GLOBS.flatMap((pattern) => globSync(pattern, { cwd: ROOT })))]
+    .map(posix)
+    .filter((path) => !path.includes('/node_modules/') && !path.endsWith('.test.mjs'))
+    .sort()
+  for (const module of production) {
+    if (module in JS_MODULES || module in JS_NOT_MEASURED) continue
+    failures.push(
+      `js: "${module}" is production JavaScript with neither a coverage floor nor an entry in ` +
+        'JS_NOT_MEASURED. Measure it, or record why it cannot be measured.',
+    )
+  }
+  for (const module of Object.keys(JS_NOT_MEASURED)) {
+    if (lcov.has(module)) {
+      failures.push(
+        `js: "${module}" is listed in JS_NOT_MEASURED but the run did measure it. Move it into ` +
+          'JS_MODULES with its measured value -- the exemption is now a hole that is not there.',
+      )
+    }
+  }
+}
+
+/** Print the retained child diagnostics in their existing order. */
+function reportJsFailure(work, { testLog, childResult, childOutput }) {
+  console.error(`JS coverage diagnostics kept in ${work}`)
+  if (childResult) console.error(`Node test process: ${childResult}`)
+  const failureSummary = /^✖ failing tests:/m.exec(testLog)
+  if (failureSummary) console.error(testLog.slice(failureSummary.index, failureSummary.index + 4000).trim())
+  else if (childOutput) console.error(stripVTControlCharacters(childOutput.slice(-4000)).trim())
+}
 
 /** Runs the enumerated JS suites and checks line coverage without treating missing files as zero. */
 function checkJs(failures) {
@@ -602,61 +298,13 @@ function checkJs(failures) {
   const capture = { testLog: '', childResult: '', childOutput: '' }
   try {
     const childFailed = runJsCoverage({ root: ROOT, testFiles: JS_TEST_FILES, work, lcovPath }, capture)
-    const { pass, fail, skipped } = jsTestSummary(capture.testLog)
-    if (childFailed || fail > 0) {
-      failures.push(
-        `js: ${fail} test(s) failed during the coverage run (${capture.childResult}). Coverage measured ` +
-          'against a failing suite is not a measurement.',
-      )
-    }
-    // A floor on work performed. Skipped counts, for the same reason `run-npm-tests.mjs` counts
-    // it: the install
-    // simulation legitimately skips without a release build and must not drag the floor down.
-    const ran = pass + (Number.isFinite(skipped) ? skipped : 0)
-    if (ran < JS_MIN_TESTS) {
-      failures.push(
-        `js: the coverage run executed ${ran} test(s) across ${JS_TEST_FILES.length} file(s), ` +
-          `floor is ${JS_MIN_TESTS}.`,
-      )
-    }
-
-    let lcov
-    try {
-      lcov = parseLcov(readFileSync(lcovPath, 'utf8'), posix)
-    } catch (error) {
-      throw new Error(
-        `Node produced no parseable lcov report at ${lcovPath} (${error.message}). ` +
-          'A missing report is a failed measurement, never 0% coverage.',
-      )
-    }
-    if (lcov.size === 0) {
-      throw new Error('the lcov report names no files; nothing was measured')
-    }
+    const ran = checkJsRun(failures, capture, childFailed)
+    const lcov = readJsCoverageReport(lcovPath)
 
     const { measured, deferred } = coverageOnHost(JS_MODULES)
     const totals = reportJsModules(failures, { lcov, measured })
 
-    // Nothing production may be silently absent: every file the scope globs match must either
-    // carry a floor or be named, with a reason, in JS_NOT_MEASURED.
-    const production = [...new Set(JS_PRODUCTION_GLOBS.flatMap((pattern) => globSync(pattern, { cwd: ROOT })))]
-      .map(posix)
-      .filter((path) => !path.includes('/node_modules/') && !path.endsWith('.test.mjs'))
-      .sort()
-    for (const module of production) {
-      if (module in JS_MODULES || module in JS_NOT_MEASURED) continue
-      failures.push(
-        `js: "${module}" is production JavaScript with neither a coverage floor nor an entry in ` +
-          'JS_NOT_MEASURED. Measure it, or record why it cannot be measured.',
-      )
-    }
-    for (const module of Object.keys(JS_NOT_MEASURED)) {
-      if (lcov.has(module)) {
-        failures.push(
-          `js: "${module}" is listed in JS_NOT_MEASURED but the run did measure it. Move it into ` +
-            'JS_MODULES with its measured value -- the exemption is now a hole that is not there.',
-        )
-      }
-    }
+    checkJsInventory(failures, lcov)
 
     reportJsTotals(failures, {
       totals, deferred, ran, floor: JS_TOTAL, target: TARGET_PERCENTAGE,
@@ -667,12 +315,7 @@ function checkJs(failures) {
     if (passed) {
       keepOrRemove(work, `JS coverage diagnostics in ${work}`)
     } else {
-      const { testLog, childResult, childOutput } = capture
-      console.error(`JS coverage diagnostics kept in ${work}`)
-      if (childResult) console.error(`Node test process: ${childResult}`)
-      const failureSummary = /^✖ failing tests:/m.exec(testLog)
-      if (failureSummary) console.error(testLog.slice(failureSummary.index, failureSummary.index + 4000).trim())
-      else if (childOutput) console.error(stripVTControlCharacters(childOutput.slice(-4000)).trim())
+      reportJsFailure(work, capture)
     }
   }
 }

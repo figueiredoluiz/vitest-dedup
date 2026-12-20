@@ -206,6 +206,7 @@ const RUST_COVERAGE_INPUTS = [
   'scripts/check/check-coverage.mjs', 'scripts/check/lib/coverage-floor.mjs', 'scripts/check/lib/coverage-format.mjs',
   'scripts/check/lib/coverage-rust-report.mjs', 'scripts/check/lib/coverage-rust-grade.mjs',
   'scripts/check/lib/coverage-rust-run.mjs', 'scripts/check/lib/coverage-rust-process.mjs',
+  'scripts/check/lib/coverage-platform.mjs', 'scripts/check/lib/coverage-rust-policy.mjs',
 ]
 
 /**
@@ -580,6 +581,41 @@ export function commands(profile, rust = true, docDiff) {
   return steps
 }
 
+/** Build the child environment without leaking Git or hook-selection state. */
+function verificationEnvironment(env) {
+  const runEnv = cleanEnvironment(env)
+  delete runEnv.VITEST_DEDUP_HOOK_PROFILE
+  // CI denies warnings for the compiler and for rustdoc, whose broken intra-doc links it rejects.
+  for (const name of ['RUSTFLAGS', 'RUSTDOCFLAGS']) {
+    const flags = (runEnv[name] || '').trim()
+    runEnv[name] = /(?:^|\s)-D\s*warnings$/.test(flags) ? flags : `${flags} -D warnings`.trim()
+  }
+  return runEnv
+}
+
+/** Capture both output streams in the owned step log and close its descriptor on error. */
+function runLoggedStep({ cwd, env, log, command, args }, { spawn, now }) {
+  const fd = openSync(log, 'w')
+  const started = now()
+  let result
+  try { result = spawn(command, args, { cwd, env, stdio: ['ignore', fd, fd], shell: process.platform === 'win32' && command === 'npm' }) }
+  finally { closeSync(fd) }
+  return { result, seconds: (now() - started) / 1000 }
+}
+
+/** Print a completed step, preserving advisories and bounded failure output. */
+function reportStep(print, { command, args, log, result }) {
+  if (result.error || result.status !== 0) {
+    print(readFileSync(log, 'utf8').split(/\r?\n/).slice(-100).join('\n'))
+    throw new Error(`${command} ${args.join(' ')} failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status ?? result.signal})`}. Log: ${log}`)
+  }
+  if (command === RUST_INVENTORY[0] && args[0] === RUST_INVENTORY[1] && args[1] === RUST_INVENTORY[2]) {
+    const advisory = readFileSync(log, 'utf8').trim()
+    if (advisory) print(advisory)
+  }
+  print(`PASS ${command} ${args.join(' ')}`)
+}
+
 /**
  * Run checks sequentially with isolated Git variables and warnings denied.
  * Save complete output per step; stop on the first failure with bounded diagnostics.
@@ -593,35 +629,18 @@ export function commands(profile, rust = true, docDiff) {
  * @throws {Error} If a command fails to start, exits unsuccessfully, or is signalled.
  */
 export function runSteps(root, steps, { env = process.env, logRoot, meta = {}, spawn = spawnSync, print = console.log, now = Date.now } = {}) {
-  const runEnv = cleanEnvironment(env)
-  delete runEnv.VITEST_DEDUP_HOOK_PROFILE
-  // CI denies warnings for the compiler and for rustdoc, whose broken intra-doc links it rejects.
-  for (const name of ['RUSTFLAGS', 'RUSTDOCFLAGS']) {
-    const flags = (runEnv[name] || '').trim()
-    runEnv[name] = /(?:^|\s)-D\s*warnings$/.test(flags) ? flags : `${flags} -D warnings`.trim()
-  }
+  const runEnv = verificationEnvironment(env)
   mkdirSync(logRoot, { recursive: true })
   const summary = { ...meta, steps: [] }
   const save = () => writeFileSync(join(logRoot, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`)
   save()
   for (const [i, [command, ...args]] of steps.entries()) {
     const log = join(logRoot, `${i + 1}-${command}.log`)
-    const fd = openSync(log, 'w')
-    const started = now()
-    let result
-    try { result = spawn(command, args, { cwd: root, env: runEnv, stdio: ['ignore', fd, fd], shell: process.platform === 'win32' && command === 'npm' }) }
-    finally { closeSync(fd) }
-    summary.steps.push({ command: [command, ...args].join(' '), seconds: (now() - started) / 1000, status: result.error ? `error: ${result.error.message}` : (result.status ?? result.signal) })
+    const { result, seconds } = runLoggedStep({ cwd: root, env: runEnv, log, command, args }, { spawn, now })
+    const status = result.error ? `error: ${result.error.message}` : (result.status ?? result.signal)
+    summary.steps.push({ command: [command, ...args].join(' '), seconds, status })
     save()
-    if (result.error || result.status !== 0) {
-      print(readFileSync(log, 'utf8').split(/\r?\n/).slice(-100).join('\n'))
-      throw new Error(`${command} ${args.join(' ')} failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status ?? result.signal})`}. Log: ${log}`)
-    }
-    if (command === RUST_INVENTORY[0] && args[0] === RUST_INVENTORY[1] && args[1] === RUST_INVENTORY[2]) {
-      const advisory = readFileSync(log, 'utf8').trim()
-      if (advisory) print(advisory)
-    }
-    print(`PASS ${command} ${args.join(' ')}`)
+    reportStep(print, { command, args, log, result })
   }
 }
 
@@ -660,6 +679,22 @@ export function repositoryKey(common) {
   return createHash('sha256').update(realpathSync(common)).digest('hex').slice(0, 12)
 }
 
+/** Export one index into a private source tree, then validate it before a check can read it. */
+function exportSnapshot(root, revision, env, { work, snapshot }) {
+  const exportEnv = { ...env }
+  if (revision) {
+    const commit = git(root, ['rev-parse', '--verify', `${revision}^{commit}`], env)
+    exportEnv.GIT_INDEX_FILE = join(work, 'index')
+    git(root, ['read-tree', commit], exportEnv)
+  }
+  git(root, ['checkout-index', '--all', '--ignore-skip-worktree-bits', `--prefix=${snapshot.replaceAll('\\', '/')}/`], exportEnv)
+  validateSnapshotLinks(snapshot)
+  const isolated = cleanEnvironment(env)
+  git(snapshot, ['init', '--quiet'], isolated)
+  git(snapshot, ['add', '--force', '--all'], isolated)
+  git(snapshot, ['diff', '--cached', '--check'], isolated)
+}
+
 /**
  * Export the index or a commit, validate links/whitespace, then check synchronously.
  * Include skip-worktree entries without changing the source index or sparse selection.
@@ -691,18 +726,7 @@ export function withSnapshot(root, revision, check, env = process.env, { work, l
   const snapshot = join(work, 'source')
   mkdirSync(snapshot)
   try {
-    const exportEnv = { ...env }
-    if (revision) {
-      const commit = git(root, ['rev-parse', '--verify', `${revision}^{commit}`], env)
-      exportEnv.GIT_INDEX_FILE = join(work, 'index')
-      git(root, ['read-tree', commit], exportEnv)
-    }
-    git(root, ['checkout-index', '--all', '--ignore-skip-worktree-bits', `--prefix=${snapshot.replaceAll('\\', '/')}/`], exportEnv)
-    validateSnapshotLinks(snapshot)
-    const isolated = cleanEnvironment(env)
-    git(snapshot, ['init', '--quiet'], isolated)
-    git(snapshot, ['add', '--force', '--all'], isolated)
-    git(snapshot, ['diff', '--cached', '--check'], isolated)
+    exportSnapshot(root, revision, env, { work, snapshot })
     return check(snapshot)
   } finally { rmSync(launcherOwnsWork ? snapshot : work, { recursive: true, force: true }) }
 }
@@ -807,6 +831,125 @@ export function installHooks(root) {
   return hooks
 }
 
+/** Run the staged index checks using the launcher-owned export when provided. */
+function verifyStaged({ root, env, mode, logs, check, print }) {
+  const { paths, reason } = changedPaths(root, { env })
+  const scope = hookScope(paths)
+  print(`Verifying the staged index (${scope.join(', ') || 'no changed paths'})`)
+  mkdirSync(logs, { recursive: true })
+  const docDiff = join(logs, 'docstrings-0.diff')
+  writeFileSync(docDiff, scopeDiff(root, { staged: true, env }))
+  const meta = { mode, revision: null, scope, reason, changedPaths: paths.length }
+  // Export beside the copied driver to keep the path short and let the launcher clean up.
+  const options = env.VITEST_DEDUP_STAGED_HOOK === '1' ? { work: dirname(SELF), launcherOwned: true } : undefined
+  withSnapshot(root, null, snapshot => {
+    withNodeModules(snapshot, root, () => check(snapshot, hookCommands(mode, paths, docDiff), { env, logRoot: join(logs, '0'), meta, print }))
+  }, env, options)
+}
+
+/** Plan and run the quick profile against the checkout and its cache. */
+function verifyQuick({ root, env, mode, logs, check, print }, { cache, runEnv }) {
+  const { paths, diff, windows, reason } = quickChange(root, env)
+  const scope = hookScope(paths)
+  print(`Quick check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
+  mkdirSync(logs, { recursive: true })
+  const docDiff = join(logs, 'docstrings.diff')
+  writeFileSync(docDiff, diff)
+  const meta = { mode, scope, reason, changedPaths: paths?.length ?? null }
+  withTargetCache(root, cache, () => check(root, quickCommands(paths, diff, docDiff, crateLayout(root), { windows }), { env: runEnv, logRoot: logs, meta, print }))
+}
+
+/** Reserve per-lane cache and export paths for proposed snapshots. */
+function pushWorkspace({ common, cache, env, runEnv }, lane) {
+  // Snapshots never build in the checkout's cache: a test binary bakes its export's
+  // `CARGO_MANIFEST_DIR`, and Cargo would hand it to the checkout once the export is gone. The
+  // cache is keyed by repository so two clones sharing one external cache cannot trade binaries
+  // either, and the caller's coverage and separate build directories are not honored: an
+  // instrumented binary is the same artifact class, and `build.build-dir` is where the
+  // fingerprints live, so a shared one defeats separate target directories. cargo-llvm-cov
+  // forwards its own build-directory variable to Cargo the same way.
+  //
+  // Every snapshot of the repository is exported to one fixed directory. Cargo names artifacts
+  // by their path relative to the workspace root and judges freshness by mtime, so a test binary
+  // built in one export could be reused by a later export with older files, carrying the first
+  // export's baked `CARGO_MANIFEST_DIR`; one path makes a reused artifact point at the current
+  // export, and the lane's lock keeps two runs from sharing it. The directory sits where the
+  // temporary one always did, outside the checkout: Cargo reads configuration and the discovery
+  // walker reads ignore files from every ancestor, so an export under the checkout or the home
+  // directory would see the caller's unstaged `.cargo/config.toml` or `~/.gitignore`. The
+  // user's runtime directory is private where a shared `/tmp` is not.
+  //
+  // Each lane repeats all of that for itself: its own export path and cache, so two lanes share
+  // no artifact. Lane 0 keeps the historical paths.
+  const key = repositoryKey(common)
+  const slot = lane === 0 ? key : `${key}-${lane}`
+  const hookCache = join(cache, 'hook-snapshot', slot)
+  const coverage = join(hookCache, 'llvm-cov-target')
+  const hookEnv = { ...runEnv, CARGO_TARGET_DIR: hookCache, CARGO_BUILD_BUILD_DIR: hookCache, CARGO_LLVM_COV_TARGET_DIR: coverage, CARGO_LLVM_COV_BUILD_DIR: coverage }
+  const work = join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${slot}`)
+  return { work, hookCache, hookEnv }
+}
+
+/** Choose checks and run them against one proposed commit's isolated export. */
+function verifyProposed({ root, env, mode, logs, check, print }, { update, i, focusedBase, workspace }) {
+  const { work, hookCache, hookEnv } = workspace
+  const { revision } = update
+  print(`Verifying proposed commit ${revision}`)
+  mkdirSync(logs, { recursive: true })
+  const docDiff = join(logs, `docstrings-${i}.diff`)
+  const focused = OID.test(focusedBase) && update.branches && !update.updatesMain
+    ? focusedPushScope(root, update, focusedBase, env)
+    : null
+  const { paths, reason } = focused ?? changedPaths(root, { update, env })
+  const range = { revision, baseline: focused?.baseline, env }
+  const diff = scopeDiff(root, range)
+  writeFileSync(docDiff, diff)
+  const scope = hookScope(paths)
+  print(`Local check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
+  if (focused) print('Focused push: CI must enforce release-mode and coverage checks before merge')
+  const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null, ...(focused ? { profile: 'focused' } : {}) }
+  withSnapshot(root, revision, snapshot => {
+    const scanner = join(snapshot, 'scripts/dev/windows-context.mjs')
+    const windows = focused && (windowsForRange(root, paths, range, scanner, diff)
+      || focused.outgoing.some(baseline => windowsForRange(root, paths, { ...range, baseline }, scanner)))
+    const steps = focused
+      ? quickCommands(paths, diff, docDiff, crateLayout(snapshot), { focused: true, windows })
+      : hookCommands(mode, paths, docDiff)
+    withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, steps, { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
+  }, env, { work })
+}
+
+/** Derive Cargo settings while preserving caller limits for a manual lane. */
+function buildSettings({ root, common, env }) {
+  const cache = env.CARGO_TARGET_DIR ? resolve(root, env.CARGO_TARGET_DIR) : join(dirname(common), 'target')
+  const share = String(laneShare())
+  const coverage = env.CARGO_LLVM_COV_TARGET_DIR
+    ? resolve(root, env.CARGO_LLVM_COV_TARGET_DIR)
+    : join(cache, 'llvm-cov-target')
+  const runEnv = { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS || share, RUST_TEST_THREADS: env.RUST_TEST_THREADS || share,
+    CARGO_TARGET_DIR: cache, CARGO_LLVM_COV_TARGET_DIR: coverage }
+  return { cache, runEnv }
+}
+
+/** Run a manual profile in one lane or review every outgoing commit in its isolated lane. */
+function verifyLocked(context, updates) {
+  const { root, common, env, mode, logs, check, print } = context
+  const settings = buildSettings(context)
+  const { cache, runEnv } = settings
+  const manual = mode !== 'pre-push'
+  withLock(common, lane => {
+    if (mode === 'quick') return verifyQuick(context, settings)
+    if (manual) {
+      const meta = { mode, scope: ['manual'], reason: 'manual profile' }
+      return withTargetCache(root, cache, () => check(root, commands(mode), { env: runEnv, logRoot: logs, meta, print }))
+    }
+    const workspace = pushWorkspace({ common, cache, env, runEnv }, lane)
+    const profile = env.VITEST_DEDUP_HOOK_PROFILE ?? ''
+    const focusedBase = profile.startsWith('focused:') ? profile.slice('focused:'.length) : ''
+    for (const [i, update] of updates.entries()) verifyProposed(context, { update, i, focusedBase, workspace })
+  }, { lanes: manual ? 1 : LANES, waitMs: QUEUE_MS, print })
+}
+
 /**
  * Dispatch manual checks, staged/commit snapshot verification, or hook installation.
  * Manual modes check the checkout in its cache; hook modes check isolated exports under one lock,
@@ -829,99 +972,9 @@ export function main(args = process.argv.slice(2), { env = process.env, input, c
   const logRoot = join(common, 'delivery-check-logs')
   pruneLogs(logRoot)
   const logs = join(logRoot, `${Date.now()}-${process.pid}`)
-  if (mode === 'pre-commit') {
-    const { paths, reason } = changedPaths(root, { env })
-    const scope = hookScope(paths)
-    print(`Verifying the staged index (${scope.join(', ') || 'no changed paths'})`)
-    mkdirSync(logs, { recursive: true })
-    const docDiff = join(logs, 'docstrings-0.diff')
-    writeFileSync(docDiff, scopeDiff(root, { staged: true, env }))
-    const meta = { mode, revision: null, scope, reason, changedPaths: paths.length }
-    // Export beside the copied driver to keep the path short and let the launcher clean up.
-    const options = env.VITEST_DEDUP_STAGED_HOOK === '1' ? { work: dirname(SELF), launcherOwned: true } : undefined
-    withSnapshot(root, null, snapshot => {
-      withNodeModules(snapshot, root, () => check(snapshot, hookCommands(mode, paths, docDiff), { env, logRoot: join(logs, '0'), meta, print }))
-    }, env, options)
-    print(`Verification complete. Logs: ${logs}`)
-    return
-  }
-  const cache = env.CARGO_TARGET_DIR ? resolve(root, env.CARGO_TARGET_DIR) : join(dirname(common), 'target')
-  // Each lane gets its share of the host, so lanes running at once do not oversubscribe it.
-  const share = String(laneShare())
-  const runEnv = { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS || share, RUST_TEST_THREADS: env.RUST_TEST_THREADS || share, CARGO_TARGET_DIR: cache, CARGO_LLVM_COV_TARGET_DIR: env.CARGO_LLVM_COV_TARGET_DIR ? resolve(root, env.CARGO_LLVM_COV_TARGET_DIR) : join(cache, 'llvm-cov-target') }
-  // A manual run builds in the checkout's own cache, which a second run must not share.
-  const manual = ['quick', 'fast', 'full'].includes(mode)
-  withLock(common, lane => {
-    if (mode === 'quick') {
-      const { paths, diff, windows, reason } = quickChange(root, env)
-      const scope = hookScope(paths)
-      print(`Quick check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
-      mkdirSync(logs, { recursive: true })
-      const docDiff = join(logs, 'docstrings.diff')
-      writeFileSync(docDiff, diff)
-      const meta = { mode, scope, reason, changedPaths: paths?.length ?? null }
-      withTargetCache(root, cache, () => check(root, quickCommands(paths, diff, docDiff, crateLayout(root), { windows }), { env: runEnv, logRoot: logs, meta, print }))
-      return
-    }
-    if (mode === 'fast' || mode === 'full') {
-      withTargetCache(root, cache, () => check(root, commands(mode), { env: runEnv, logRoot: logs, meta: { mode, scope: ['manual'], reason: 'manual profile' }, print }))
-      return
-    }
-    // Snapshots never build in the checkout's cache: a test binary bakes its export's
-    // `CARGO_MANIFEST_DIR`, and Cargo would hand it to the checkout once the export is gone. The
-    // cache is keyed by repository so two clones sharing one external cache cannot trade binaries
-    // either, and the caller's coverage and separate build directories are not honored: an
-    // instrumented binary is the same artifact class, and `build.build-dir` is where the
-    // fingerprints live, so a shared one defeats separate target directories. cargo-llvm-cov
-    // forwards its own build-directory variable to Cargo the same way.
-    //
-    // Every snapshot of the repository is exported to one fixed directory. Cargo names artifacts
-    // by their path relative to the workspace root and judges freshness by mtime, so a test binary
-    // built in one export could be reused by a later export with older files, carrying the first
-    // export's baked `CARGO_MANIFEST_DIR`; one path makes a reused artifact point at the current
-    // export, and the lane's lock keeps two runs from sharing it. The directory sits where the
-    // temporary one always did, outside the checkout: Cargo reads configuration and the discovery
-    // walker reads ignore files from every ancestor, so an export under the checkout or the home
-    // directory would see the caller's unstaged `.cargo/config.toml` or `~/.gitignore`. The
-    // user's runtime directory is private where a shared `/tmp` is not.
-    //
-    // Each lane repeats all of that for itself: its own export path and cache, so two lanes share
-    // no artifact. Lane 0 keeps the historical paths.
-    const key = repositoryKey(common)
-    const slot = lane === 0 ? key : `${key}-${lane}`
-    const hookCache = join(cache, 'hook-snapshot', slot)
-    const coverage = join(hookCache, 'llvm-cov-target')
-    const hookEnv = { ...runEnv, CARGO_TARGET_DIR: hookCache, CARGO_BUILD_BUILD_DIR: hookCache, CARGO_LLVM_COV_TARGET_DIR: coverage, CARGO_LLVM_COV_BUILD_DIR: coverage }
-    const work = join(env.XDG_RUNTIME_DIR || tmpdir(), `vitest-dedup-hook-${slot}`)
-    const profile = env.VITEST_DEDUP_HOOK_PROFILE ?? ''
-    const focusedBase = profile.startsWith('focused:') ? profile.slice('focused:'.length) : ''
-    for (const [i, update] of updates.entries()) {
-      const { revision } = update
-      print(`Verifying proposed commit ${revision}`)
-      mkdirSync(logs, { recursive: true })
-      const docDiff = join(logs, `docstrings-${i}.diff`)
-      const focused = OID.test(focusedBase) && update.branches && !update.updatesMain
-        ? focusedPushScope(root, update, focusedBase, env)
-        : null
-      const { paths, reason } = focused ?? changedPaths(root, { update, env })
-      const range = { revision, baseline: focused?.baseline, env }
-      const diff = scopeDiff(root, range)
-      writeFileSync(docDiff, diff)
-      const scope = hookScope(paths)
-      print(`Local check scope: ${scope.join(', ') || 'no changed paths'} (${paths === null ? reason : `${paths.length} changed paths; ${reason}`})`)
-      if (focused) print('Focused push: CI must enforce release-mode and coverage checks before merge')
-      const meta = { mode, revision, scope, reason, changedPaths: paths?.length ?? null, ...(focused ? { profile: 'focused' } : {}) }
-      withSnapshot(root, revision, snapshot => {
-        const scanner = join(snapshot, 'scripts/dev/windows-context.mjs')
-        const windows = focused && (windowsForRange(root, paths, range, scanner, diff)
-          || focused.outgoing.some(baseline => windowsForRange(root, paths, { ...range, baseline }, scanner)))
-        const steps = focused
-          ? quickCommands(paths, diff, docDiff, crateLayout(snapshot), { focused: true, windows })
-          : hookCommands(mode, paths, docDiff)
-        withNodeModules(snapshot, root, () => withTargetCache(snapshot, hookCache, () => check(snapshot, steps, { env: hookEnv, logRoot: join(logs, String(i)), meta, print })))
-      }, env, { work })
-    }
-  }, { lanes: manual ? 1 : LANES, waitMs: QUEUE_MS, print })
+  const context = { root, common, env, mode, logs, check, print }
+  if (mode === 'pre-commit') verifyStaged(context)
+  else verifyLocked(context, updates)
   print(`Verification complete. Logs: ${logs}`)
 }
 
