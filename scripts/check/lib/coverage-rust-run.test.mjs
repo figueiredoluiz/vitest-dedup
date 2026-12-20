@@ -90,13 +90,15 @@ test('gate: native coverage inputs keep exact path matching', () => {
     `${helper}.bak`, `nested/${helper}`, 'scripts/check/lib/coverage-floor.test.mjs',
     'scripts/check/lib/coverage-floor.mjs.bak', 'nested/scripts/check/lib/coverage-floor.mjs',
     'scripts/check/lib/coverage-rust-grade.test.mjs', 'scripts/check/lib/coverage-format.mjs.bak',
-    'nested/scripts/check/lib/coverage-rust-grade.mjs']), false)
+    'nested/scripts/check/lib/coverage-rust-grade.mjs', 'scripts/check/lib/coverage-js-policy.mjs',
+    'scripts/check/lib/coverage-platform.mjs.bak', 'nested/scripts/check/lib/coverage-rust-policy.mjs']), false)
 })
 
 test('gate: helper changes retain native coverage exactly once in every affected scope', () => {
   const helpers = ['scripts/check/lib/coverage-rust-run.mjs', 'scripts/check/lib/coverage-floor.mjs',
-    'scripts/check/lib/coverage-rust-grade.mjs', 'scripts/check/lib/coverage-format.mjs']
-  assert.equal(helpers.length, 4)
+    'scripts/check/lib/coverage-rust-grade.mjs', 'scripts/check/lib/coverage-format.mjs',
+    'scripts/check/lib/coverage-platform.mjs', 'scripts/check/lib/coverage-rust-policy.mjs']
+  assert.equal(helpers.length, 6)
   for (const helper of helpers) for (const paths of [[helper], [helper, 'src/lib.rs'], [helper, 'package.json']]) {
     const steps = hookCommands('pre-push', paths).map(step => step.join(' '))
     assert.equal(steps.filter(step => step === 'npm run check:coverage:rust').length, 1)
