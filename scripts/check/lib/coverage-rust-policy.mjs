@@ -40,6 +40,8 @@ export const RUST_MODULES = {
   // Moving CLI subprocess tests into integration targets changes which lines count here.
   // The combined upgrade measured 95.70% (912/953, previous floor 97%).
   'src/main.rs': 95.7,
+  // Extraction-pass bookkeeping: measured at 95.96% (119/124 instrumented lines).
+  'src/read_pass.rs': 95,
   // Native memory readers: measured 41/44 instrumented lines (93.18%) on macOS.
   'src/rss.rs': 93,
   'src/stdout.rs': 100,

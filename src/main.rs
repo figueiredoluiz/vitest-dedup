@@ -5,9 +5,11 @@
 //! individual stages; this binary composes them and preserves their exit-code contract.
 
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode as ProcessExitCode;
 use std::time::Instant;
 use vitest_dedup::cli::{ExitCode, ParsedArgs, ReporterKind};
@@ -31,6 +33,9 @@ mod stdout;
 
 #[cfg(test)]
 mod memory_roof_tests;
+
+mod read_pass;
+use read_pass::{HelperSources, ReadProgress};
 
 /// Run the CLI, preserving quality-gate exit codes and reporting operational errors with
 /// sanitized diagnostics.
@@ -153,54 +158,6 @@ fn extraction_exceeds_roof(
             .saturating_add(suppressions.heap_bytes()),
         resident,
     )
-}
-
-/// Names where the memory roof stopped a pass and what to do about it.
-fn write_roof_diagnostic(
-    stderr: &mut impl Write,
-    pass: &str,
-    args: &ParsedArgs,
-    files_read: usize,
-    remaining: usize,
-) -> Result<()> {
-    writeln!(
-        stderr,
-        "\nvitest-dedup: the {pass} reached the memory budget ({} MiB) after {files_read} file(s); \
-         {remaining} remaining file(s) were not analyzed. Raise --max-memory, pass \
-         --no-memory-cap, or narrow the analyzed directory or `include`.",
-        args.memory_budget_mib.unwrap_or_default()
-    )?;
-    Ok(())
-}
-
-/// Reads each helper source the engine used once: its inline suppressions apply, and the text is
-/// kept for the HTML report when `retain` is given the map and its running size.
-fn take_helper_sources(
-    sources: impl IntoIterator<Item = (PathBuf, String)>,
-    root: &Path,
-    seen: &mut BTreeSet<PathBuf>,
-    suppressions: &mut modes::InlineSuppressionIndex,
-    mut retain: Option<(&mut BTreeMap<PathBuf, String>, &mut usize)>,
-) {
-    for (path, source) in sources {
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        // The engine names its helpers root-relative already; resolving one against the
-        // working directory would join it to a different file of the same relative name.
-        let relative = if path.is_absolute() {
-            relativize_test_path(&path, root)
-        } else {
-            path.clone()
-        };
-        suppressions.scan(&source, &relative);
-        if let Some((kept, text)) = retain.as_mut() {
-            let length = source.len();
-            if kept.insert(relative, source).is_none() {
-                **text += length;
-            }
-        }
-    }
 }
 
 /// Parse arguments and run discovery, extraction, analysis and reporting with native RSS samples.
@@ -385,7 +342,7 @@ fn run_with_engine(
                 vitest_dedup::lang::Sources::committed(revision_files.clone()),
             );
             let mut base_suppressions = modes::InlineSuppressionIndex::default();
-            let mut base_helper_sources = BTreeSet::new();
+            let mut base_helper_sources = HelperSources::new(&config.root);
             // Titles render as the base revision's own committed Vitest major.
             let mut base_majors = vitest_dedup::framework::vitest::version::Majors::committed(
                 &config.root,
@@ -426,13 +383,7 @@ fn run_with_engine(
                     let partial = read.partial;
                     // The committed helper text, so a directive the base revision carried
                     // suppresses the finding it suppressed there.
-                    take_helper_sources(
-                        read.helper_sources,
-                        &config.root,
-                        &mut base_helper_sources,
-                        &mut base_suppressions,
-                        None,
-                    );
+                    base_helper_sources.take(read.helper_sources, &mut base_suppressions, None);
                     files.ensure_readable()?;
                     base_causes.files_partially_read += usize::from(partial);
                     engine.record_read_causes(&mut base_causes);
@@ -446,7 +397,12 @@ fn run_with_engine(
             })?;
             if unread > 0 {
                 base_causes.files_over_memory_budget = unread;
-                write_roof_diagnostic(&mut stderr, "base revision", &args, base_files, unread)?;
+                let counts = ReadProgress::new(base_files, unread);
+                counts.write_roof_diagnostic(
+                    &mut stderr,
+                    "base revision",
+                    args.memory_budget_mib,
+                )?;
             }
             let configuration_degraded = revision_files.configuration_degraded();
             base_causes.project_config_degraded |= configuration_degraded;
@@ -602,7 +558,7 @@ fn run_with_engine(
     // Kept as a Vec even when empty -- `RunModes` borrows it either way.
     let mut inline_suppressions = modes::InlineSuppressionIndex::default();
 
-    let mut seen_helper_sources = std::collections::BTreeSet::new();
+    let mut seen_helper_sources = HelperSources::new(&config.root);
     let mut roof = memory_roof(&args, changed_path_bytes);
     for (index, file) in discovered.files.iter().enumerate() {
         // Whole files only: stopping before a file, once the files read so far reach the budget,
@@ -618,7 +574,8 @@ fn run_with_engine(
                     "the memory budget was reached before this file was analyzed",
                 ));
             }
-            write_roof_diagnostic(&mut stderr, "analysis", &args, files_read, remaining)?;
+            let counts = ReadProgress::new(files_read, remaining);
+            counts.write_roof_diagnostic(&mut stderr, "analysis", args.memory_budget_mib)?;
             break;
         }
         // Source text this file adds to `retained_sources`, charged to the memory roof.
@@ -791,10 +748,8 @@ fn run_with_engine(
         }
         let (entry, partial) = (read.excluded_file, read.partial);
         files_refused += usize::from(!admitted);
-        take_helper_sources(
+        seen_helper_sources.take(
             read.helper_sources,
-            &config.root,
-            &mut seen_helper_sources,
             &mut inline_suppressions,
             retain_sources.then_some((&mut retained_sources, &mut retained_text)),
         );
