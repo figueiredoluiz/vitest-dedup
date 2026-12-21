@@ -622,14 +622,19 @@ impl<'s> Module<'s> {
         }
         Some(match mocking {
             Mocking::Dynamic => MockCall::Dynamic,
-            // The hoist visitor still reaches an optional call when anything else in the file
-            // triggers the transform, so where it runs is not known.
-            Mocking::Hoisted if self.optional_call(call) => MockCall::Dynamic,
-            Mocking::Hoisted if self.hoisting_spelling(call, object) => MockCall::Hoisted,
-            // Only the hoisting transform rewrites an `import()` target to its path; in place,
-            // the call throws when the module loads.
-            Mocking::Hoisted if self.imported_mock_target(call) => MockCall::Dynamic,
-            Mocking::Hoisted => MockCall::InPlace,
+            Mocking::Hoisted => {
+                if self.optional_call(call) {
+                    // Another hoisted call may trigger the transform for this optional call.
+                    MockCall::Dynamic
+                } else if self.hoisting_spelling(call, object) {
+                    MockCall::Hoisted
+                } else if self.imported_mock_target(call) {
+                    // Only a hoisted call has its `import()` target rewritten to a path.
+                    MockCall::Dynamic
+                } else {
+                    MockCall::InPlace
+                }
+            }
         })
     }
 
@@ -723,9 +728,13 @@ impl<'s> Module<'s> {
         {
             return false;
         }
-        let Some(declaration) = tree.parent(declarator) else {
-            return false;
-        };
+        tree.parent(declarator)
+            .is_some_and(|declaration| self.module_variable_declaration(declaration))
+    }
+
+    /// Whether a runtime variable declaration is at module scope, possibly in a named export.
+    fn module_variable_declaration(&self, declaration: NodeId) -> bool {
+        let tree = self.tree;
         if tree.kind(declaration) != "VariableDeclaration"
             || !matches!(
                 tree.text(declaration, "kind"),
