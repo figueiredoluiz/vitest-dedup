@@ -136,6 +136,28 @@ export const RUST_MODULES = {
   // Bounded import traversal: focused measurement covers 123/130 lines (94.62%).
   'src/inventory/imports/traversal.rs': 94,
   'src/inventory/module.rs': 95,
+  // Carry the module's existing floor to each of its extracted proof owners.
+  'src/inventory/module/analysis.rs': 95,
+  'src/inventory/module/api_values.rs': 95,
+  'src/inventory/module/bindings.rs': 95,
+  'src/inventory/module/callability.rs': 95,
+  'src/inventory/module/callee.rs': 95,
+  'src/inventory/module/closed_wrappers.rs': 95,
+  'src/inventory/module/collection.rs': 95,
+  'src/inventory/module/exporting.rs': 95,
+  'src/inventory/module/fixture.rs': 95,
+  'src/inventory/module/import_origins.rs': 95,
+  'src/inventory/module/links.rs': 95,
+  'src/inventory/module/mock_receivers.rs': 95,
+  'src/inventory/module/mocking.rs': 95,
+  'src/inventory/module/reachability.rs': 95,
+  'src/inventory/module/receivers.rs': 95,
+  'src/inventory/module/reexports.rs': 95,
+  'src/inventory/module/registrations.rs': 95,
+  'src/inventory/module/runtime_links.rs': 95,
+  'src/inventory/module/selection.rs': 95,
+  'src/inventory/module/sites.rs': 95,
+  'src/inventory/module/stored_builders.rs': 95,
   // Indexed span containment is guarded by exhaustive queries and an owned-chain work bound.
   'src/inventory/reach.rs': 99,
   // Runner invocation proofs: first measured at 89.52% (487/544 lines).
