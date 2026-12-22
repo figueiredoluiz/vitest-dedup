@@ -114,7 +114,7 @@
     "vitest-dedup-windows-x64-msvc": "0.12.0"
   },
   "devDependencies": {
-    "@babel/parser": "8.1.6",
+    "@babel/parser": "8.1.8",
     "vitest": "5.1.2",
     "vitest4": "npm:vitest@4.1.12",
     "yaml": "2.9.1"
