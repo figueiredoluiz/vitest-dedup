@@ -1,0 +1,7 @@
+import { expect, test, vi } from 'vitest'
+import { register } from './runner'
+
+register('expanded first')
+register('expanded second')
+test('direct first', () => expect(2 + 2).toBe(4))
+test('direct second', () => expect(2 + 2).toBe(4))

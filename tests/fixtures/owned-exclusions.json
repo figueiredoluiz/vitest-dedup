@@ -1,5 +1,20 @@
 {
   "files": {
+    "oracle/unused-mock-imports/implicit.test.tsx": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/exported.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/used.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
     "oracle/table-data-tagged-title/case.test.ts": {
       "reason": "unresolved-context",
       "otherReasons": [],
