@@ -1,6 +1,8 @@
 //! Refusal and retained loads for namespace re-export graphs.
 
 use super::*;
+use crate::inventory::{CycleContext, CyclicExports, ModuleExports};
+use std::collections::HashSet;
 
 /// Namespace re-exports share the import depth limit and do not turn a neutral load into a site.
 #[test]
@@ -153,4 +155,88 @@ fn assert_cycle_after_fanout(root: &Path, root_import: &str) {
         assert_eq!(modules.work.prior_analyses, MAX_IMPORT_ANALYSES);
         assert_eq!(modules.work.retained_bytes, 0);
     }
+}
+
+/// Visit real project links under two live ancestors and vary the evidence for retaining them.
+#[test]
+fn cycle_ancestor_witness_uses_only_direct_cuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["left", "right", "neutral"] {
+        fs::write(root.join(format!("{file}.ts")), "export const value = 1;").unwrap();
+    }
+    for (edge, required) in [
+        ("import './right';", Some(2)),
+        ("export * as fromRight from './right';", Some(2)),
+        ("import type { value } from './neutral';", Some(1)),
+        ("import './neutral';", None),
+        ("import './missing';", None),
+        ("import './leaf';", None),
+    ] {
+        let source = format!(
+            "import './left'; {edge} import './left'; export {{ test as check }} from 'vitest';"
+        );
+        fs::write(root.join("leaf.ts"), source).unwrap();
+        assert_cycle_ancestors(root, required, edge);
+    }
+}
+
+/// A known export and the exact warm replay survive even when no cut-only witness exists.
+fn assert_cycle_ancestors(root: &Path, required: Option<u32>, edge: &str) {
+    let mut modules = Modules::default();
+    let caller = root.join("root.test.ts");
+    let left = modules.sources.resolve(&caller, "./left", root).unwrap();
+    let right = modules.sources.resolve(&caller, "./right", root).unwrap();
+    let leaf = modules.sources.resolve(&caller, "./leaf", root).unwrap();
+    let setting = Setting {
+        dialect: &crate::framework::vitest::DIALECT,
+        globals: false,
+        root,
+        major: crate::framework::Formatting::Unknown,
+    };
+    modules.active.extend([left.clone(), right.clone()]);
+    let cold = modules.exports(&leaf, setting, 3).unwrap();
+    assert!(cold.names.contains_key("check"), "{edge}");
+    let context = modules.cycle_context(&leaf);
+    let cached = modules.work.cycle_exports.get(&context).unwrap();
+    assert_eq!(
+        cached
+            .required_ancestors
+            .map(|mask| mask.get().count_ones()),
+        required,
+        "{edge}"
+    );
+    let unrelated = root.join("unrelated.ts");
+    let more = HashSet::from([left, right.clone(), unrelated]);
+    assert_eq!(
+        cached.direct_cuts_match(&context, &more),
+        required.map(|_| true),
+        "{edge}"
+    );
+    let missing = HashSet::from([right]);
+    assert_eq!(
+        cached.direct_cuts_match(&context, &missing),
+        required.map(|_| false),
+        "{edge}"
+    );
+    assert!(modules.cache.get(&setting.key(&leaf)).is_none());
+    let before = (modules.work.analyses, modules.work.retained_bytes);
+    let warm = modules.exports(&leaf, setting, 3).unwrap();
+    assert_eq!(warm.names, cold.names, "{edge}");
+    assert_eq!(warm.load_events.paths(), cold.load_events.paths(), "{edge}");
+    assert_eq!(
+        (modules.work.analyses, modules.work.retained_bytes),
+        before,
+        "{edge}"
+    );
+}
+
+/// The inline witness replaces the spare-capacity field of the old ancestry vector.
+#[test]
+fn cycle_ancestor_witness_preserves_the_entry_cost() {
+    type FormerEntry = ((Vec<PathBuf>, PathBuf), ModuleExports);
+    assert_eq!(
+        std::mem::size_of::<(CycleContext, CyclicExports)>(),
+        std::mem::size_of::<FormerEntry>()
+    );
 }

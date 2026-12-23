@@ -278,6 +278,7 @@ struct RefusedExports {
 struct ProjectImports {
     seen: bool,
     sole_source_limit: Option<SourceLimitEdge>,
+    direct_cycle_edges: Option<HashSet<PathBuf>>,
     /// The first lookup already performed while validating a replay that missed.
     resolved_first: Option<Option<PathBuf>>,
     /// The resolved project file of the most recent lookup, including a replay.
@@ -286,8 +287,19 @@ struct ProjectImports {
     last_unique_relative: bool,
 }
 
-/// A cycle result belongs to its sorted active ancestors and resolved dependency.
-type CycleContext = (Vec<PathBuf>, PathBuf);
+/// The exact scope under which the requested module was summarized.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct CycleContext {
+    ancestors: Box<[PathBuf]>,
+    module: PathBuf,
+}
+
+/// A partial export summary, with an ancestor witness when all project edges cut directly.
+#[derive(Debug)]
+struct CyclicExports {
+    exports: ModuleExports,
+    required_ancestors: Option<std::num::NonZeroUsize>,
+}
 
 /// Work already spent by one root reading; a refusal stops its remaining import analyses.
 #[derive(Debug)]
@@ -301,7 +313,7 @@ struct ImportWork {
     /// Lookups that cut or reused a cut on an active path. Their ancestors are partial.
     cycle_cuts: usize,
     /// Cycle-cut summaries scoped to this root reading and its retries.
-    cycle_exports: HashMap<CycleContext, ModuleExports>,
+    cycle_exports: HashMap<CycleContext, CyclicExports>,
     /// The part of retained_bytes that may be carried through a retry.
     cycle_bytes: usize,
     refusal: Option<ImportLimit>,
