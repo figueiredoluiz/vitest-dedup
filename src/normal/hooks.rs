@@ -94,14 +94,10 @@ impl Normalizer<'_> {
                     && self.scopes.is_global_at(tree.span(node).start)
             })
         });
-        if dynamic
-            || tree.flag(callback, "async")
-            || tree.flag(callback, "generator")
-            || !tree.list(callback, "params").is_empty()
-        {
+        if dynamic {
             return None;
         }
-        let body = tree.child(callback, "body")?;
+        let body = tree.synchronous_body_without_parameters(callback)?;
         let statements = if tree.kind(body) == "BlockStatement" {
             tree.list(body, "body")
                 .into_iter()

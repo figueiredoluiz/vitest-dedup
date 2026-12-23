@@ -173,6 +173,11 @@ export const RUST_MODULES = {
   'src/inventory/reach.rs': 99,
   // Runner invocation proofs: first measured at 89.52% (487/544 lines).
   'src/inventory/runners.rs': 89.5,
+  // Initial measurements after separating runner reads and proofs.
+  'src/inventory/runners/body.rs': 95, // 140/146 lines.
+  'src/inventory/runners/exports.rs': 97, // 175/180 lines.
+  'src/inventory/runners/parameters.rs': 96, // 170/176 lines.
+  'src/inventory/runners/reader.rs': 90, // 207/228 lines.
   // Returned-object construction: first measured 199/211 lines (94.31%).
   'src/inventory/runners/returned.rs': 94,
   'src/normal.rs': 96,
@@ -197,6 +202,26 @@ export const RUST_MODULES = {
   // Shared operand construction/completion: first measured 191/199 lines (95.98%).
   'src/lang/operands.rs': 95,
   'src/corpus.rs': 99,
+  // Initial measurements for the separated corpus read responsibilities.
+  'src/corpus/case_admission.rs': 100, // 156/156 lines.
+  'src/corpus/case_limit.rs': 100, // 68/68 lines.
+  'src/corpus/case_names.rs': 100, // 92/92 lines.
+  'src/corpus/case_options.rs': 97, // 78/80 lines.
+  'src/corpus/case_reader.rs': 100, // 179/179 lines.
+  'src/corpus/case_reader/frame.rs': 99, // 158/159 lines.
+  'src/corpus/case_reader/frame/observe.rs': 98, // 166/168 lines.
+  'src/corpus/case_rows.rs': 100, // 114/114 lines.
+  'src/corpus/case_rows/reporting.rs': 99, // 205/206 lines.
+  'src/corpus/context.rs': 99, // 139/140 lines.
+  'src/corpus/engine.rs': 100, // 78/78 lines.
+  'src/corpus/exclusion.rs': 97, // 89/91 lines.
+  'src/corpus/file_facts.rs': 100, // 104/104 lines.
+  'src/corpus/file_read.rs': 100, // 179/179 lines.
+  'src/corpus/frame_admission.rs': 100, // 173/173 lines.
+  'src/corpus/imported.rs': 98, // 113/115 lines.
+  'src/corpus/read_report.rs': 100, // 238/238 lines.
+  'src/corpus/read_report/hooks.rs': 100, // 71/71 lines.
+  'src/corpus/recording.rs': 98, // 218/221 lines.
   // Bounded suite invocations: first measured 160/173 lines (92.49%).
   'src/corpus/table_frames.rs': 92.4,
   // Owned primitive representations: all 29 instrumented lines exercised.
@@ -210,8 +235,26 @@ export const RUST_MODULES = {
   'src/corpus/suites.rs': 93,
   // Hook-chain collection: measured at 99.47% (189/190 lines).
   'src/corpus/hooks.rs': 99.4,
+  'src/corpus/hooks/declarations.rs': 99, // 170/171 lines.
+  'src/corpus/hooks/scopes.rs': 100, // 122/122 lines.
   // First-party runner expansion: first measured at 94.18% (372/395 lines).
   'src/corpus/runners.rs': 94.1,
+  // Initial measurements for the extracted runner proof and execution phases.
+  'src/corpus/runners/batch.rs': 98, // 263/267 lines.
+  'src/corpus/runners/batch/closure.rs': 97, // 170/175 lines.
+  'src/corpus/runners/execution.rs': 98, // 157/160 lines.
+  'src/corpus/runners/execution/lifecycle.rs': 98, // 86/87 lines.
+  'src/corpus/runners/execution/reading.rs': 100, // 47/47 lines.
+  'src/corpus/runners/factory_result.rs': 94, // 132/139 lines.
+  'src/corpus/runners/facts.rs': 96, // 56/58 lines.
+  'src/corpus/runners/frame_binding.rs': 99, // 163/164 lines.
+  'src/corpus/runners/positions.rs': 99, // 110/111 lines.
+  'src/corpus/runners/returned.rs': 98, // 193/195 lines.
+  'src/corpus/runners/returned/bindings.rs': 97, // 83/85 lines.
+  'src/corpus/runners/returned/link.rs': 96, // 89/92 lines.
+  'src/corpus/runners/transforms.rs': 96, // 168/174 lines.
+  'src/corpus/runners/transforms/syntax.rs': 87, // 162/186 lines.
+  'src/corpus/runners/work.rs': 96, // 124/129 lines.
   'src/rules.rs': 100,
   'src/rules/names.rs': 100,
   'src/rules/rows.rs': 100,
