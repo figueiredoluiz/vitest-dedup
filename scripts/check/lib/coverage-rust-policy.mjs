@@ -70,6 +70,9 @@ export const RUST_MODULES = {
   // Lowered 2026-11-04 to 96.98%: the earlier analyzer's IR (`Context` serialization, hook guards,
   // `TestCase` helpers) lost its only producer and is uncovered until it is deleted.
   'src/model.rs': 96,
+  // Extracted incomplete-cause detection and ordered reason rendering: first measured at 100%
+  // (131/131 instrumented lines).
+  'src/model/incomplete.rs': 100,
   'src/package_json.rs': 94,
   'src/prerequisites.rs': 99,
   'src/modes.rs': 97,
