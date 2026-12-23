@@ -1,0 +1,120 @@
+//! Structural proofs for tests in a selected collection branch.
+
+use super::*;
+
+impl<'s> Module<'s> {
+    /// The runtime non-framework source of a static module link.
+    pub(super) fn static_project_module(&self, statement: NodeId) -> Option<NodeId> {
+        let tree = self.tree;
+        if !matches!(
+            tree.kind(statement),
+            "ImportDeclaration" | "ExportNamedDeclaration" | "ExportAllDeclaration"
+        ) || tree.erased_declaration(statement)
+        {
+            return None;
+        }
+        tree.child(statement, "source")
+            .filter(|&source| !self.literal_framework_module(source))
+    }
+
+    /// Only this provider may load project code, and known framework uses stay tracked.
+    pub(super) fn isolated_builder_dependency(&self) -> Option<&'s str> {
+        let tree = self.tree;
+        let provider = *self.builder_provider.get_or_init(|| {
+            let provider = tree
+                .list(tree.root(), "body")
+                .into_iter()
+                .flatten()
+                .find_map(|statement| self.static_project_module(statement))?;
+            let spelling = tree.text(provider, "value")?;
+            (!self.evaluates
+                && self.registration_receivers_have_tracked_uses(|node| {
+                    self.untracked_provider_link(node, spelling)
+                }))
+            .then_some(provider)
+        });
+        tree.text(provider?, "value")
+    }
+
+    /// An ordinary test from a stable named framework import with deferred body and string title.
+    pub(super) fn plain_test_call(&self, call: NodeId) -> bool {
+        let tree = self.tree;
+        if tree.kind(call) != "CallExpression" || tree.flag(call, "optional") {
+            return false;
+        }
+        let callee = tree.inner(self.callee(call));
+        let arguments = tree.list(call, "arguments");
+        let [Some(title), Some(body)] = arguments.as_slice() else {
+            return false;
+        };
+        let title = tree.inner(*title);
+        tree.kind(title) == "Literal"
+            && tree.text(title, "value").is_some()
+            && tree.is_function(tree.inner(*body))
+            && matches!(
+                self.proved_registration_binding(callee),
+                Some(RegistrationBinding::FrameworkImport)
+            )
+            && matches!(
+                self.root_origin(callee),
+                Some((Origin::Api(Registers::Test), _))
+            )
+    }
+
+    /// Prove evaluation of a module with admitted framework and safe static project links.
+    pub(super) fn selected_module_tests(&self) -> Option<ModuleExpressions> {
+        if self.evaluates
+            || self.setting.globals
+            || !self.parsed.module_syntax_proved
+            || self.setting.major == Formatting::Unmeasured
+        {
+            return None;
+        }
+        crate::lang::selected_module_expression(
+            self.tree,
+            &self.parsed.scopes,
+            |statement| {
+                self.safe_links.contains(&statement)
+                    || (self.tree.kind(statement) == "ImportDeclaration"
+                        && self.named_framework_test_import(statement))
+            },
+            |expression| self.plain_test_call(expression),
+        )
+        .filter(|_| {
+            // Transforms may visit dead arms and deferred test bodies.
+            !self.tree.nodes().any(|node| {
+                matches!(self.tree.kind(node), "JSXElement" | "JSXFragment")
+                    || self.is_import_meta(node)
+                    || (self.tree.kind(node) == "MemberExpression"
+                        && self
+                            .tree
+                            .child(node, "object")
+                            .and_then(|receiver| self.tree.text(self.tree.inner(receiver), "name"))
+                            .is_some_and(|name| self.setting.dialect.hoists(name)))
+            })
+        })
+    }
+
+    /// Allow only named registration or assertion imports from the framework itself.
+    fn named_framework_test_import(&self, statement: NodeId) -> bool {
+        let tree = self.tree;
+        let dialect = self.setting.dialect;
+        let specifiers = tree.list(statement, "specifiers");
+        tree.child(statement, "source")
+            .is_some_and(|source| self.literal_framework_module(source))
+            && !specifiers.is_empty()
+            && specifiers.into_iter().all(|specifier| {
+                specifier.is_some_and(|specifier| {
+                    tree.text(specifier, "importKind") == Some("type")
+                        || (tree.kind(specifier) == "ImportSpecifier"
+                            && tree.child(specifier, "imported").is_some_and(|imported| {
+                                let name = export_name(tree, imported);
+                                (dialect.registration(&name).is_some_and(|registration| {
+                                    registration.registers == Registers::Test
+                                }) || dialect.is_assertion_namespace(&name))
+                                    && dialect.has_common_namespace_export(&name)
+                            }))
+                })
+            })
+    }
+}

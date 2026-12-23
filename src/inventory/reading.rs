@@ -56,16 +56,7 @@ impl<'a> Input<'a> {
 
     /// Read one pass through the unchanged module analyzer and fresh lookup state.
     fn analyse(&self, modules: &mut Modules) -> Inventory {
-        module::analyse(
-            self.path,
-            self.source,
-            self.parsed,
-            self.setting,
-            modules,
-            0,
-            &mut ProjectImports::default(),
-        )
-        .0
+        module::analyse(self, modules, 0, &mut ProjectImports::default()).0
     }
 }
 

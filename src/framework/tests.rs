@@ -28,7 +28,9 @@ const COLLISIONS: &[(&str, &str)] = &[
     // The `for` keyword, which the parser preflight counts as recursive syntax.
     ("src/lang/limits.rs", "for"),
     // ESTree's field for the condition of an `if`.
-    ("src/inventory/module.rs", "test"),
+    ("src/inventory/module/closed_wrappers.rs", "test"),
+    ("src/inventory/module/mocking.rs", "test"),
+    ("src/inventory/module/receivers.rs", "test"),
     // The same field, in the trace walk's control flow.
     ("src/behavior.rs", "test"),
     ("src/behavior/dataflow.rs", "test"),
