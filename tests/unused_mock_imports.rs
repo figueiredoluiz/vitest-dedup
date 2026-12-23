@@ -1,9 +1,45 @@
-//! Unused mocking imports preserve closed helper expansion and its finding controls.
+//! Proved mocking imports preserve closed helper expansion and its finding controls.
 
 use serde_json::Value;
 use std::fs;
 
 const SOURCES: &[(&str, &str)] = &[
+    (
+        "subject.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/subject.ts"),
+    ),
+    (
+        "mock-runner.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/mock-runner.ts"),
+    ),
+    (
+        "alias.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/alias.test.ts"),
+    ),
+    (
+        "different.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/different.test.ts"),
+    ),
+    (
+        "escape.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/escape.test.ts"),
+    ),
+    (
+        "module.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/module.test.ts"),
+    ),
+    (
+        "setup.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/setup.test.ts"),
+    ),
+    (
+        "helper-use.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/helper-use.test.ts"),
+    ),
+    (
+        "hook.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/hook.test.ts"),
+    ),
     (
         "implicit.test.tsx",
         include_str!("../fixtures/oracle/unused-mock-imports/implicit.test.tsx"),
@@ -46,18 +82,27 @@ const SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
+const CASES: &[(&str, u64, usize)] = &[
+    ("implicit.test.tsx", 4, 0),
+    ("control.test.ts", 0, 2),
+    ("unused.test.ts", 0, 2),
+    ("types.test.ts", 0, 2),
+    ("helper.test.ts", 0, 2),
+    ("used.test.ts", 0, 2),
+    ("alias.test.ts", 0, 2),
+    ("different.test.ts", 0, 1),
+    ("escape.test.ts", 4, 0),
+    ("module.test.ts", 4, 0),
+    ("setup.test.ts", 4, 0),
+    ("helper-use.test.ts", 4, 0),
+    ("hook.test.ts", 4, 0),
+    ("exported.test.ts", 4, 0),
+];
+
 /// Each scope is measured separately so cross-file matches cannot hide missing expansions.
 #[test]
 fn unused_mock_imports_preserve_expansion_and_findings() {
-    for (file, excluded) in [
-        ("implicit.test.tsx", 4),
-        ("control.test.ts", 0),
-        ("unused.test.ts", 0),
-        ("types.test.ts", 0),
-        ("helper.test.ts", 0),
-        ("used.test.ts", 4),
-        ("exported.test.ts", 4),
-    ] {
+    for &(file, excluded, groups) in CASES {
         let root = tempfile::tempdir().unwrap();
         for &(name, source) in SOURCES {
             if !name.contains(".test.") || name == file {
@@ -95,6 +140,6 @@ fn unused_mock_imports_preserve_expansion_and_findings() {
             .iter()
             .filter(|record| record["type"] == "finding" && record["rule"] == "duplicate-test")
             .count();
-        assert_eq!(duplicates, if excluded == 0 { 2 } else { 0 }, "{file}");
+        assert_eq!(duplicates, groups, "{file}");
     }
 }

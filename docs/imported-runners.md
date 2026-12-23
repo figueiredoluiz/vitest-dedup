@@ -37,6 +37,11 @@ cannot close around, a module load the file does not import by name, or a regist
 read as a value refuses the whole file's expansion. Every value it imports from a project module must be
 a runner the proof read.
 
+Named `vi`/`vitest` imports and their local aliases may be used inside the caller's test callbacks
+when the shared receiver proof tracks every use. This includes ordinary `vi.fn()` calls; it does
+not admit module mocks, escaped receivers, hoisted helpers or unproved setup statements. Actual
+mock uses inside an imported helper still require a separate module-effects proof.
+
 A runner qualifies when:
 
 - it is a named or default export, reached directly or through re-export hops, whose binding is
