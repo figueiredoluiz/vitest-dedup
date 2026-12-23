@@ -2,7 +2,10 @@
 
 use super::Setting;
 use crate::framework::Dialect;
-use crate::lang::{Declaration, Imported, Name, Parsed};
+use crate::lang::{Declaration, Imported, Name, Parsed, SymbolId};
+
+#[cfg(test)]
+mod tests;
 
 /// Whether a module can read framework setup utilities whose effects this inventory does not model.
 /// This is deliberately a capability refusal, not a prediction of which calls are hoisted.
@@ -21,13 +24,15 @@ fn safe(dialect: &Dialect, name: &str) -> bool {
 /// Whether a retained framework import can expose a setup utility.
 fn imports(parsed: &Parsed, dialect: &Dialect) -> bool {
     let tree = &parsed.tree;
+    let implicit_emission = std::cell::OnceCell::new();
     for symbol in parsed.scopes.symbols() {
+        let binding = parsed.scopes.symbol(symbol);
         let Declaration::Import {
             import,
             specifier,
             ref imported,
             ..
-        } = parsed.scopes.symbol(symbol).declaration
+        } = binding.declaration
         else {
             continue;
         };
@@ -40,12 +45,40 @@ fn imports(parsed: &Parsed, dialect: &Dialect) -> bool {
             .child(import, "source")
             .and_then(|node| tree.text(node, "value"))
             .is_some_and(|source| dialect.is_api_module(source))
-            && !matches!(imported, Imported::Named(name) if safe(dialect, name))
+            && !matches!(imported, Imported::Named(name)
+                if safe(dialect, name)
+                    || (dialect.mocking_namespace.is_some_and(|mocking| dialect.namespace(name) == Some(mocking))
+                        && unused_mocking_binding(parsed, symbol, &implicit_emission)))
         {
             return true;
         }
     }
     false
+}
+
+/// A named mocking import with no runtime uses cannot expose setup effects through its binding.
+fn unused_mocking_binding(
+    parsed: &Parsed,
+    symbol: SymbolId,
+    implicit_emission: &std::cell::OnceCell<bool>,
+) -> bool {
+    if parsed.parse_errors != 0 || !parsed.module_syntax_proved || parsed.scopes.reads_global_eval()
+    {
+        return false;
+    }
+    let binding = parsed.scopes.symbol(symbol);
+    crate::lang::proof::unwritten(&parsed.scopes, symbol).is_some()
+        && !binding.references.iter().any(|reference| reference.value)
+        // Emission can create reads that the ordinary reference flags do not record.
+        // Keep these forms uncertain; scan once, only for an otherwise eligible import.
+        && !*implicit_emission.get_or_init(|| {
+            parsed.tree.nodes().any(|node| {
+                matches!(
+                    parsed.tree.kind(node),
+                    "JSXElement" | "JSXFragment" | "Decorator"
+                )
+            })
+        })
 }
 
 /// Whether a retained named re-export can expose a framework setup utility.
