@@ -3,7 +3,7 @@
 mod traversal;
 
 use super::{
-    module, ModuleExports, Modules, ParsedImport, ProjectImports, RefusedExports, Setting,
+    module, Input, ModuleExports, Modules, ParsedImport, ProjectImports, RefusedExports, Setting,
     SourceLimitEdge, MAX_DEPTH, MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, UNREAD_IMPORTS,
 };
 use crate::lang::Parsed;
@@ -192,7 +192,8 @@ impl Modules {
         let mut imports = ProjectImports::default();
         let parsed = crate::lang::parse_project(path, &source, &self.sources, setting.root)?;
         let before = RefusalSnapshot::capture();
-        let exports = module::analyse(path, &source, &parsed, setting, self, depth, &mut imports).1;
+        let input = Input::new(path, &source, &parsed, setting);
+        let exports = module::analyse(&input, self, depth, &mut imports).1;
         let unread = UNREAD_IMPORTS.with(std::cell::Cell::get) - before.unread;
         if self.work.refusal.is_none() && unread > 0 {
             self.retain_parse(
@@ -232,16 +233,8 @@ impl Modules {
             .as_ref()
             .and_then(|proof| self.replay_refused_exports(import, proof, &mut imports));
         let exports = replayed.unwrap_or_else(|| {
-            module::analyse(
-                path,
-                source,
-                &entry.parsed,
-                setting,
-                self,
-                depth,
-                &mut imports,
-            )
-            .1
+            let input = Input::new(path, source, &entry.parsed, setting);
+            module::analyse(&input, self, depth, &mut imports).1
         });
         self.work.parsed_imports.insert(key, entry);
         Some(exports)
