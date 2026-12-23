@@ -1,0 +1,157 @@
+//! Work reservations for copies and rendered invocation inputs.
+
+use super::*;
+
+impl Planner<'_> {
+    /// Reserve a complete inventory's owned storage before cloning it.
+    pub(super) fn inventory_copy_work(&mut self, found: &Inventory) -> Option<()> {
+        self.charge(std::mem::size_of::<Inventory>())?;
+        for cost in [
+            found
+                .sites
+                .len()
+                .saturating_mul(std::mem::size_of::<inventory::Site>()),
+            found.loads.len().saturating_mul(std::mem::size_of::<u32>()),
+            found
+                .escapes
+                .len()
+                .saturating_mul(std::mem::size_of::<inventory::Escape>()),
+            found
+                .in_place_mocks
+                .len()
+                .saturating_mul(std::mem::size_of::<inventory::InPlaceMock>()),
+            found
+                .registration_values
+                .capacity()
+                .saturating_mul(std::mem::size_of::<NodeId>().saturating_add(1))
+                .saturating_mul(2),
+        ] {
+            self.charge(cost)?;
+        }
+        self.inventory_payload_copy_work(found)
+    }
+
+    fn inventory_payload_copy_work(&mut self, found: &Inventory) -> Option<()> {
+        if let Some(limit) = &found.import_limit {
+            self.charge(limit.module.as_os_str().len())?;
+        }
+        for site in &found.sites {
+            self.site_copy_work(site)?;
+        }
+        for escape in &found.escapes {
+            self.charge(escape.text.len())?;
+        }
+        for mock in &found.in_place_mocks {
+            self.charge(mock.callee.len())?;
+        }
+        Some(())
+    }
+
+    fn site_copy_work(&mut self, site: &inventory::Site) -> Option<()> {
+        self.charge(
+            site.chain
+                .len()
+                .saturating_mul(std::mem::size_of::<String>())
+                .saturating_add(
+                    site.labels
+                        .len()
+                        .saturating_mul(std::mem::size_of::<inventory::Label>()),
+                )
+                .saturating_add(site.title.as_ref().map_or(0, String::len)),
+        )?;
+        for member in &site.chain {
+            self.charge(member.len())?;
+        }
+        Some(())
+    }
+
+    /// Reserve facts copied by an invocation frame or its private normalization consumer.
+    pub(super) fn frame_facts_copy_work(&mut self, frame: &Frame) -> Option<()> {
+        if let Some(found) = &frame.inventory {
+            self.inventory_copy_work(found)?;
+        }
+        self.derived_copy_work(&frame.derived)
+    }
+
+    /// Reserve owned modifier storage before copying a derived map or its consumer values.
+    pub(super) fn derived_copy_work(&mut self, derived: &DerivedModifiers) -> Option<()> {
+        for modifiers in derived.values() {
+            // Transformation proofs produce scalar scheduling chains, never table payloads.
+            if modifiers.rows.is_some() {
+                return None;
+            }
+            self.charge(
+                std::mem::size_of::<(NodeId, normal::Modifiers)>()
+                    .saturating_mul(2)
+                    .saturating_add(modifiers.chain.len())
+                    .saturating_add(modifiers.untabled.len()),
+            )?;
+        }
+        Some(())
+    }
+
+    /// Reserve a cached leaf's vectors, parameter paths and modifiers before cloning it.
+    pub(super) fn leaf_copy_work(
+        &mut self,
+        plan: &inventory::runners::Plan,
+        derived: &DerivedModifiers,
+    ) -> Option<()> {
+        self.charge(
+            plan.steps
+                .len()
+                .saturating_mul(std::mem::size_of::<inventory::runners::Step>())
+                .saturating_add(
+                    plan.parameters
+                        .len()
+                        .saturating_mul(std::mem::size_of::<inventory::runners::Parameter>()),
+                ),
+        )?;
+        for parameter in &plan.parameters {
+            self.charge(
+                parameter
+                    .bindings
+                    .len()
+                    .saturating_mul(std::mem::size_of::<inventory::runners::ParameterBinding>()),
+            )?;
+            for binding in &parameter.bindings {
+                self.charge(
+                    binding
+                        .path
+                        .len()
+                        .saturating_mul(std::mem::size_of::<String>()),
+                )?;
+                for key in &binding.path {
+                    self.charge(key.len())?;
+                }
+            }
+        }
+        self.derived_copy_work(derived)
+    }
+
+    /// Charge inherited storage and rendered copies before cloning or normalizing a function.
+    pub(super) fn inherited_work(
+        &mut self,
+        parsed: &Parsed,
+        function: NodeId,
+        bindings: &InvocationBindings,
+    ) -> Option<()> {
+        let span = parsed.tree.span(function);
+        let nodes = parsed.tree.descendants(function).count().saturating_add(1);
+        self.charge(nodes)?;
+        for (&symbol, binding) in bindings {
+            let references = &parsed.scopes.symbol(symbol).references;
+            self.charge(references.len().saturating_add(1))?;
+            let used = references
+                .iter()
+                .any(|reference| span.contains(reference.span));
+            self.charge(
+                binding
+                    .form
+                    .len()
+                    .saturating_add(binding.shape.len())
+                    .saturating_mul(if used { nodes } else { 1 }),
+            )?;
+        }
+        Some(())
+    }
+}
