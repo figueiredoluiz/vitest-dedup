@@ -10,7 +10,27 @@
       "otherReasons": ["helper-effects-unproved"],
       "testsExcluded": 4
     },
-    "oracle/unused-mock-imports/used.test.ts": {
+    "oracle/unused-mock-imports/escape.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/module.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/setup.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/helper-use.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 4
+    },
+    "oracle/unused-mock-imports/hook.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": ["helper-effects-unproved"],
       "testsExcluded": 4

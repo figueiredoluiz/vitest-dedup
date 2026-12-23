@@ -297,7 +297,7 @@ impl<'a> Candidate<'a> {
 /// Only a finite caller inventory without uncontrolled load or setup effects opens the batch.
 fn can_expand(parsed: &Parsed, found: &Inventory) -> bool {
     parsed.parse_errors == 0
-        && !found.setup_access
+        && !found.runner_setup_access
         && found.sites.len() <= 2000
         && found.loads.is_empty()
         && found.escapes.is_empty()
