@@ -8,6 +8,7 @@ use super::{
 };
 use crate::lang::Parsed;
 use crate::memory::HeapBytes;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The unresolved project import and its existing analysis context.
@@ -50,6 +51,33 @@ impl<'a> ResolvedImport<'a> {
             path,
             setting,
             depth,
+        }
+    }
+}
+
+/// An owned export analysis and the direct active edges it observed, if any.
+#[derive(Default)]
+struct ExportAnalysis {
+    exports: ModuleExports,
+    direct_cycle_edges: Option<HashSet<PathBuf>>,
+}
+
+impl ProjectImports {
+    /// Keep only an all-cut sequence of project lookups. Any other lookup invalidates it.
+    fn record_cycle_edge(&mut self, cut: Option<&Path>) {
+        let Some(cut) = cut else {
+            self.direct_cycle_edges = None;
+            return;
+        };
+        if !self.seen {
+            self.direct_cycle_edges = Some(HashSet::new());
+        }
+        if let Some(edges) = self
+            .direct_cycle_edges
+            .as_mut()
+            .filter(|edges| !edges.contains(cut))
+        {
+            edges.insert(cut.to_path_buf());
         }
     }
 }
@@ -147,9 +175,15 @@ impl Modules {
             .resolved_first
             .take()
             .unwrap_or_else(|| self.sources.resolve(from, specifier, setting.root));
-        let exports = resolved
-            .as_ref()
+        let observed = resolved
+            .as_deref()
             .map(|path| self.exports(path, setting, depth));
+        imports.record_cycle_edge(
+            resolved
+                .as_deref()
+                .filter(|_| matches!(observed, Some(None))),
+        );
+        let exports = observed.map(Option::unwrap_or_default);
         // The consumers of `last_unique_relative` all conjoin it with this summary's
         // `safe_dependency`, so a summary that cannot prove safety skips the metadata work.
         imports.last_unique_relative = exports
@@ -176,11 +210,11 @@ impl Modules {
     }
 
     /// Reuse unchanged owned syntax, and reuse exports only with the recorded source proof.
-    pub(super) fn parsed_exports(
+    fn parsed_exports(
         &mut self,
         import: ResolvedImport<'_>,
         source: String,
-    ) -> Result<ModuleExports, crate::lang::Refusal> {
+    ) -> Result<ExportAnalysis, crate::lang::Refusal> {
         let ResolvedImport {
             path,
             setting,
@@ -207,7 +241,10 @@ impl Modules {
                 },
             );
         }
-        Ok(exports)
+        Ok(ExportAnalysis {
+            exports,
+            direct_cycle_edges: imports.direct_cycle_edges,
+        })
     }
 
     /// Consume only an identical retained source, releasing accounting on a changed source.
@@ -215,7 +252,7 @@ impl Modules {
         &mut self,
         import: ResolvedImport<'_>,
         source: &str,
-    ) -> Option<ModuleExports> {
+    ) -> Option<ExportAnalysis> {
         let ResolvedImport {
             path,
             setting,
@@ -237,7 +274,10 @@ impl Modules {
             module::analyse(&input, self, depth, &mut imports).1
         });
         self.work.parsed_imports.insert(key, entry);
-        Some(exports)
+        Some(ExportAnalysis {
+            exports,
+            direct_cycle_edges: imports.direct_cycle_edges,
+        })
     }
 
     /// Charge the existing entry layout before retaining syntax or cloning a replay summary.
