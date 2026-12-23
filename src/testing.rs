@@ -15,12 +15,10 @@ use std::path::Path;
 /// Runs `with` over a project holding `files`, with `main` written as its test file and read
 /// through the inventory and a normalizer over it. `globals` decides whether a bare `test` call
 /// registers.
-pub(crate) fn project<T>(
-    main: &str,
-    files: &[(&str, &str)],
-    globals: bool,
-    with: impl for<'a> FnOnce(&'a Path, &'a Parsed, &'a Inventory, &'a mut Normalizer<'a>) -> T,
-) -> T {
+pub(crate) fn project<T, F>(main: &str, files: &[(&str, &str)], globals: bool, with: F) -> T
+where
+    F: for<'a> FnOnce(&'a Path, &'a Parsed, &'a Inventory, &'a mut Normalizer<'a>) -> T,
+{
     let dir = tempfile::tempdir().unwrap();
     for (path, content) in files {
         let path = dir.path().join(path);

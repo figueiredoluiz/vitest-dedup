@@ -118,18 +118,18 @@ fn import_cut_refuses_runner_expansion() {
 fn import_cut_report_uses_specific_detail_and_keeps_the_fallback() {
     let report = |import_limit| {
         let mut engine = Engine::default();
-        let (entry, partial) = engine.record(
-            Path::new("deep.test.ts"),
-            Ok(Ok(FileCorpus {
+        let (entry, partial) = engine.record(RecordRead {
+            relative: Path::new("deep.test.ts"),
+            read: Ok(Ok(FileCorpus {
                 context_refusals: vec![Exclusion::ImportLimit],
                 import_limit,
                 ..FileCorpus::default()
             })),
-            false,
-            Vec::new(),
-            false,
-            None,
-        );
+            keep_sites: false,
+            further: Vec::new(),
+            confined: false,
+            limit: None,
+        });
         assert!(partial);
         entry.unwrap().detail
     };

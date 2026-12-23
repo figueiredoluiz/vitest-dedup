@@ -350,6 +350,17 @@ impl Tree {
             "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression"
         )
     }
+
+    /// Read the body of a callback without async, generator, or parameter declarations.
+    pub(crate) fn synchronous_body_without_parameters(&self, id: NodeId) -> Option<NodeId> {
+        if self.flag(id, "async")
+            || self.flag(id, "generator")
+            || self.list_entries(id, "params").next().is_some()
+        {
+            return None;
+        }
+        self.child(id, "body")
+    }
 }
 
 /// A node or metadata object's fields own their keys, container spines and scalar strings.

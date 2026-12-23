@@ -1439,8 +1439,17 @@ fn disabled_row_rule_preserves_comparison_allowance() {
             setting.compare_suite_rows = config.severity(Rule::DuplicateEachRow) != Severity::Off;
             let parsed =
                 crate::lang::parse_project(&path, source, &run.sources, root.path()).unwrap();
-            let corpus =
-                super::super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+            let corpus = super::super::read_parsed(
+                crate::corpus::runners::Module {
+                    path: &path,
+                    source,
+                    parsed: &parsed,
+                },
+                setting,
+                &mut run,
+                None,
+            )
+            .unwrap();
             assert_record_counts(&corpus, 4, 0);
             assert_independent_names("comparison-selection.test.ts", corpus.clone());
             let outcome = crate::rules::run_with_hooks(
@@ -1801,8 +1810,17 @@ fn shallow_module_syntax_bounds_globals_weights() {
             globals: true,
             ..Setting::vitest5(root.path())
         };
-        let corpus =
-            super::super::read_parsed(&path, &source, setting, &mut run, &parsed, None).unwrap();
+        let corpus = super::super::read_parsed(
+            crate::corpus::runners::Module {
+                path: &path,
+                source: &source,
+                parsed: &parsed,
+            },
+            setting,
+            &mut run,
+            None,
+        )
+        .unwrap();
         assert_record_counts(&corpus, 3, 1);
         assert_independent_names("case.test.js", corpus.clone());
         let (engine, _) = record_table_fixture(&path, corpus);

@@ -1,4 +1,4 @@
-use super::{file, Engine, Exclusion, Failure, FileCorpus, Run, Setting, TestCase};
+use super::{file, Engine, Exclusion, Failure, FileCorpus, RecordRead, Run, Setting, TestCase};
 use crate::framework::vitest::DIALECT;
 use crate::model::{ExclusionReason, Position};
 use std::collections::HashMap;
@@ -24,13 +24,30 @@ mod table_allowance;
 fn read_table_fixture(path: &Path, source: &str, run: &mut Run) -> FileCorpus {
     let root = path.parent().unwrap();
     let parsed = crate::lang::parse_project(path, source, &run.sources, root).unwrap();
-    super::read_parsed(path, source, Setting::vitest5(root), run, &parsed, None).unwrap()
+    super::read_parsed(
+        crate::corpus::runners::Module {
+            path,
+            source,
+            parsed: &parsed,
+        },
+        Setting::vitest5(root),
+        run,
+        None,
+    )
+    .unwrap()
 }
 
 /// Record an already-read fixture so assertions observe the same counts as the CLI.
 fn record_table_fixture(path: &Path, corpus: FileCorpus) -> (Engine, bool) {
     let mut engine = Engine::default();
-    let (_, partial) = engine.record(path, Ok(Ok(corpus)), false, Vec::new(), false, None);
+    let (_, partial) = engine.record(RecordRead {
+        relative: path,
+        read: Ok(Ok(corpus)),
+        keep_sites: false,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     (engine, partial)
 }
 
@@ -64,7 +81,17 @@ fn suite_frames_share_a_file_allowance() {
         [(2, 5, 1, false), (4, 6, 0, true), (6, 6, 0, false)]
     {
         run.tables.suite_rows_used = super::table_frames::MAX_FILE_SUITE_FRAMES - remaining;
-        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        let corpus = super::read_parsed(
+            crate::corpus::runners::Module {
+                path: &path,
+                source,
+                parsed: &parsed,
+            },
+            setting,
+            &mut run,
+            None,
+        )
+        .unwrap();
         assert_eq!(corpus.tests.len(), count, "{remaining}");
         assert_eq!(
             corpus
@@ -330,9 +357,14 @@ fn table_case_allowance_preserves_standalone_duplicates() {
     let setting = Setting::vitest5(root.path());
     let mut run = Run::default();
     let parsed = crate::lang::parse_project(&path, source, &run.sources, root.path()).unwrap();
+    let module = crate::corpus::runners::Module {
+        path: &path,
+        source,
+        parsed: &parsed,
+    };
     for (remaining, total, refused) in [(0, 4, 2), (1, 4, 2), (2, 5, 1), (3, 5, 1), (4, 6, 0)] {
         run.tables.cases_used = super::MAX_TABLE_CASES_PER_FILE - remaining;
-        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        let corpus = super::read_parsed(module, setting, &mut run, None).unwrap();
         assert_eq!(corpus.tests.len(), total);
         let markers: Vec<_> = corpus
             .tests
@@ -390,7 +422,17 @@ fn rows_share_binding_work_without_losing_flat_comparisons() {
     };
     crate::behavior::DATAFLOW_RUNS.with(|count| count.set(0));
     crate::behavior::INITIALIZER_SCANS.with(|count| count.set(0));
-    let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+    let corpus = super::read_parsed(
+        crate::corpus::runners::Module {
+            path: &path,
+            source,
+            parsed: &parsed,
+        },
+        setting,
+        &mut run,
+        None,
+    )
+    .unwrap();
     let cases = corpus.tests;
     assert_eq!(cases.len(), 4);
     assert_eq!(
@@ -438,11 +480,13 @@ fn with_binding_allowance(path: &Path, source: &str, limit: usize) -> FileCorpus
         ..Run::default()
     };
     super::read_parsed(
-        path,
-        source,
+        crate::corpus::runners::Module {
+            path,
+            source,
+            parsed: &parsed,
+        },
         Setting::vitest5(path.parent().unwrap()),
         &mut run,
-        &parsed,
         None,
     )
     .unwrap()
@@ -482,7 +526,14 @@ fn binding_limit_on_rows_of_one_declaration_keeps_the_run_complete() {
         .iter()
         .all(|case| case.exclusion.is_none() && case.binding_limited));
     let mut engine = Engine::default();
-    engine.record(&path, Ok(Ok(corpus)), false, vec![], false, None);
+    engine.record(RecordRead {
+        relative: &path,
+        read: Ok(Ok(corpus)),
+        keep_sites: false,
+        further: vec![],
+        confined: false,
+        limit: None,
+    });
     let outcome = crate::rules::run(&engine.take_files(), &subsumption_config());
     let mut causes = crate::model::IncompleteCauses::default();
     outcome.record_limits(&mut causes);
@@ -609,7 +660,17 @@ fn binding_work_keeps_owned_exact_findings_at_exhaustion() {
         let mut run = Run::default();
         // Start the fixture at the tail of a file's production allowance.
         run.binding_work.spend(256 * 1024 - limit).unwrap();
-        let corpus = super::read_parsed(&path, source, setting, &mut run, &parsed, None).unwrap();
+        let corpus = super::read_parsed(
+            crate::corpus::runners::Module {
+                path: &path,
+                source,
+                parsed: &parsed,
+            },
+            setting,
+            &mut run,
+            None,
+        )
+        .unwrap();
         assert_eq!(corpus.tests.len(), 5);
         assert_eq!(
             corpus.exclusions().get(&Exclusion::UnprovedTableRow),
@@ -624,7 +685,14 @@ fn binding_work_keeps_owned_exact_findings_at_exhaustion() {
             if limit == 0 { 0 } else { 4 }
         );
         let mut engine = Engine::default();
-        let (excluded, _) = engine.record(&path, Ok(Ok(corpus)), false, vec![], false, None);
+        let (excluded, _) = engine.record(RecordRead {
+            relative: &path,
+            read: Ok(Ok(corpus)),
+            keep_sites: false,
+            further: vec![],
+            confined: false,
+            limit: None,
+        });
         assert_eq!(
             excluded
                 .unwrap()
@@ -705,11 +773,13 @@ fn binding_work_is_independent_of_imported_hook_diagnostics() {
             ..Run::default()
         };
         let corpus = super::read_parsed(
-            &path,
-            &source,
+            crate::corpus::runners::Module {
+                path: &path,
+                source: &source,
+                parsed: &parsed,
+            },
             Setting::vitest5(dir.path()),
             &mut run,
-            &parsed,
             None,
         )
         .unwrap();
@@ -5235,27 +5305,27 @@ fn a_recovered_panic_drops_the_run_caches() {
     );
     assert_ne!(format!("{:?}", engine.run), fresh);
     // A thread that never started touched nothing: the caches stay.
-    let (entry, partial) = engine.record(
-        "s.test.ts".as_ref(),
-        Err(Failure::Start("refused".to_owned())),
-        false,
-        Vec::new(),
-        false,
-        None,
-    );
+    let (entry, partial) = engine.record(RecordRead {
+        relative: "s.test.ts".as_ref(),
+        read: Err(Failure::Start("refused".to_owned())),
+        keep_sites: false,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     let entry = entry.unwrap();
     assert_eq!(entry.reason, ExclusionReason::ExtractionFailed);
     assert!(entry.detail.contains("could not start"), "{}", entry.detail);
     assert!(partial);
     assert_ne!(format!("{:?}", engine.run), fresh);
-    let (entry, partial) = engine.record(
-        "p.test.ts".as_ref(),
-        Err(Failure::Panicked),
-        false,
-        Vec::new(),
-        false,
-        None,
-    );
+    let (entry, partial) = engine.record(RecordRead {
+        relative: "p.test.ts".as_ref(),
+        read: Err(Failure::Panicked),
+        keep_sites: false,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     assert_eq!(entry.unwrap().reason, ExclusionReason::ExtractionFailed);
     assert!(partial);
     assert_eq!(format!("{:?}", engine.run), fresh);
@@ -6910,14 +6980,14 @@ fn historical_source_authority_survives_cache_recovery() {
         engine.run.modules.heap_bytes() + view.retained_bytes()
     );
     std::fs::write(root.join("helper.ts"), "export function run(){return 2}").unwrap();
-    engine.record(
-        "panic.test.ts".as_ref(),
-        Err(Failure::Panicked),
-        false,
-        Vec::new(),
-        false,
-        None,
-    );
+    engine.record(RecordRead {
+        relative: "panic.test.ts".as_ref(),
+        read: Err(Failure::Panicked),
+        keep_sites: false,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     engine.read(
         &path,
         "run.test.ts".as_ref(),

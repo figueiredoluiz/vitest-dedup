@@ -70,14 +70,14 @@ fn all_engine_populations_are_charged() {
     });
     corpus.hooks.chains.push(vec![0]);
     let mut run = Engine::default();
-    let (excluded, partial) = run.record(
-        Path::new("a.test.ts"),
-        Ok(Ok(corpus)),
-        true,
-        Vec::new(),
-        false,
-        None,
-    );
+    let (excluded, partial) = run.record(RecordRead {
+        relative: Path::new("a.test.ts"),
+        read: Ok(Ok(corpus)),
+        keep_sites: true,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     assert!(excluded.is_none());
     assert!(!partial);
     run.files.reserve(32);
@@ -164,14 +164,14 @@ fn blind_file_storage_is_independent_of_optional_sites() {
     let corpus = corpora(&[("a.test.ts", source)], &["a.test.ts"]).remove(0);
     assert_eq!(corpus.tests.len(), 1);
     let mut run = Engine::default();
-    run.record(
-        Path::new("a.test.ts"),
-        Ok(Ok(corpus)),
-        false,
-        Vec::new(),
-        false,
-        None,
-    );
+    run.record(RecordRead {
+        relative: Path::new("a.test.ts"),
+        read: Ok(Ok(corpus)),
+        keep_sites: false,
+        further: Vec::new(),
+        confined: false,
+        limit: None,
+    });
     assert_eq!(run.tests, 1);
     assert_eq!(run.unresolved, 1);
     let fields = run.memory_fields();

@@ -719,9 +719,10 @@ fn write_reads(source: &str) -> usize {
 /// update); each count may fall, and a new reader routes through the proof module instead.
 #[test]
 fn binding_writes_are_read_through_the_proof_module() {
-    const READERS: [(&str, usize); 10] = [
+    const READERS: [(&str, usize); 11] = [
         ("behavior/dataflow.rs", 1),
-        ("corpus/runners.rs", 2),
+        ("corpus/runners/batch/closure.rs", 1),
+        ("corpus/runners/factory_result.rs", 1),
         ("lang/proof.rs", 1),
         ("normal.rs", 5),
         ("normal/form.rs", 1),
