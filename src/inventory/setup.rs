@@ -10,7 +10,17 @@ mod tests;
 /// Whether a module can read framework setup utilities whose effects this inventory does not model.
 /// This is deliberately a capability refusal, not a prediction of which calls are hoisted.
 pub(crate) fn setup_access(parsed: &Parsed, setting: Setting) -> bool {
-    imports(parsed, setting.dialect)
+    capability(parsed, setting, false)
+}
+
+/// Remaining setup capability after the caller's existing receiver proof tracks mocking uses.
+pub(super) fn with_tracked_mocking(parsed: &Parsed, setting: Setting) -> bool {
+    capability(parsed, setting, true)
+}
+
+/// Classify imports without weakening unrelated setup capabilities or completeness checks.
+fn capability(parsed: &Parsed, setting: Setting, tracked_mocking: bool) -> bool {
+    imports(parsed, setting.dialect, tracked_mocking)
         || named_reexports(parsed, setting.dialect)
         || unresolved_names(parsed, setting.dialect)
 }
@@ -22,7 +32,7 @@ fn safe(dialect: &Dialect, name: &str) -> bool {
 }
 
 /// Whether a retained framework import can expose a setup utility.
-fn imports(parsed: &Parsed, dialect: &Dialect) -> bool {
+fn imports(parsed: &Parsed, dialect: &Dialect, tracked_mocking: bool) -> bool {
     let tree = &parsed.tree;
     let implicit_emission = std::cell::OnceCell::new();
     for symbol in parsed.scopes.symbols() {
@@ -48,7 +58,7 @@ fn imports(parsed: &Parsed, dialect: &Dialect) -> bool {
             && !matches!(imported, Imported::Named(name)
                 if safe(dialect, name)
                     || (dialect.mocking_namespace.is_some_and(|mocking| dialect.namespace(name) == Some(mocking))
-                        && unused_mocking_binding(parsed, symbol, &implicit_emission)))
+                        && mocking_binding(parsed, symbol, &implicit_emission, tracked_mocking)))
         {
             return true;
         }
@@ -56,11 +66,12 @@ fn imports(parsed: &Parsed, dialect: &Dialect) -> bool {
     false
 }
 
-/// A named mocking import with no runtime uses cannot expose setup effects through its binding.
-fn unused_mocking_binding(
+/// A complete, unwritten mocking binding must have either no runtime reads or proved uses.
+fn mocking_binding(
     parsed: &Parsed,
     symbol: SymbolId,
     implicit_emission: &std::cell::OnceCell<bool>,
+    tracked: bool,
 ) -> bool {
     if parsed.parse_errors != 0 || !parsed.module_syntax_proved || parsed.scopes.reads_global_eval()
     {
@@ -68,7 +79,7 @@ fn unused_mocking_binding(
     }
     let binding = parsed.scopes.symbol(symbol);
     crate::lang::proof::unwritten(&parsed.scopes, symbol).is_some()
-        && !binding.references.iter().any(|reference| reference.value)
+        && (tracked || !binding.references.iter().any(|reference| reference.value))
         // Emission can create reads that the ordinary reference flags do not record.
         // Keep these forms uncertain; scan once, only for an otherwise eligible import.
         && !*implicit_emission.get_or_init(|| {

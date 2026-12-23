@@ -161,6 +161,9 @@ pub struct Inventory {
     /// The module can read non-registration, non-assertion framework utilities. An invocation
     /// proof must account for their setup/mocking semantics even when a read is in a callback.
     pub setup_access: bool,
+    /// Setup capability left after the shared mock-receiver proof, for closed caller expansion
+    /// only. This does not prove a setup call inert or a helper module safe to load.
+    pub(crate) runner_setup_access: bool,
     /// Registering calls, in source order.
     pub sites: Vec<Site>,
     /// Imports of project modules that may register while they load, by where the import starts.

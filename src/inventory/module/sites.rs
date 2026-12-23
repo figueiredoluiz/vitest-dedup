@@ -69,6 +69,11 @@ impl<'s> Module<'s> {
             outputs: SiteOutputs { sites, escapes },
             unreadable_fixture,
         } = facts;
+        let setup_access = crate::inventory::setup_access(self.parsed, self.setting);
+        let runner_setup_access = setup_access
+            && (self.has_untracked_loads()
+                || !self.framework_mocking_uses_are_tracked()
+                || crate::inventory::setup::with_tracked_mocking(self.parsed, self.setting));
         Inventory {
             // Every provider the file's imports and re-exports reach is evaluated, but how many
             // tests several distinct helpers register together is not read, so a file that reaches
@@ -89,7 +94,8 @@ impl<'s> Module<'s> {
             in_place_mocks,
             unreadable_mock_factory: self.unreadable_mock_factory(),
             unreadable_fixture,
-            setup_access: crate::inventory::setup_access(self.parsed, self.setting),
+            setup_access,
+            runner_setup_access,
             sites,
             loads: loads.offsets,
             escapes,

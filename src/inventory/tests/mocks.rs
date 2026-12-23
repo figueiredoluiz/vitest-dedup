@@ -1,5 +1,62 @@
 use super::*;
 
+/// Tracked receiver uses only discharge the closed-caller capability, never scalar/module safety.
+#[test]
+fn caller_mocking_capability_reuses_the_receiver_proof() {
+    for import in ["vi", "vitest", "vi as tools", "vitest as tools"] {
+        let local = import.split_whitespace().last().unwrap();
+        for usage in [
+            format!("{local}.fn()"),
+            format!("{local}['fn']()"),
+            format!("const copy = {local}; copy.fn()"),
+            format!("{local}.spyOn(console, 'log')"),
+        ] {
+            let source =
+                format!("import {{test, {import}}} from 'vitest'; test('a', () => {{ {usage}; }})");
+            let found = inventory_of(&source, &[], false).0;
+            assert_eq!(found.sites.len(), 1, "{source}");
+            assert!(found.setup_access, "{source}");
+            assert!(!found.runner_setup_access, "{source}");
+        }
+    }
+}
+
+/// Untracked uses and other utilities cannot borrow a named mock import's proof.
+#[test]
+fn caller_mocking_capability_retains_independent_refusals() {
+    for source in [
+        "import {test, vi} from 'vitest'; test('a', () => { consume(vi) })",
+        "import {test, vi} from 'vitest'; test('a', () => { const fn = vi.fn })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.unknown() })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.fn = test })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.mock('./dep') })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.doMock('./dep') })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.hoisted(() => 1) })",
+        "import {test, vi} from 'vitest'; test('a', () => { eval('vi.fn()') })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.fn() }); export {vi}",
+        "import {test, vi, unknown} from 'vitest'; test('a', () => { vi.fn() })",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.fn() }); export {vi as tools} from 'vitest'",
+        "import {test, vi} from 'vitest'; test('a', () => { vi.fn() }); void vitest",
+        "import * as api from 'vitest'; api.test('a', () => { api.vi.fn() })",
+        "import {test, vi} from 'vitest'; let duplicate; let duplicate; test('a', () => { vi.fn() })",
+    ] {
+        let found = inventory_of(source, &[], false).0;
+        assert!(found.setup_access, "{source}");
+        assert!(found.runner_setup_access, "{source}");
+    }
+}
+
+/// A tracked mock call does not discharge a registration value's separate escape barrier.
+#[test]
+fn caller_mocking_proof_does_not_discharge_registration_escapes() {
+    let source = "import {test, vi} from 'vitest'; test('a', () => { vi.fn(test) })";
+    let found = inventory_of(source, &[], false).0;
+    assert_eq!(found.sites.len(), 1);
+    assert!(found.setup_access);
+    assert!(!found.runner_setup_access);
+    assert_eq!(found.escapes.len(), 1);
+}
+
 /// Non-hoisted mocks alter dynamic imports when they run, so their file needs a context refusal.
 #[test]
 fn non_hoisted_mocks_are_found_only_through_stable_vitest_bindings() {
