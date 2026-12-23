@@ -33,13 +33,14 @@ fn retained_import_syntax_uses_current_source() {
     for path in [&shared, &other] {
         assert!(modules
             .exports(path, setting, 1)
+            .unwrap()
             .names
             .contains_key("first"));
         assert!(take_unread_imports());
     }
     assert_eq!(modules.work.parsed_imports.len(), 2);
     fs::write(&shared, source.replace("first", "later")).unwrap();
-    let exports = modules.exports(&shared, setting, 1);
+    let exports = modules.exports(&shared, setting, 1).unwrap();
     assert!(exports.names.contains_key("later"));
     assert!(!exports.names.contains_key("first"));
     assert!(take_unread_imports());
@@ -69,13 +70,25 @@ fn retained_import_exports_recheck_the_dependency() {
         major: crate::framework::Formatting::Unknown,
     };
     let mut modules = Modules::default();
-    assert!(modules.exports(&shared, setting, 1).names.is_empty());
+    assert!(modules
+        .exports(&shared, setting, 1)
+        .unwrap()
+        .names
+        .is_empty());
     assert!(take_unread_imports());
-    assert!(modules.exports(&shared, setting, 1).names.is_empty());
+    assert!(modules
+        .exports(&shared, setting, 1)
+        .unwrap()
+        .names
+        .is_empty());
     assert!(take_unread_imports());
     assert_eq!(modules.work.analyses, 2);
     fs::remove_file(original).unwrap();
-    assert!(modules.exports(&shared, setting, 1).names.is_empty());
+    assert!(modules
+        .exports(&shared, setting, 1)
+        .unwrap()
+        .names
+        .is_empty());
     assert!(!take_unread_imports());
     assert_eq!(modules.work.analyses, 3);
     assert_eq!(modules.work.replay_checks, 2);
