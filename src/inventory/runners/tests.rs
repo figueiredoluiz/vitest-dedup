@@ -293,7 +293,7 @@ fn returned_object_templates_refuse_effects_and_uncertain_outcomes() {
                 export: "make",
                 setting,
             },
-            8 * 1024 * 1024,
+            &mut (8 * 1024 * 1024),
         )
     };
     for source in [
@@ -346,7 +346,7 @@ fn returned_parameter_binding_work_is_bounded() {
                     major: crate::framework::Formatting::Unknown,
                 },
             },
-            8 * 1024 * 1024,
+            &mut (8 * 1024 * 1024),
         ),
         Err(Refusal::Limit)
     ));
@@ -375,7 +375,7 @@ fn returned_factory_setup_proofs_charge_expanded_work() {
             export: "make",
             setting,
         },
-        8 * 1024 * 1024,
+        &mut (8 * 1024 * 1024),
     )
     .unwrap();
     assert!(template.work > 400);
@@ -391,7 +391,7 @@ fn returned_factory_setup_proofs_charge_expanded_work() {
                 export: "make",
                 setting,
             },
-            template.work - 1,
+            &mut (template.source.len() + template.work - 1),
         ),
         Err(Refusal::Limit)
     ));

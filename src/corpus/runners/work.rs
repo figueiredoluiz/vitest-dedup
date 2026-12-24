@@ -2,6 +2,60 @@
 
 use super::*;
 
+/// One kind of completed proof, sharing the planner's retention allowance with its sibling.
+pub(super) struct TemplateCache<T> {
+    pub(super) entries: HashMap<TemplateKey, Rc<T>>,
+    pub(super) bytes: usize,
+}
+
+/// A completed read and the two allowances that govern work and retention.
+pub(super) struct TemplateRead<'a, T> {
+    pub(super) key: TemplateKey,
+    pub(super) nodes: usize,
+    pub(super) proof: T,
+    pub(super) retained_bytes: fn(&T) -> usize,
+    pub(super) remaining_work: &'a mut usize,
+    pub(super) sibling_bytes: usize,
+}
+
+impl<T> TemplateCache<T> {
+    /// Start an empty cache with no retained bytes.
+    pub(super) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Charge the parsed proof and retain it only within the shared ceiling.
+    pub(super) fn retain(&mut self, read: TemplateRead<'_, T>) -> Option<Rc<T>> {
+        let TemplateRead {
+            key,
+            nodes,
+            proof,
+            retained_bytes,
+            remaining_work,
+            sibling_bytes,
+        } = read;
+        *remaining_work = remaining_work.checked_sub(nodes)?;
+        let bytes = retained_bytes(&proof)
+            + key.0.capacity()
+            + key.1.capacity()
+            + std::mem::size_of::<(TemplateKey, Rc<T>)>()
+            + 2 * std::mem::size_of::<usize>();
+        let proof = Rc::new(proof);
+        if bytes
+            <= MAX_WORK
+                .saturating_sub(self.bytes)
+                .saturating_sub(sibling_bytes)
+        {
+            self.bytes += bytes;
+            self.entries.insert(key, Rc::clone(&proof));
+        }
+        Some(proof)
+    }
+}
+
 impl Planner<'_> {
     /// Reserve a complete inventory's owned storage before cloning it.
     pub(super) fn inventory_copy_work(&mut self, found: &Inventory) -> Option<()> {

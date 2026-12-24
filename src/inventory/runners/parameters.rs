@@ -2,7 +2,28 @@
 
 use super::{Parameter, ParameterBinding, Refusal};
 use crate::lang::{self, proof, NodeId, Parsed, SymbolId};
+use crate::memory::HeapBytes;
 use std::collections::HashSet;
+
+impl HeapBytes for Parameter {
+    /// Include the owned binding vector and the paths its entries retain.
+    fn heap_bytes(&self) -> usize {
+        let Self { bindings } = self;
+        bindings.heap_bytes()
+    }
+}
+
+impl HeapBytes for ParameterBinding {
+    /// Only the property path owns storage beyond the binding itself.
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            symbol: _,
+            path,
+            default: _,
+        } = self;
+        path.heap_bytes()
+    }
+}
 
 /// A parameter is [`proof::Immutable`]; destructuring may repeat its one binding span.
 fn immutable_parameter(

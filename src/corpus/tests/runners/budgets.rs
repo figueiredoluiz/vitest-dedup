@@ -1,6 +1,67 @@
-//! Caller work and source-read budgets for ordinary helper invocation.
+//! Caller work and source-read budgets for imported helper invocation.
 
 use super::*;
+
+const FACTORY_BUDGET_FILES: &[(&str, &str)] = &[
+    (
+        "helper.ts",
+        include_str!("../../../../fixtures/oracle/helper-proof-work/helper.ts"),
+    ),
+    (
+        "factory-large.test.ts",
+        include_str!("../../../../fixtures/oracle/helper-proof-work/factory-large.test.ts"),
+    ),
+    (
+        "factory-repeated-large.test.ts",
+        include_str!(
+            "../../../../fixtures/oracle/helper-proof-work/factory-repeated-large.test.ts"
+        ),
+    ),
+    (
+        "factory-control.ts",
+        include_str!("../../../../fixtures/oracle/helper-proof-work/factory-control.ts"),
+    ),
+    (
+        "factory-control.test.ts",
+        include_str!("../../../../fixtures/oracle/helper-proof-work/factory-control.test.ts"),
+    ),
+];
+
+/// Distinct large factory proofs spend a shared allowance and repeated proofs retain each call.
+#[test]
+fn imported_factory_proofs_bound_repeated_source_reads() {
+    let results = corpora(
+        FACTORY_BUDGET_FILES,
+        &[
+            "factory-large.test.ts",
+            "factory-repeated-large.test.ts",
+            "factory-control.test.ts",
+        ],
+    );
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result.tests.len())
+            .collect::<Vec<_>>(),
+        [32, 9, 2]
+    );
+    assert_all_wrappers_refused(&results[..1]);
+    assert_rule_absent(
+        owned_findings("factory-large.test.ts", results[0].clone()),
+        Rule::DuplicateTest,
+    );
+    assert!(results[1..]
+        .iter()
+        .flat_map(|result| &result.tests)
+        .all(|case| case.exclusion.is_none()));
+    let distinct: std::collections::HashSet<_> =
+        results[1].tests.iter().map(|case| &case.key).collect();
+    assert_eq!(distinct.len(), 9);
+    assert_eq!(
+        duplicate_count("factory-control.test.ts", results[2].clone()),
+        1
+    );
+}
 
 /// Repeated proofs fit, while distinct exports exhaust the aggregate parse allowance.
 #[test]

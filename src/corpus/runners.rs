@@ -27,8 +27,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use transforms::syntax::transformation_reference;
 use transforms::DerivedModifiers;
+use work::{TemplateCache, TemplateRead};
 
 type InvocationBindings = HashMap<SymbolId, normal::InvocationValue>;
+type TemplateKey = (PathBuf, String);
+type FactoryTemplate = inventory::runners::ReturnedTemplate<inventory::runners::Parameter>;
 
 /// Expand a closed root registration scope; other contexts retain their explicit exclusions.
 /// No subset of a failed batch may erase a wrapper's context or claim complete admission.
@@ -114,8 +117,8 @@ struct Planner<'a> {
     active: HashSet<(PathBuf, u32, u32)>,
     left: usize,
     remaining_work: usize,
-    runner_templates: HashMap<(PathBuf, String), Rc<inventory::runners::Template>>,
-    runner_template_bytes: usize,
+    runner_templates: TemplateCache<inventory::runners::Template>,
+    factory_templates: TemplateCache<FactoryTemplate>,
     /// Calls in this exact parsed caller can share source-local write checks.
     caller: &'a Parsed,
     unwritten_caller_bindings: HashSet<SymbolId>,
@@ -188,6 +191,12 @@ impl<'a> Planner<'a> {
         self.remaining_work
     }
 
+    /// Charge path and export work before owning a key for either structural proof cache.
+    fn template_key(&mut self, path: PathBuf, export: &str) -> Option<TemplateKey> {
+        self.charge(path.as_os_str().len().saturating_add(export.len()))?;
+        Some((path, export.to_owned()))
+    }
+
     /// Reuse completed structural proofs within this caller's fixed source authority.
     fn runner_template(
         &mut self,
@@ -195,33 +204,28 @@ impl<'a> Planner<'a> {
         export: &str,
         run: &Run,
     ) -> Option<Rc<inventory::runners::Template>> {
-        self.charge(path.as_os_str().len().saturating_add(export.len()))?;
-        let key = (path, export.to_owned());
-        if let Some(template) = self.runner_templates.get(&key) {
+        let key = self.template_key(path, export)?;
+        if let Some(template) = self.runner_templates.entries.get(&key) {
             return Some(Rc::clone(template));
         }
-        let template = Rc::new(
-            inventory::runners::template_with_read_budget(
-                inventory::runners::TemplateRequest {
-                    sources: &run.sources,
-                    path: &key.0,
-                    export: &key.1,
-                    setting: self.inventory_setting(),
-                },
-                Some(&mut self.remaining_work),
-            )
-            .ok()?,
-        );
-        self.charge(template.parsed.tree.nodes().count())?;
-        let bytes = template.retained_bytes()
-            + key.0.capacity()
-            + key.1.capacity()
-            + std::mem::size_of::<((PathBuf, String), Rc<inventory::runners::Template>)>();
-        if bytes <= MAX_WORK.saturating_sub(self.runner_template_bytes) {
-            self.runner_template_bytes += bytes;
-            self.runner_templates.insert(key, Rc::clone(&template));
-        }
-        Some(template)
+        let template = inventory::runners::template_with_read_budget(
+            inventory::runners::TemplateRequest {
+                sources: &run.sources,
+                path: &key.0,
+                export: &key.1,
+                setting: self.inventory_setting(),
+            },
+            Some(&mut self.remaining_work),
+        )
+        .ok()?;
+        self.runner_templates.retain(TemplateRead {
+            key,
+            nodes: template.parsed.tree.nodes().count(),
+            proof: template,
+            retained_bytes: inventory::runners::Template::retained_bytes,
+            remaining_work: &mut self.remaining_work,
+            sibling_bytes: self.factory_templates.bytes,
+        })
     }
 
     /// Prove an unchanged binding once in the caller, retaining the old charge elsewhere.

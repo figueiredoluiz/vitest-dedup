@@ -105,26 +105,17 @@ impl Template {
     /// Estimate the owned payload retained by a completed ordinary runner proof.
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.path.heap_bytes()
-            + self.source.capacity()
-            + self.parsed.proof_bytes()
+            + retained_module_bytes(&self.path, &self.source, &self.parsed)
             + self.steps.capacity() * std::mem::size_of::<Step>()
-            + self.parameters.capacity() * std::mem::size_of::<Parameter>()
-            + self
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    parameter.bindings.capacity() * std::mem::size_of::<ParameterBinding>()
-                        + parameter
-                            .bindings
-                            .iter()
-                            .map(|binding| binding.path.heap_bytes())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
+            + self.parameters.heap_bytes()
             + self.dependencies.heap_bytes()
             + self.dependency_bytes.heap_bytes()
     }
+}
+
+/// Estimate the owned source and parsed module retained by either callable proof.
+fn retained_module_bytes(path: &PathBuf, source: &String, parsed: &Parsed) -> usize {
+    path.heap_bytes() + source.capacity() + parsed.proof_bytes()
 }
 
 /// A first-party callable whose module and export path are proved, before its body is interpreted.
@@ -303,18 +294,18 @@ pub(crate) fn template_with_read_budget(
     })
 }
 
-/// Read a named or default first-party callable that returns one inert object value.
+/// Read a first-party factory, charging its source parses to the caller's allowance.
 pub(crate) fn factory_template(
     request: TemplateRequest<'_>,
-    budget: usize,
+    remaining: &mut usize,
 ) -> Result<ReturnedTemplate<Parameter>, Refusal> {
-    let resolved = resolved_template_with_read_budget(request, None)?;
+    let resolved = resolved_template_with_read_budget(request, Some(&mut *remaining))?;
     let parameters = returned_parameters(
         &resolved.parsed,
         resolved.function,
         resolved.found.direct_eval,
     )?;
-    returned::prove_template(resolved, parameters, budget)
+    returned::prove_template(resolved, parameters, *remaining)
 }
 
 /// Resolve a first-party callable while retaining its exact implementation for a specialized

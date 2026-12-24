@@ -692,6 +692,11 @@
       ],
       "testsExcluded": 4
     },
+    "oracle/helper-proof-work/factory-large.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 32
+    },
     "oracle/helper-proof-work/large.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
