@@ -219,7 +219,7 @@ pub(crate) enum ImportLimitKind {
     Depth,
     /// The root exhausted its bounded passes of [`MAX_IMPORT_ANALYSES`] uncached analyses.
     Analyses,
-    /// Imported sources would pass [`MAX_IMPORT_SOURCE_BYTES`].
+    /// Imported sources would pass the reading's source allowance.
     SourceBytes,
 }
 
@@ -314,6 +314,8 @@ struct ImportWork {
     analyses: usize,
     /// Aggregate imported source bytes admitted by every pass over this root.
     bytes: usize,
+    /// The byte ceiling shared by every pass over this root.
+    source_bytes_limit: usize,
     /// Lookups that cut or reused a cut on an active path. Their ancestors are partial.
     cycle_cuts: usize,
     /// Cycle-cut summaries scoped to this root reading and its retries.
@@ -334,11 +336,13 @@ struct ImportWork {
 }
 
 impl Default for ImportWork {
+    /// Starts a root read with the full import source limit and no work spent.
     fn default() -> Self {
         Self {
             prior_analyses: 0,
             analyses: 0,
             bytes: 0,
+            source_bytes_limit: MAX_IMPORT_SOURCE_BYTES,
             cycle_cuts: 0,
             cycle_exports: HashMap::new(),
             cycle_bytes: 0,
@@ -427,7 +431,7 @@ pub(crate) fn take_unread_imports() -> bool {
 
 /// The registration sites described by `input`, following project imports through `modules`.
 pub fn inventory(input: Input<'_>, modules: &mut Modules) -> Inventory {
-    reading::read(input, modules)
+    reading::read(input, modules, MAX_IMPORT_SOURCE_BYTES)
 }
 
 #[cfg(test)]

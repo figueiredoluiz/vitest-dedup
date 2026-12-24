@@ -2,7 +2,7 @@
 
 use super::{
     module, ImportLimitKind, ImportWork, Inventory, Modules, ProjectImports, Setting,
-    MAX_IMPORT_ANALYSIS_PASSES,
+    MAX_IMPORT_ANALYSIS_PASSES, MAX_IMPORT_SOURCE_BYTES,
 };
 use crate::lang::Parsed;
 use std::collections::{HashMap, HashSet};
@@ -61,7 +61,12 @@ impl<'a> Input<'a> {
 }
 
 /// Retry only when an analysis refusal left reusable proof progress within the existing bounds.
-pub(super) fn read(input: Input<'_>, modules: &mut Modules) -> Inventory {
+pub(super) fn read(
+    input: Input<'_>,
+    modules: &mut Modules,
+    source_bytes_limit: usize,
+) -> Inventory {
+    let source_bytes_limit = source_bytes_limit.min(MAX_IMPORT_SOURCE_BYTES);
     let mut prior_analyses = 0usize;
     let mut bytes = 0usize;
     let mut cycle_exports = HashMap::new();
@@ -72,6 +77,7 @@ pub(super) fn read(input: Input<'_>, modules: &mut Modules) -> Inventory {
         modules.work = ImportWork {
             prior_analyses,
             bytes,
+            source_bytes_limit,
             cycle_exports,
             cycle_bytes,
             retained_bytes: cycle_bytes,
