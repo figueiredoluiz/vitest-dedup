@@ -70,10 +70,7 @@ impl<'s> Module<'s> {
             unreadable_fixture,
         } = facts;
         let setup_access = crate::inventory::setup_access(self.parsed, self.setting);
-        let runner_setup_access = setup_access
-            && (self.has_untracked_loads()
-                || !self.framework_mocking_uses_are_tracked()
-                || crate::inventory::setup::with_tracked_mocking(self.parsed, self.setting));
+        let runner_setup_access = self.runner_setup_access(setup_access);
         Inventory {
             // Every provider the file's imports and re-exports reach is evaluated, but how many
             // tests several distinct helpers register together is not read, so a file that reaches

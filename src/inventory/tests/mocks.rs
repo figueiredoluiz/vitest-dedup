@@ -1,5 +1,58 @@
 use super::*;
 
+/// Read the shared local capability without resolving a module's import closure.
+fn local_runner_capability(source: &str) -> bool {
+    let path = Path::new("runner.ts");
+    let parsed = parse(path, source).unwrap();
+    crate::inventory::runner_setup_access(Input::new(
+        path,
+        source,
+        &parsed,
+        Setting {
+            dialect: &DIALECT,
+            globals: false,
+            root: Path::new("."),
+            major: crate::framework::Formatting::Vitest5,
+        },
+    ))
+}
+
+/// The same owned receiver proof visits wide and deep immutable aliases only once per read.
+#[test]
+fn local_mocking_capability_bounds_alias_reads() {
+    for (width, deep, admitted, expected) in [
+        (32, false, true, 64),
+        (32, true, true, 33),
+        (128, false, false, 0),
+        (128, true, true, 129),
+        (512, false, false, 0),
+        (512, true, false, 0),
+    ] {
+        let mut source = String::from("import {vi} from 'vitest';");
+        for index in 0..width {
+            let origin = if deep && index > 0 {
+                format!("copy{}", index - 1)
+            } else {
+                "vi".to_owned()
+            };
+            source.push_str(&format!("const copy{index}={origin};"));
+            if !deep {
+                source.push_str(&format!("function use{index}(){{copy{index}.fn()}}"));
+            }
+        }
+        if deep {
+            source.push_str(&format!("function useLast(){{copy{}.fn()}}", width - 1));
+        }
+        crate::inventory::take_mock_uses();
+        assert_eq!(
+            !local_runner_capability(&source),
+            admitted,
+            "width={width}, deep={deep}"
+        );
+        assert_eq!(crate::inventory::take_mock_uses(), expected);
+    }
+}
+
 /// Tracked receiver uses only discharge the closed-caller capability, never scalar/module safety.
 #[test]
 fn caller_mocking_capability_reuses_the_receiver_proof() {
@@ -17,6 +70,7 @@ fn caller_mocking_capability_reuses_the_receiver_proof() {
             assert_eq!(found.sites.len(), 1, "{source}");
             assert!(found.setup_access, "{source}");
             assert!(!found.runner_setup_access, "{source}");
+            assert!(!local_runner_capability(&source), "{source}");
         }
     }
 }
@@ -43,6 +97,7 @@ fn caller_mocking_capability_retains_independent_refusals() {
         let found = inventory_of(source, &[], false).0;
         assert!(found.setup_access, "{source}");
         assert!(found.runner_setup_access, "{source}");
+        assert!(local_runner_capability(source), "{source}");
     }
 }
 

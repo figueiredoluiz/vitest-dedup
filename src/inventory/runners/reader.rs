@@ -4,7 +4,7 @@ use super::{
     exported, inert_declaration, retained_module_bytes, Export, Parameter, Refusal,
     ResolvedTemplate, ReturnedTemplate, TemplateRequest,
 };
-use crate::inventory::{inventory, setup_access, Input, Inventory, Modules, Setting};
+use crate::inventory::{inventory, runner_setup_access, Input, Inventory, Modules, Setting};
 use crate::lang::{self, NodeId, Parsed, Sources};
 use crate::memory::HeapBytes;
 use std::collections::{HashMap, HashSet};
@@ -77,7 +77,7 @@ impl Reader<'_> {
                 return Err(Refusal::Export);
             }
             let (source, parsed) = self.read(&at.0)?;
-            self.module(&at.0, &parsed)?;
+            self.module(&at.0, &source, &parsed)?;
             match exported(&parsed, &at.1)? {
                 Export::Here(function) => {
                     let found = self.inventory(&at.0, &source, &parsed)?;
@@ -137,11 +137,11 @@ impl Reader<'_> {
     }
 
     /// Prove the eagerly evaluated module closure inert; a cycle cannot borrow an unfinished proof.
-    fn module(&mut self, path: &Path, parsed: &Parsed) -> Result<(), Refusal> {
+    fn module(&mut self, path: &Path, source: &str, parsed: &Parsed) -> Result<(), Refusal> {
         if self.checked.contains(path) {
             return Ok(());
         }
-        if setup_access(parsed, self.setting) {
+        if runner_setup_access(Input::new(path, source, parsed, self.setting)) {
             return Err(Refusal::ModuleEffects);
         }
         self.visits += 1;
@@ -216,8 +216,8 @@ impl Reader<'_> {
             .sources
             .resolve(module.path, source, self.setting.root)
             .ok_or(Refusal::Source)?;
-        let (_, dependency) = self.read(&target)?;
-        self.module(&target, &dependency)?;
+        let (source, dependency) = self.read(&target)?;
+        self.module(&target, &source, &dependency)?;
         let loaded = LoadedModule {
             path: &target,
             parsed: &dependency,

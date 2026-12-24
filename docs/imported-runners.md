@@ -40,7 +40,8 @@ a runner the proof read.
 Named `vi`/`vitest` imports and their local aliases may be used inside the caller's test callbacks
 when the shared receiver proof tracks every use. This includes ordinary `vi.fn()` calls; it does
 not admit module mocks, escaped receivers, hoisted helpers or unproved setup statements. Actual
-mock uses inside an imported helper still require a separate module-effects proof.
+mock uses inside an imported helper use the same receiver proof; the helper's module closure
+must still be inert, and its body and each invocation must satisfy the runner rules below.
 
 A runner qualifies when:
 

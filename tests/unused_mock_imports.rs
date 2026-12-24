@@ -5,6 +5,22 @@ use std::fs;
 
 const SOURCES: &[(&str, &str)] = &[
     (
+        "escaped-mock-runner.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/escaped-mock-runner.ts"),
+    ),
+    (
+        "helper-alias.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/helper-alias.test.ts"),
+    ),
+    (
+        "helper-different.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/helper-different.test.ts"),
+    ),
+    (
+        "helper-escape.test.ts",
+        include_str!("../fixtures/oracle/unused-mock-imports/helper-escape.test.ts"),
+    ),
+    (
         "subject.ts",
         include_str!("../fixtures/oracle/unused-mock-imports/subject.ts"),
     ),
@@ -94,7 +110,10 @@ const CASES: &[(&str, u64, usize)] = &[
     ("escape.test.ts", 4, 0),
     ("module.test.ts", 4, 0),
     ("setup.test.ts", 4, 0),
-    ("helper-use.test.ts", 4, 0),
+    ("helper-use.test.ts", 0, 2),
+    ("helper-alias.test.ts", 0, 2),
+    ("helper-different.test.ts", 0, 1),
+    ("helper-escape.test.ts", 4, 0),
     ("hook.test.ts", 4, 0),
     ("exported.test.ts", 4, 0),
 ];

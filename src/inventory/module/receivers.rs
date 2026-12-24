@@ -3,6 +3,16 @@
 use super::*;
 
 impl<'s> Module<'s> {
+    /// Discharge only named mock capability; module and body effects need separate proofs.
+    pub(super) fn runner_setup_access(&self, access: bool) -> bool {
+        // Namespace imports remain capabilities, so this local proof does not need import
+        // origins. Check that boundary before consulting receiver uses in either consumer.
+        access
+            && (crate::inventory::setup::with_tracked_mocking(self.parsed, self.setting)
+                || self.has_untracked_loads()
+                || !self.framework_mocking_uses_are_tracked())
+    }
+
     /// Every runtime holder of the framework receiver this module can run is tracked: its own
     /// uses, and every module it loads. Computed once, after origins settle.
     pub(super) fn receivers_tracked(&mut self) -> bool {

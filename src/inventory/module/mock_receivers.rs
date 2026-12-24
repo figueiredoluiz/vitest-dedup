@@ -245,6 +245,8 @@ impl<'s> Module<'s> {
 
     /// Follow a stable local alias, or check how this receiver is used.
     fn track_mocking_receiver_read(&self, read: NodeId, pending: &mut Vec<SymbolId>) -> bool {
+        #[cfg(test)]
+        MOCK_USES.with(|uses| uses.set(uses.get() + 1));
         // A name in a type position is erased: it neither reads nor replaces the receiver.
         if self.type_name(read) {
             return true;
