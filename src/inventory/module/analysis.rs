@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Classify named mock capability before a template reader follows any module dependencies.
+pub(in crate::inventory) fn runner_setup_access(input: crate::inventory::Input<'_>) -> bool {
+    let access = crate::inventory::setup_access(input.parsed, input.setting);
+    if !access {
+        return false;
+    }
+    let mut module = Module::new(&input);
+    module.initialize_bindings();
+    module.runner_setup_access(access)
+}
+
 /// Record the module's registrations and the exported values known to register.
 pub(in crate::inventory) fn analyse(
     input: &crate::inventory::Input<'_>,
@@ -60,9 +71,7 @@ impl<'s> Module<'s> {
         &mut self,
         lookup: &mut ExportLookup<'_>,
     ) -> (Vec<Found>, HashSet<SymbolId>, bool) {
-        self.redeclared = self.redeclarations();
-        self.evaluates = crate::inventory::direct_eval(self.parsed);
-        self.rewritten_globals = self.global_writes();
+        self.initialize_bindings();
         self.collect_links(lookup.modules, lookup.depth, lookup.imports);
         let (mut stored_builders, imported_eager_load) = self.collect_origins(lookup.depth);
         self.alias_phase = AliasPhase::Settled;
@@ -75,6 +84,13 @@ impl<'s> Module<'s> {
             stored_builders,
             imported_eager_load || inline_builder_load,
         )
+    }
+
+    /// Settle local binding facts without reading imports, configurations or export summaries.
+    fn initialize_bindings(&mut self) {
+        self.redeclared = self.redeclarations();
+        self.evaluates = crate::inventory::direct_eval(self.parsed);
+        self.rewritten_globals = self.global_writes();
     }
 
     /// Initialize one analysis from the same borrowed source, tree, and framework settings.

@@ -15,12 +15,13 @@ mod imports;
 mod loads;
 mod module;
 #[cfg(test)]
-pub(crate) use module::take_mock_bindings;
+pub(crate) use module::{take_mock_bindings, take_mock_uses};
 mod reach;
 mod reading;
 pub mod runners;
 mod setup;
 pub use exports::Export;
+use module::runner_setup_access;
 pub use reading::Input;
 pub(crate) use setup::setup_access;
 

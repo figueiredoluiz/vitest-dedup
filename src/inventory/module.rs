@@ -41,7 +41,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub(super) use analysis::analyse;
+pub(super) use analysis::{analyse, runner_setup_access};
 use mock_receivers::MockNamespaces;
 
 /// The global bindings that hold the global object.
@@ -51,6 +51,7 @@ const GLOBAL_OBJECTS: [&str; 4] = ["globalThis", "global", "window", "self"];
 thread_local! {
     static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MOCK_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOCK_USES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LINKED_SUMMARIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -58,6 +59,12 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn take_mock_bindings() -> usize {
     MOCK_BINDINGS.with(|bindings| bindings.replace(0))
+}
+
+/// Reset and return this thread's mock receiver read visits for bounded-work regressions.
+#[cfg(test)]
+pub(crate) fn take_mock_uses() -> usize {
+    MOCK_USES.with(|uses| uses.replace(0))
 }
 
 /// Reset and return the export summaries this thread's modules have retained for their links.

@@ -25,7 +25,7 @@
       "otherReasons": ["helper-effects-unproved"],
       "testsExcluded": 4
     },
-    "oracle/unused-mock-imports/helper-use.test.ts": {
+    "oracle/unused-mock-imports/helper-escape.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": ["helper-effects-unproved"],
       "testsExcluded": 4
