@@ -204,6 +204,7 @@ export const RUST_MODULES = {
   'src/lang/proof.rs': 100,
   // Shared operand construction/completion: first measured 191/199 lines (95.98%).
   'src/lang/operands.rs': 95,
+  'src/lang/calls.rs': 100,
   'src/corpus.rs': 99,
   // Initial measurements for the separated corpus read responsibilities.
   'src/corpus/case_admission.rs': 100, // 156/156 lines.
