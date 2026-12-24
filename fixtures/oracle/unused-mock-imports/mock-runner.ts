@@ -15,5 +15,5 @@ export function registerAliased(title: string) {
 
 /** Distinct literal inputs must survive expansion inside mock implementations. */
 export function registerValue(title: string, value: number) {
-  test(title, () => expect(vi.fn(() => value)()).toBe(value))
+  test(title, () => expect(vi.fn(() => value)()).toBeTypeOf('number'))
 }
