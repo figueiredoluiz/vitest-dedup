@@ -21,13 +21,22 @@ struct FactoryCall<'a, 'b> {
 
 struct FactoryExecution<'a, 'b> {
     factory: Module<'a>,
-    plan: inventory::runners::ReturnedPlan,
+    plan: FactoryPlan<'a>,
     call: FactoryCall<'a, 'b>,
+}
+
+/// Construction facts borrowed from a local plan or a retained imported proof.
+struct FactoryPlan<'a> {
+    function: NodeId,
+    parameters: &'a [inventory::runners::Parameter],
+    object: NodeId,
+    setup: &'a [NodeId],
+    work: usize,
 }
 
 struct FactoryFrame<'a> {
     module: Module<'a>,
-    plan: inventory::runners::ReturnedPlan,
+    plan: FactoryPlan<'a>,
     frame: Frame,
     found: Inventory,
 }
@@ -102,12 +111,12 @@ impl Planner<'_> {
             factory,
             FrameRequest {
                 function: plan.function,
-                parameters: &plan.parameters,
+                parameters: plan.parameters,
                 actual: &actual,
                 parent: None,
             },
         )?;
-        self.bind_factory_setup(factory, &plan.setup, &mut frame)?;
+        self.bind_factory_setup(factory, plan.setup, &mut frame)?;
         let found = self.inventory(factory, run)?;
         self.inventory_copy_work(&found)?;
         frame.inventory = Some(Box::new(found.clone()));

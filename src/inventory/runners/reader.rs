@@ -1,10 +1,39 @@
 //! Bounded reads of a runner's export and eagerly evaluated module closure.
 
-use super::{exported, inert_declaration, Export, Refusal, ResolvedTemplate, TemplateRequest};
+use super::{
+    exported, inert_declaration, retained_module_bytes, Export, Parameter, Refusal,
+    ResolvedTemplate, ReturnedTemplate, TemplateRequest,
+};
 use crate::inventory::{inventory, setup_access, Input, Inventory, Modules, Setting};
 use crate::lang::{self, NodeId, Parsed, Sources};
+use crate::memory::HeapBytes;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+impl ReturnedTemplate<Parameter> {
+    /// Estimate the owned construction proof retained between invocations.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let Self {
+            path,
+            source,
+            parsed,
+            function: _,
+            parameters,
+            object: _,
+            setup,
+            work: _,
+            dependencies,
+            resolution_depth: _,
+            dependency_bytes,
+        } = self;
+        std::mem::size_of::<Self>()
+            + retained_module_bytes(path, source, parsed)
+            + parameters.heap_bytes()
+            + setup.capacity() * std::mem::size_of::<NodeId>()
+            + dependencies.heap_bytes()
+            + dependency_bytes.heap_bytes()
+    }
+}
 
 /// Resolve source and linkage with an optional caller-owned parse allowance.
 pub(super) fn resolved_template_with_read_budget(

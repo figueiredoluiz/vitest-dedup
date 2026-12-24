@@ -5,7 +5,7 @@ mod closure;
 use super::returned::ReturnedCalls;
 use super::{
     positions, Batch, CallRequest, Expansion, ImportedHook, Invocation, Module, Planner, Run,
-    Setting, MAX_WORK,
+    Setting, TemplateCache, MAX_WORK,
 };
 use crate::framework::{Chain, Registers};
 use crate::inventory::{Inventory, Label, Site, SiteKind};
@@ -65,8 +65,8 @@ impl<'a> Candidate<'a> {
             active: HashSet::new(),
             left: 2000,
             remaining_work: MAX_WORK,
-            runner_templates: HashMap::new(),
-            runner_template_bytes: 0,
+            runner_templates: TemplateCache::new(),
+            factory_templates: TemplateCache::new(),
             caller: parsed,
             unwritten_caller_bindings: HashSet::new(),
             registrations: HashSet::new(),
@@ -204,6 +204,7 @@ impl<'a> Candidate<'a> {
     /// Runs returned members before ordinary wrappers, as in the closed-position plan.
     fn expand_calls(&mut self, calls: &[&Site], run: &mut Run) -> Option<Vec<Expansion>> {
         let mut expansions = self.expand_returned(run)?;
+        self.planner.factory_templates = TemplateCache::new();
         for &call in calls {
             expansions.push(self.expand_wrapper(call.node, run)?);
         }

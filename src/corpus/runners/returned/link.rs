@@ -28,24 +28,15 @@ impl Planner<'_> {
         let caller = calls.caller;
         let name = link.export_name()?;
         let helper = self.imported_source(caller, link.import, run)?;
-        let template = inventory::runners::factory_template(
-            inventory::runners::TemplateRequest {
-                sources: &run.sources,
-                path: &helper,
-                export: name,
-                setting: self.inventory_setting(),
-            },
-            self.remaining_work(),
-        )
-        .ok()?;
+        let template = self.imported_factory_template(helper, name, run)?;
         let depth = calls.depth.checked_sub(template.resolution_depth)?;
         self.factory_object_work(&template.parsed, template.function, template.object)?;
         self.admit_dependencies(&template.dependency_bytes, &template.dependencies, run)?;
-        let plan = inventory::runners::ReturnedPlan {
+        let plan = FactoryPlan {
             function: template.function,
-            parameters: template.parameters,
+            parameters: &template.parameters,
             object: template.object,
-            setup: template.setup,
+            setup: &template.setup,
             work: template.work,
         };
         self.execute_returned(
@@ -82,7 +73,13 @@ impl Planner<'_> {
         self.execute_returned(
             FactoryExecution {
                 factory: caller,
-                plan,
+                plan: FactoryPlan {
+                    function: plan.function,
+                    parameters: &plan.parameters,
+                    object: plan.object,
+                    setup: &plan.setup,
+                    work: plan.work,
+                },
                 call: FactoryCall {
                     calls: ReturnedCalls {
                         depth: calls.depth - 1,
@@ -106,5 +103,36 @@ impl Planner<'_> {
             return None;
         }
         self.charge(tree.descendants(object).count() + 1)
+    }
+
+    /// Reuse construction in this caller while leaving every invocation check in place.
+    fn imported_factory_template(
+        &mut self,
+        path: PathBuf,
+        export: &str,
+        run: &Run,
+    ) -> Option<Rc<FactoryTemplate>> {
+        let key = self.template_key(path, export)?;
+        if let Some(template) = self.factory_templates.entries.get(&key) {
+            return Some(Rc::clone(template));
+        }
+        let template = inventory::runners::factory_template(
+            inventory::runners::TemplateRequest {
+                sources: &run.sources,
+                path: &key.0,
+                export: &key.1,
+                setting: self.inventory_setting(),
+            },
+            &mut self.remaining_work,
+        )
+        .ok()?;
+        self.factory_templates.retain(TemplateRead {
+            key,
+            nodes: template.parsed.tree.nodes().count(),
+            proof: template,
+            retained_bytes: FactoryTemplate::retained_bytes,
+            remaining_work: &mut self.remaining_work,
+            sibling_bytes: self.runner_templates.bytes,
+        })
     }
 }

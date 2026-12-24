@@ -32,3 +32,35 @@ export function run13(value){test(`case ${value}`,()=>expect(value).toBe(value))
 export function run14(value){test(`case ${value}`,()=>expect(value).toBe(value))}
 /** Register one literal-bound case through export 15. */
 export function run15(value){test(`case ${value}`,()=>expect(value).toBe(value))}
+/** Construct one literal-bound registration through factory make0. */
+export function make0(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make1. */
+export function make1(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make2. */
+export function make2(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make3. */
+export function make3(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make4. */
+export function make4(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make5. */
+export function make5(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make6. */
+export function make6(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make7. */
+export function make7(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make8. */
+export function make8(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make9. */
+export function make9(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make10. */
+export function make10(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make11. */
+export function make11(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make12. */
+export function make12(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make13. */
+export function make13(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make14. */
+export function make14(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}
+/** Construct one literal-bound registration through factory make15. */
+export function make15(value){return {run:()=>test(`case ${value}`,()=>expect(value).toBe(value))}}

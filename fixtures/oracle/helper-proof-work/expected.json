@@ -1,5 +1,29 @@
 {
   "files": {
+    "factory-large.test.ts": {
+      "tasks": 16,
+      "wrapperSites": [
+        "wrapper@2", "wrapper@3", "wrapper@4", "wrapper@5", "wrapper@6", "wrapper@7", "wrapper@8", "wrapper@9",
+        "wrapper@10", "wrapper@11", "wrapper@12", "wrapper@13", "wrapper@14", "wrapper@15", "wrapper@16", "wrapper@17",
+        "wrapper@18", "wrapper@19", "wrapper@20", "wrapper@21", "wrapper@22", "wrapper@23", "wrapper@24", "wrapper@25",
+        "wrapper@26", "wrapper@27", "wrapper@28", "wrapper@29", "wrapper@30", "wrapper@31", "wrapper@32", "wrapper@33"
+      ],
+      "next": {"reasons": ["registered-elsewhere"], "testsExcluded": 32}
+    },
+    "factory-repeated-large.test.ts": {
+      "tasks": 9,
+      "wrapperSites": [
+        "wrapper@2", "wrapper@3", "wrapper@4", "wrapper@5", "wrapper@6", "wrapper@7",
+        "wrapper@8", "wrapper@9", "wrapper@10", "wrapper@11", "wrapper@12", "wrapper@13",
+        "wrapper@14", "wrapper@15", "wrapper@16", "wrapper@17", "wrapper@18", "wrapper@19"
+      ],
+      "next": {}
+    },
+    "factory-control.test.ts": {
+      "tasks": 2,
+      "wrapperSites": ["wrapper@2", "wrapper@3", "wrapper@4", "wrapper@5"],
+      "next": {}
+    },
     "large.test.ts": {
       "tasks": 16,
       "wrapperSites": [
