@@ -3,8 +3,7 @@
 use super::{ExportAnalysis, RefusalSnapshot, ResolvedImport};
 use crate::inventory::{
     CycleContext, CyclicExports, Formatting, ImportLimit, ImportLimitKind, ModuleExports, Modules,
-    Setting, MAX_DEPTH, MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, MAX_IMPORT_SOURCE_BYTES,
-    UNREAD_IMPORTS,
+    Setting, MAX_DEPTH, MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, UNREAD_IMPORTS,
 };
 use crate::memory::HeapBytes;
 use std::collections::HashSet;
@@ -158,7 +157,7 @@ impl Modules {
         let Some(source) = self.sources.read(import.path) else {
             return Ok(ExportAnalysis::default());
         };
-        if source.len() > MAX_IMPORT_SOURCE_BYTES - self.work.bytes {
+        if source.len() > self.work.source_bytes_limit - self.work.bytes {
             self.refuse(ImportLimitKind::SourceBytes, import);
             return Ok(ExportAnalysis::default());
         }

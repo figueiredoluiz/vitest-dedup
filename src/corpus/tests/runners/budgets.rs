@@ -27,6 +27,49 @@ const FACTORY_BUDGET_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The inventory's second read must fit alongside the callable reader's first read.
+#[test]
+fn imported_callable_budgets_include_inventory_dependencies() {
+    const DEPENDENCY: &str =
+        include_str!("../../../../fixtures/oracle/inventory-dependency-work/dependency.ts");
+    const HELPER: &str =
+        include_str!("../../../../fixtures/oracle/inventory-dependency-work/helper.ts");
+    const ORDINARY: &str =
+        include_str!("../../../../fixtures/oracle/inventory-dependency-work/ordinary.test.ts");
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/inventory-dependency-work/factory.test.ts");
+    let large = format!("{DEPENDENCY}/*{}*/", "x".repeat(5 * 1024 * 1024));
+    let paths = ["ordinary.test.ts", "factory.test.ts"];
+    for (dependency, accepted) in [(DEPENDENCY, true), (large.as_str(), false)] {
+        let corpora = corpora(
+            &[
+                ("dependency.ts", dependency),
+                ("helper.ts", HELPER),
+                (paths[0], ORDINARY),
+                (paths[1], FACTORY),
+            ],
+            &paths,
+        );
+        for (path, corpus) in paths.into_iter().zip(corpora) {
+            let expected_count = if accepted || path == paths[0] { 2 } else { 4 };
+            assert_eq!(corpus.tests.len(), expected_count, "{path}");
+            if accepted {
+                assert!(corpus.tests.iter().all(|case| case.exclusion.is_none()));
+                assert_eq!(duplicate_count(path, corpus), 1);
+            } else {
+                for case in &corpus.tests {
+                    assert_eq!(
+                        case.exclusion,
+                        Some(Exclusion::RegisteredElsewhere),
+                        "{path}"
+                    );
+                }
+                assert_rule_absent(owned_findings(path, corpus), Rule::DuplicateTest);
+            }
+        }
+    }
+}
+
 /// Distinct large factory proofs spend a shared allowance and repeated proofs retain each call.
 #[test]
 fn imported_factory_proofs_bound_repeated_source_reads() {

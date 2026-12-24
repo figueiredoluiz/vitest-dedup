@@ -4,7 +4,9 @@ use super::{
     exported, inert_declaration, retained_module_bytes, Export, Parameter, Refusal,
     ResolvedTemplate, ReturnedTemplate, TemplateRequest,
 };
-use crate::inventory::{inventory, runner_setup_access, Input, Inventory, Modules, Setting};
+use crate::inventory::{
+    reading, runner_setup_access, Input, Inventory, Modules, Setting, MAX_IMPORT_SOURCE_BYTES,
+};
 use crate::lang::{self, NodeId, Parsed, Sources};
 use crate::memory::HeapBytes;
 use std::collections::{HashMap, HashSet};
@@ -105,10 +107,26 @@ impl Reader<'_> {
         Err(Refusal::Limit)
     }
 
-    /// Collects the resolved implementation's inventory under the same source authority.
-    fn inventory(&self, path: &Path, source: &str, parsed: &Parsed) -> Result<Inventory, Refusal> {
+    /// Collects the inventory under the caller's remaining source allowance.
+    fn inventory(
+        &mut self,
+        path: &Path,
+        source: &str,
+        parsed: &Parsed,
+    ) -> Result<Inventory, Refusal> {
         let mut modules = Modules::with_sources(self.sources.clone());
-        let found = inventory(Input::new(path, source, parsed, self.setting), &mut modules);
+        let source_limit = self
+            .remaining
+            .as_deref()
+            .copied()
+            .unwrap_or(MAX_IMPORT_SOURCE_BYTES);
+        let input = Input::new(path, source, parsed, self.setting);
+        let found = reading::read(input, &mut modules, source_limit);
+        if let Some(remaining) = self.remaining.as_deref_mut() {
+            *remaining = remaining
+                .checked_sub(modules.work.bytes)
+                .ok_or(Refusal::Limit)?;
+        }
         if found.import_limit.is_some() {
             return Err(Refusal::Limit);
         }

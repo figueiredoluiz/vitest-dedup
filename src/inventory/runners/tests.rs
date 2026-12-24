@@ -3,6 +3,43 @@
 use super::*;
 use crate::framework::vitest::DIALECT;
 
+/// Count both reads at the byte boundary and leave a refused parse uncharged.
+#[test]
+fn template_inventory_spends_only_admitted_dependency_bytes() {
+    let dependency =
+        include_str!("../../../fixtures/oracle/inventory-dependency-work/dependency.ts");
+    let helper = include_str!("../../../fixtures/oracle/inventory-dependency-work/helper.ts");
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join("helper.ts");
+    std::fs::write(root.join("dependency.ts"), dependency).unwrap();
+    std::fs::write(&path, helper).unwrap();
+    let sources = Sources::default();
+    let required = helper.len() + 2 * dependency.len();
+    for (budget, refusal, left) in [
+        (required, None, 0),
+        (required - 1, Some(Refusal::Limit), dependency.len() - 1),
+    ] {
+        let mut remaining = budget;
+        let result = resolved_template_with_read_budget(
+            TemplateRequest {
+                sources: &sources,
+                path: &path,
+                export: "run",
+                setting: Setting {
+                    dialect: &DIALECT,
+                    globals: false,
+                    root,
+                    major: crate::framework::Formatting::Unknown,
+                },
+            },
+            Some(&mut remaining),
+        );
+        assert_eq!(result.err(), refusal, "{budget}");
+        assert_eq!(remaining, left, "{budget}");
+    }
+}
+
 /// Locate one top-level initializer in an owned proof input.
 fn proof_initializer(parsed: &Parsed, name: &str) -> NodeId {
     let symbol = parsed
