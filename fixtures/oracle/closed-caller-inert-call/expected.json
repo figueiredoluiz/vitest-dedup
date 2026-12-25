@@ -1,0 +1,18 @@
+{
+  "blindUnderCurrent": ["ordinary.test.ts"],
+  "files": {
+    "iterator.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "ordinary.test.ts": {
+      "tasks": 4,
+      "wrapperSites": ["wrapper@7", "wrapper@8"],
+      "next": {
+        "reasons": ["registered-elsewhere", "helper-effects-unproved"],
+        "testsExcluded": 4
+      }
+    }
+  }
+}

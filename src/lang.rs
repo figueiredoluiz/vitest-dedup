@@ -6,6 +6,7 @@
 //! and knows nothing of tests.
 
 mod build;
+mod calls;
 mod completion;
 pub(crate) mod js_text;
 pub(crate) mod limits;
@@ -22,6 +23,7 @@ mod syntax;
 pub mod text;
 mod tree;
 
+pub use calls::call_completes_inertly;
 pub use completion::completes_inertly;
 pub(crate) use completion::{
     fresh_loop_binding, primitive, selected_module_expression, ModuleExpressions,
