@@ -1,9 +1,25 @@
 //! Closure checks after all invocations have an admitted result.
 
 use super::Candidate;
-use crate::inventory::{Site, SiteKind};
+use crate::framework::Registers;
+use crate::inventory::{Inventory, Site, SiteKind};
 use crate::lang::{Declaration, NodeId, Parsed, SymbolId, Tree};
 use std::collections::{HashMap, HashSet};
+
+/// Only a finite caller inventory without uncontrolled load or setup effects opens the batch.
+pub(super) fn can_expand(parsed: &Parsed, found: &Inventory) -> bool {
+    parsed.parse_errors == 0
+        && !found.runner_setup_access
+        && found.sites.len() <= 2000
+        && found.loads.is_empty()
+        && found.escapes.is_empty()
+        && found.sites.iter().all(|site| {
+            matches!(
+                site.kind,
+                SiteKind::Registers(Registers::Test | Registers::Suite) | SiteKind::Wrapper(_)
+            )
+        })
+}
 
 /// Every runtime dependency must already have a proof, even when its binding is unused.
 pub(super) fn imports(batch: &Candidate<'_>, run: &super::Run) -> Option<()> {

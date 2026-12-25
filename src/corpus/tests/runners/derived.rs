@@ -178,6 +178,7 @@ fn read_promoted(project: &mut ProofProject, batch: &crate::corpus::runners::Bat
         values: Default::default(),
         sites,
         registrations,
+        inert_statements: batch.inert_statements.clone(),
         derived: Default::default(),
     };
     crate::corpus::read_parsed(

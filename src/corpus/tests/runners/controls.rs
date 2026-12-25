@@ -2,6 +2,101 @@
 
 use super::*;
 
+const INERT_CALL_RUNNER: &str =
+    include_str!("../../../../fixtures/oracle/closed-caller-inert-call/runner.ts");
+const INERT_CALL_SUITE: &str =
+    include_str!("../../../../fixtures/oracle/closed-caller-inert-call/suite.test.ts");
+
+/// The same inert setup fact applies to expanded and handwritten comparisons.
+#[test]
+fn proved_inert_caller_calls_preserve_comparison_context() {
+    for (source, comparable, duplicates) in [
+        (
+            include_str!("../../../../fixtures/oracle/closed-caller-inert-call/ordinary.test.ts"),
+            4,
+            3,
+        ),
+        (INERT_CALL_SUITE, 3, 1),
+        (
+            include_str!("../../../../fixtures/oracle/closed-caller-inert-call/local.test.ts"),
+            2,
+            1,
+        ),
+    ] {
+        let corpus = corpora(
+            &[("runner.ts", INERT_CALL_RUNNER), ("case.test.ts", source)],
+            &["case.test.ts"],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), comparable, "{source}");
+        assert!(corpus.exclusions().is_empty(), "{source}");
+        let key = corpus
+            .tests
+            .iter()
+            .find(|case| case.title.as_deref() != Some("different"))
+            .unwrap()
+            .key;
+        for case in &corpus.tests {
+            assert_eq!(
+                case.key == key,
+                case.title.as_deref() != Some("different"),
+                "{source}"
+            );
+        }
+        assert_eq!(
+            duplicate_count("case.test.ts", corpus),
+            duplicates,
+            "{source}"
+        );
+    }
+}
+
+/// A call the shared proof refuses must keep the caller exclusion.
+#[test]
+fn effectful_caller_setup_stays_unproved() {
+    let source =
+        include_str!("../../../../fixtures/oracle/closed-caller-inert-call/effect.test.ts");
+    let corpus = corpora(
+        &[("runner.ts", INERT_CALL_RUNNER), ("case.test.ts", source)],
+        &["case.test.ts"],
+    )
+    .remove(0);
+    assert_eq!(corpus.tests.len(), 2);
+    assert_eq!(
+        corpus.exclusions(),
+        std::collections::BTreeMap::from([
+            (Exclusion::RegisteredElsewhere, 1),
+            (Exclusion::UnprovedRunner, 1),
+        ])
+    );
+    assert!(owned_findings("case.test.ts", corpus).findings.is_empty());
+}
+
+/// Module and suite calls spend one allowance before their batch may expand.
+#[test]
+fn inert_caller_calls_share_the_batch_work_budget() {
+    let suite = "describe('closed caller'";
+    let setup = "  prepare()\n";
+    assert_eq!(INERT_CALL_SUITE.matches(suite).count(), 1);
+    assert_eq!(INERT_CALL_SUITE.matches(setup).count(), 1);
+    for (calls, excluded) in [(2, 0), (80, 3)] {
+        let caller = INERT_CALL_SUITE
+            .replace(suite, &format!("{}{suite}", "prepare()\n".repeat(calls)))
+            .replace(setup, &setup.repeat(calls));
+        let corpus = corpora(
+            &[("runner.ts", INERT_CALL_RUNNER), ("case.test.ts", &caller)],
+            &["case.test.ts"],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 3);
+        assert_eq!(corpus.exclusions().values().sum::<usize>(), excluded);
+        assert_eq!(
+            duplicate_count("case.test.ts", corpus),
+            usize::from(excluded == 0)
+        );
+    }
+}
+
 /// Named and default callables become comparable; changing the actual behavior retains silence.
 #[test]
 fn permanent_runner_controls_preserve_execution_counts_and_findings() {

@@ -78,6 +78,7 @@ pub(super) fn expand(
         refused,
         templates: HashSet::new(),
         mutation_sites: HashSet::new(),
+        inert_statements: None,
     }
 }
 
@@ -124,6 +125,8 @@ struct Planner<'a> {
     unwritten_caller_bindings: HashSet<SymbolId>,
     /// The calling file's top-level registering calls; see [`Frame::registrations`].
     registrations: HashSet<NodeId>,
+    /// Shared caller statement proof, meaningful only in the caller's parsed tree.
+    inert_statements: Option<Rc<HashSet<NodeId>>>,
     /// The registering calls of the invocation being planned, by start byte, outermost first: the
     /// cases it produces are distinct declarations, one per execution path.
     invocation: Vec<u32>,

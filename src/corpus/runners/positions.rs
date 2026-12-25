@@ -3,7 +3,7 @@
 use super::{returned_result_binding, ReturnedBinding};
 use crate::framework::Registers;
 use crate::inventory::{self, Inventory, Site, SiteKind};
-use crate::lang::{NodeId, Parsed, Tree};
+use crate::lang::{self, NodeId, Parsed, Tree};
 use crate::normal::titles;
 use std::collections::{HashMap, HashSet};
 
@@ -14,12 +14,17 @@ pub(super) struct Positions {
     pub suite_statements: HashSet<NodeId>,
     pub registrations: HashSet<NodeId>,
     pub stated: HashMap<NodeId, NodeId>,
+    pub inert_statements: HashSet<NodeId>,
     pub result_sites: HashSet<NodeId>,
     pub returned_bindings: Vec<(ReturnedBinding, bool)>,
 }
 
 /// The closed sequence starts at the file root and opens only proved bare suite bodies.
-pub(super) fn collect(parsed: &Parsed, found: &Inventory) -> Option<Positions> {
+pub(super) fn collect(
+    parsed: &Parsed,
+    found: &Inventory,
+    remaining_work: &mut usize,
+) -> Option<Positions> {
     let tree = &parsed.tree;
     let statements: Vec<_> = tree
         .list(tree.root(), "body")
@@ -29,6 +34,12 @@ pub(super) fn collect(parsed: &Parsed, found: &Inventory) -> Option<Positions> {
     let mut walk = Walk {
         parsed,
         direct_eval: found.direct_eval,
+        prove_inert_calls: !found.direct_eval
+            && found
+                .sites
+                .iter()
+                .any(|site| matches!(site.kind, SiteKind::Wrapper(_))),
+        remaining_work,
         sites: found.sites.iter().map(|site| (site.node, site)).collect(),
         positions: Positions::default(),
         suite_bodies: Vec::new(),
@@ -57,6 +68,8 @@ struct Scope<'a> {
 struct Walk<'a> {
     parsed: &'a Parsed,
     direct_eval: bool,
+    prove_inert_calls: bool,
+    remaining_work: &'a mut usize,
     sites: HashMap<NodeId, &'a Site>,
     positions: Positions,
     suite_bodies: Vec<Vec<NodeId>>,
@@ -75,16 +88,29 @@ impl Walk<'_> {
                 self.factory_binding(binding, statement, scope)?;
                 continue;
             }
-            if let Some(site) = statement_expression(tree, statement)
-                .and_then(|call| self.sites.get(&call).copied())
-            {
+            let expression = statement_expression(tree, statement);
+            if let Some(site) = expression.and_then(|call| self.sites.get(&call).copied()) {
                 self.site(site, statement, scope.top_level)?;
                 continue;
             }
-            if !inventory::runners::inert_declaration(parsed, statement) {
-                return None;
-            }
+            self.inert_setup(statement, expression)?;
         }
+        Some(())
+    }
+
+    /// Record reached inert calls separately from registration sites and inert declarations.
+    fn inert_setup(&mut self, statement: NodeId, expression: Option<NodeId>) -> Option<()> {
+        if inventory::runners::inert_declaration(self.parsed, statement) {
+            return Some(());
+        }
+        let call = expression.filter(|_| self.prove_inert_calls)?;
+        if !lang::call_completes_inertly(self.parsed, call, self.remaining_work) {
+            return None;
+        }
+        *self.remaining_work = self
+            .remaining_work
+            .checked_sub(std::mem::size_of::<NodeId>())?;
+        self.positions.inert_statements.insert(statement);
         Some(())
     }
 

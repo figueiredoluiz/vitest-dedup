@@ -140,6 +140,11 @@ impl Planner<'_> {
             values: parent.map_or_else(HashMap::new, |frame| frame.values.clone()),
             sites: HashSet::new(),
             registrations: HashSet::new(),
+            inert_statements: if std::ptr::eq(parsed, self.caller) {
+                self.inert_statements.clone()
+            } else {
+                None
+            },
             derived: parent.map_or_else(HashMap::new, |frame| frame.derived.clone()),
         };
         for (index, parameter) in parameters.iter().enumerate() {
