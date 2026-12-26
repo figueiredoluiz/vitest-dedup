@@ -1,9 +1,9 @@
 {
   "files": {
-    "oracle/closed-caller-inert-call/ordinary.test.ts": {
+    "oracle/closed-caller-inert-call/effect.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": ["helper-effects-unproved"],
-      "testsExcluded": 4
+      "testsExcluded": 2
     },
     "oracle/unused-mock-imports/implicit.test.tsx": {
       "reason": "registered-elsewhere",

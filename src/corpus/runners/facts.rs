@@ -18,6 +18,8 @@ pub(in crate::corpus) struct Frame {
     /// In the calling file's own module, its top-level registrations: a read of that module for a
     /// same-file helper's tests treats them as the caller's read does, not as module setup.
     pub registrations: HashSet<NodeId>,
+    /// Proved inert caller statements shared only with a read of the same parsed tree.
+    pub inert_statements: Option<Rc<HashSet<NodeId>>>,
     /// Returned-closure wrapper sites proved to be tests, with their derived modifier chain.
     pub derived: DerivedModifiers,
 }
@@ -83,6 +85,8 @@ pub(in crate::corpus) struct Batch {
     pub templates: HashSet<NodeId>,
     /// Proved callback sites belonging to the caller's own parsed module.
     pub mutation_sites: HashSet<(u32, u32)>,
+    /// Statements proved inert by a completed expansion of this file.
+    pub inert_statements: Option<Rc<HashSet<NodeId>>>,
 }
 
 impl Batch {

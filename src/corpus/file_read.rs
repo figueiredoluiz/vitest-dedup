@@ -210,6 +210,10 @@ impl<'request> Request<'request> {
                 found: &file.found,
                 structure: &file.structure,
                 admitted: &file.admitted,
+                inert_statements: self
+                    .frame
+                    .and_then(|frame| frame.inert_statements.as_deref())
+                    .or(file.expanded.inert_statements.as_deref()),
                 path: self.module.path,
                 root: self.setting.root,
                 sources,

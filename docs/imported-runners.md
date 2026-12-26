@@ -37,6 +37,11 @@ cannot close around, a module load the file does not import by name, or a regist
 read as a value refuses the whole file's expansion. Every value it imports from a project module must be
 a runner the proof read.
 
+A closed caller may also make a direct call to a parameterless local module function with no
+arguments when the shared proof establishes that the reached body completes without effects.
+Such a call contributes no setup context. This applies in the module body and in the supported
+plain suite callbacks.
+
 Named `vi`/`vitest` imports and their local aliases may be used inside the caller's test callbacks
 when the shared receiver proof tracks every use. This includes ordinary `vi.fn()` calls; it does
 not admit module mocks, escaped receivers, hoisted helpers or unproved setup statements. Actual
@@ -96,10 +101,9 @@ lexical `beforeEach` setup an imported helper installs takes part in `redundant-
 
 ## Setup calls and packages
 
-A call that registers nothing, of a first-party function or of an installed package, is setup: it
-joins the context of every test in its scope, so files that call it pair only with files that make
-the same call. Installed-package code is not read. A package that registers tests when called is not
-seen: its tests are missing from the count.
+A non-registering call with unproved effects joins the setup context of every test in its scope,
+so files that make it pair only with files that make the same call. Installed-package code is not
+read. A package that registers tests when called is not seen: its tests are missing from the count.
 
 ## What a refusal does
 

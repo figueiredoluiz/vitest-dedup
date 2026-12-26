@@ -9,9 +9,10 @@ use super::{
 };
 use crate::framework::{Chain, Registers};
 use crate::inventory::{Inventory, Label, Site, SiteKind};
-use crate::lang::{Declaration, NodeId, Parsed, SymbolId};
+use crate::lang::{Declaration, NodeId, SymbolId};
 use crate::normal::titles;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 /// A closed caller must prove every invocation and its surrounding module effects as one batch.
 pub(super) fn closed_batch(
@@ -51,7 +52,7 @@ impl<'a> Candidate<'a> {
     ) -> Option<Self> {
         let parsed = module.parsed;
         let helpers = closure::local_helpers(parsed);
-        if !can_expand(parsed, found) {
+        if !closure::can_expand(parsed, found) {
             return None;
         }
         let owner = run.sources.relative(module.path, setting.root)?;
@@ -70,13 +71,18 @@ impl<'a> Candidate<'a> {
             caller: parsed,
             unwritten_caller_bindings: HashSet::new(),
             registrations: HashSet::new(),
+            inert_statements: None,
             invocation: Vec::new(),
             preparing: false,
             mutation_sites: HashMap::new(),
             local_templates: HashSet::new(),
         };
-        let positions = positions::collect(parsed, found)?;
+        let mut positions = positions::collect(parsed, found, &mut planner.remaining_work)?;
         planner.registrations = positions.registrations.clone();
+        if !positions.inert_statements.is_empty() {
+            planner.inert_statements =
+                Some(Rc::new(std::mem::take(&mut positions.inert_statements)));
+        }
         Some(Self {
             module,
             found,
@@ -286,28 +292,19 @@ impl<'a> Candidate<'a> {
         if let Some(last) = expansions.last_mut() {
             last.sources = self.planner.sources.into_iter().collect();
         }
+        let inert_statements = if expansions.is_empty() {
+            None
+        } else {
+            self.planner.inert_statements
+        };
         Batch {
             calls: expansions,
             refused: HashSet::new(),
             templates,
             mutation_sites,
+            inert_statements,
         }
     }
-}
-
-/// Only a finite caller inventory without uncontrolled load or setup effects opens the batch.
-fn can_expand(parsed: &Parsed, found: &Inventory) -> bool {
-    parsed.parse_errors == 0
-        && !found.runner_setup_access
-        && found.sites.len() <= 2000
-        && found.loads.is_empty()
-        && found.escapes.is_empty()
-        && found.sites.iter().all(|site| {
-            matches!(
-                site.kind,
-                SiteKind::Registers(Registers::Test | Registers::Suite) | SiteKind::Wrapper(_)
-            )
-        })
 }
 
 /// A suite-position call cannot install hooks that would also affect handwritten tests.

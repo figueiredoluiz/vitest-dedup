@@ -11,6 +11,7 @@ pub(super) struct Input<'a> {
     pub found: &'a inventory::Inventory,
     pub structure: &'a Structure,
     pub admitted: &'a HashSet<NodeId>,
+    pub inert_statements: Option<&'a HashSet<NodeId>>,
     pub path: &'a Path,
     pub root: &'a Path,
     pub sources: &'a lang::Sources,
@@ -51,6 +52,13 @@ impl SetupContexts {
 }
 
 impl Input<'_> {
+    /// Keep the closed caller's proved no-effect statements out of setup context.
+    fn inert(&self, normalizer: &Normalizer<'_>, statement: NodeId) -> bool {
+        self.inert_statements
+            .is_some_and(|statements| statements.contains(&statement))
+            || inert(normalizer, self.tree, statement)
+    }
+
     /// A registering expression is its call. A loop or sequence holding one stays whole.
     fn registration(&self, statement: NodeId) -> bool {
         self.tree.kind(statement) == "ExpressionStatement"
@@ -117,7 +125,7 @@ fn ambient_statements(
     }
     for &suite in input.structure.suites.keys() {
         for statement in normalizer.body_statements(suite) {
-            if !inert(normalizer, input.tree, statement) && !input.registration(statement) {
+            if !input.inert(normalizer, statement) && !input.registration(statement) {
                 ambient.entry(Some(suite)).or_default().push(statement);
             }
         }
@@ -142,7 +150,7 @@ fn module_context(input: &Input<'_>, normalizer: &mut Normalizer<'_>) -> String 
             continue;
         }
         let kind = tree.kind(statement);
-        let acts = !inert(normalizer, tree, statement) && !input.registration(statement);
+        let acts = !input.inert(normalizer, statement) && !input.registration(statement);
         let bare_import =
             kind == "ImportDeclaration" && tree.list(statement, "specifiers").is_empty();
         if acts || bare_import {
