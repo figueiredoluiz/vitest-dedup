@@ -908,3 +908,22 @@ fn operand_construction_retains_legacy_work() {
     assert!(!short.construction(node, &mut 4096));
     assert!(short.limited());
 }
+
+/// Elisions spend proof work while the logical bound counts actual expression nodes.
+#[test]
+fn operand_construction_charges_array_holes() {
+    for (array, nodes, work) in [("[]", 1, 1), ("[,,,,]", 1, 5), ("[0,0,0,0]", 5, 5)] {
+        let parsed = parse_clean("array.ts", &format!("const value = {array}"));
+        let value = initializer(&parsed, "value");
+        let mut proof = OperandProof::new(&parsed, work);
+        let mut left = nodes;
+        assert!(proof.construction(value, &mut left), "{array}");
+        assert_eq!(proof.remaining(), 0, "{array}");
+        assert_eq!(left, 0, "{array}");
+
+        let mut short = OperandProof::new(&parsed, work - 1);
+        left = nodes;
+        assert!(!short.construction(value, &mut left), "{array}");
+        assert!(short.limited(), "{array}");
+    }
+}

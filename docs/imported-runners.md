@@ -139,8 +139,8 @@ other call that registers nothing.
   2,000 arguments.
 - The helper sources one file's expansion reads share 8 MiB, and its proof work is bounded at
   8 MiB. The callable reader and dependency inventory both check the caller's remaining source
-  allowance before parsing an imported runner or returned-object factory template. Completed
-  templates can be reused in the same caller, with a shared, separate 8 MiB
+  allowance before parsing an imported runner, returned-object factory, or test transform.
+  Completed runner and factory templates can be reused in the same caller, with a separate 8 MiB
   estimate for retained template data. Templates that exceed the remaining retention budget
   can still serve the current invocation. Every invocation checks dependency and export depth limits.
 - Helper files share the source limits: 8 MiB, 36,864 raw syntax units and lexical nesting depth

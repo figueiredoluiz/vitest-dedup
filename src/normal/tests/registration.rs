@@ -433,6 +433,34 @@ fn a_title_read_within_a_budget_counts_what_it_copies() {
     });
 }
 
+/// Failed direct and named setup reads account for copies and identify an exhausted allowance.
+#[test]
+fn a_setup_value_read_keeps_its_copy_charges_on_failure() {
+    use crate::normal::titles::setup_value_within;
+
+    let source = "import {test} from 'vitest';
+        const fixed = ['copied', () => {}];
+        let replayed = ['copied', () => {}];
+        test(['copied', () => {}], () => {});
+        test(fixed, () => {});
+        test(replayed, () => {});";
+    crate::testing::project(source, &[], false, |_, parsed, found, _| {
+        assert_eq!(found.sites.len(), 3);
+        for site in &found.sites {
+            let argument = parsed.tree.list(site.node, "arguments")[0].unwrap();
+            let attempted = setup_value_within(parsed, argument, &HashMap::new(), 6);
+            assert_eq!(attempted.value, None);
+            assert_eq!(attempted.spent, 6);
+            assert!(!attempted.exhausted);
+
+            let exhausted = setup_value_within(parsed, argument, &HashMap::new(), 5);
+            assert_eq!(exhausted.value, None);
+            assert_eq!(exhausted.spent, 0);
+            assert!(exhausted.exhausted);
+        }
+    });
+}
+
 /// A substitution copies its text into the template again, so a nested template is charged at
 /// every level it is copied through, not only where its text is spelled.
 #[test]
