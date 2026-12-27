@@ -78,6 +78,8 @@ pub(super) struct Invocation {
 /// Complete expansions, or the caller scopes whose effects remain unproved.
 #[derive(Default)]
 pub(in crate::corpus) struct Batch {
+    /// A proved caller lifecycle, shared by all tests registered in this module.
+    pub caller_context: Option<String>,
     pub calls: Vec<Expansion>,
     pub refused: HashSet<Option<NodeId>>,
     /// Sites written inside a same-file helper: they register only through the admitted calls,

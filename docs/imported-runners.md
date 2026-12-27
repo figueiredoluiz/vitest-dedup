@@ -29,13 +29,19 @@ statement-level calls of imported runners or [same-file helpers](#same-file-help
 argument, and a synchronous
 callback that takes no parameters) whose bodies close the same way. A call
 may sit inside such a `describe`: Vitest runs describe callbacks after the module body, so what the
-call registers joins that suite, and the tests take its suite path. A hook written anywhere in the
-calling file, a call inside a `describe` whose runner registers a hook (it would govern every test
+call registers joins that suite, and the tests take its suite path. An unproved caller hook,
+a call inside a `describe` whose runner registers a hook (it would govern every test
 in that suite), any other suite in the file (a table or skipped one, one with options, callback
 parameters or a title that does not render; Vitest still runs its callback), a label the sequence
 cannot close around, a module load the file does not import by name, or a registration function
 read as a value refuses the whole file's expansion. Every value it imports from a project module must be
 a runner the proof read.
+
+Module-level `beforeEach` hooks can qualify when the existing effect proof establishes
+synchronous, parameterless inline callbacks that overwrite local `let` cells with fixed scalar
+values. Caller and expanded callbacks must also have proved scheduling. Caller lifecycle identity
+remains part of comparison context. Suite hooks, other phases, mock-reset calls and unknown effects
+still refuse expansion.
 
 A closed caller may also make a direct call to a parameterless local module function with no
 arguments when the shared proof establishes that the reached body completes without effects.
