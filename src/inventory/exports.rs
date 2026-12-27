@@ -33,7 +33,8 @@ pub enum Export {
 /// A module's named exports and its separate conditional load proof.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ModuleExports {
-    pub(super) names: HashMap<String, Export>,
+    /// Immutable after collection so each lookup can borrow the retained name table.
+    pub(super) names: Arc<HashMap<String, Export>>,
     pub(super) conditional: ConditionalLoad,
     pub(super) load_events: LoadEvents,
     /// This module and its static runtime dependencies are proved safe to evaluate.
@@ -99,7 +100,7 @@ impl crate::memory::HeapBytes for Export {
 }
 
 impl crate::memory::HeapBytes for ModuleExports {
-    /// Charge the export table and provider lists. Shared load identities are charged per summary.
+    /// Charge the export table, providers, and shared allocations in full per retained summary.
     fn heap_bytes(&self) -> usize {
         let load_bytes = match &self.load_events {
             LoadEvents::Known(events) => events.iter().fold(
@@ -111,6 +112,8 @@ impl crate::memory::HeapBytes for ModuleExports {
         };
         self.names
             .heap_bytes()
+            .saturating_add(std::mem::size_of_val(self.names.as_ref()))
+            .saturating_add(2 * std::mem::size_of::<usize>())
             .saturating_add(self.conditional.heap_bytes())
             .saturating_add(load_bytes)
     }

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Linked names shared by different spellings of the same resolved module.
-type SharedExportSummaries = HashMap<PathBuf, Rc<HashMap<String, Export>>>;
+type SharedExportSummaries = HashMap<PathBuf, Arc<HashMap<String, Export>>>;
 
 impl<'s> Module<'s> {
     /// Whether a static import can survive the TypeScript transform.
@@ -149,13 +149,15 @@ impl<'s> Module<'s> {
         let resolved = imports.last_resolved.clone();
         let held = resolved.as_ref().and_then(|path| shared.get(path));
         let names = match held {
-            Some(held) if **held == proof.names => Rc::clone(held),
+            Some(held) if Arc::ptr_eq(held, &proof.names) || **held == *proof.names => {
+                Arc::clone(held)
+            }
             _ => {
                 #[cfg(test)]
                 LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
-                let names = Rc::new(proof.names);
+                let names = proof.names;
                 if let Some(path) = resolved {
-                    shared.insert(path, Rc::clone(&names));
+                    shared.insert(path, Arc::clone(&names));
                 }
                 names
             }

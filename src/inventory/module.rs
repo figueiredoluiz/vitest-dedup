@@ -39,7 +39,7 @@ use crate::lang::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(super) use analysis::{analyse, runner_setup_access};
 use mock_receivers::MockNamespaces;
@@ -115,8 +115,8 @@ enum RegistrationBinding {
 /// A followed static link's export summary and what its resolution proved about the edge.
 #[derive(Clone)]
 struct Linked {
-    /// Shared by repeated links to one specifier.
-    names: Rc<HashMap<String, Export>>,
+    /// Shared with the export summary and repeated links to the same module.
+    names: Arc<HashMap<String, Export>>,
     conditional: ConditionalLoad,
     load_events: LoadEvents,
     /// A unique relative import of a safe dependency whose transform config is known.

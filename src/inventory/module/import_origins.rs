@@ -113,7 +113,7 @@ impl<'s> Module<'s> {
         api: bool,
         no_specifiers: bool,
     ) -> (
-        Option<Rc<HashMap<String, Export>>>,
+        Option<Arc<HashMap<String, Export>>>,
         ConditionalLoad,
         LoadEvents,
     ) {
