@@ -40,6 +40,18 @@ fn proved_module_hooks_retain_runner_comparisons() {
 /// API aliases, erased types and local helpers retain the same admitted invariant.
 #[test]
 fn caller_hook_routes_share_the_reset_proof() {
+    for anchor in [
+        "beforeEach,",
+        "beforeEach(()",
+        "import { install } from './runner'",
+        "install()",
+    ] {
+        assert_eq!(
+            CALLER.matches(anchor).count(),
+            1,
+            "fixture anchor: {anchor}"
+        );
+    }
     let local = "function install() { test('first', () => { expect(1).toBe(1) }); test('second', () => { expect(1).toBe(1) }); }";
     for source in [
         CALLER.to_owned(),
