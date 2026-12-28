@@ -226,7 +226,7 @@ impl<'s> Module<'s> {
                         // Providers behind an unproved star edge stay uncounted.
                         state.conditional.absorb(&proof.conditional);
                     }
-                    Rc::unwrap_or_clone(proof.names)
+                    Arc::unwrap_or_clone(proof.names)
                 })
                 .unwrap_or_default()
         }

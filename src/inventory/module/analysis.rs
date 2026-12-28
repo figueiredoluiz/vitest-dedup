@@ -57,7 +57,7 @@ pub(in crate::inventory) fn analyse(
     (
         inventory,
         ModuleExports {
-            names: recorded.names,
+            names: Arc::new(recorded.names),
             conditional: recorded.conditional,
             load_events,
             safe_dependency: proof.safe,

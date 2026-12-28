@@ -1,5 +1,47 @@
 use super::*;
 
+/// A complete export summary serves each lookup from the retained name table.
+#[test]
+fn complete_export_lookups_share_retained_names() {
+    use crate::memory::HeapBytes;
+
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper.ts");
+    let names = (0..128)
+        .map(|index| format!("test as register_{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    fs::write(&helper, format!("export {{ {names} }} from 'vitest'")).unwrap();
+    let setting = Setting {
+        dialect: &DIALECT,
+        globals: false,
+        root: dir.path(),
+        major: crate::framework::Formatting::Vitest5,
+    };
+    let mut modules = Modules::default();
+    let cold = modules.exports(&helper, setting, 1).unwrap();
+    let bytes = modules.cache.heap_bytes();
+    let warm = modules.exports(&helper, setting, 1).unwrap();
+    let retained = modules.cache.get(&setting.key(&helper)).unwrap();
+    assert_eq!(modules.work.analyses, 1);
+    assert_eq!(modules.cache.heap_bytes(), bytes);
+
+    let selected = "register_127";
+    let (retained_key, retained_export) = retained.names.get_key_value(selected).unwrap();
+    assert!(matches!(
+        retained_export,
+        super::super::Export::Api {
+            registers: Registers::Test,
+            ..
+        }
+    ));
+    for proof in [cold, warm] {
+        let (key, export) = proof.names.get_key_value(selected).unwrap();
+        assert_eq!(export, retained_export);
+        assert_eq!(key.as_ptr(), retained_key.as_ptr(), "lookup copied a name");
+    }
+}
+
 #[test]
 fn a_module_outside_the_root_is_not_followed() {
     let dir = tempfile::tempdir().unwrap();

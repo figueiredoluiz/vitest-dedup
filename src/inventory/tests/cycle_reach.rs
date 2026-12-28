@@ -121,7 +121,9 @@ fn module_export_cache_retains_owned_bytes() {
             (false, crate::framework::Formatting::Unknown),
         ),
         super::super::ModuleExports {
-            names: [("named".repeat(2048), super::super::Export::Namespace)].into(),
+            names: std::sync::Arc::new(
+                [("named".repeat(2048), super::super::Export::Namespace)].into(),
+            ),
             ..super::super::ModuleExports::default()
         },
     );
