@@ -20,6 +20,6 @@
     "type": "git",
     "url": "git+https://github.com/figueiredoluiz/vitest-dedup.git"
   },
-  "homepage": "https://github.com/figueiredoluiz/vitest-dedup",
+  "homepage": "https://vitestdedup.dev",
   "license": "MIT"
 }

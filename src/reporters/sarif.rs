@@ -204,7 +204,7 @@ fn driver() -> Value {
     json!({
         "name": TOOL_NAME,
         "semanticVersion": env!("CARGO_PKG_VERSION"),
-        "informationUri": "https://github.com/figueiredoluiz/vitest-dedup",
+        "informationUri": env!("CARGO_PKG_HOMEPAGE"),
         "rules": Rule::ALL.iter().map(|rule| sarif_rule(*rule)).collect::<Vec<_>>(),
     })
 }
@@ -432,6 +432,10 @@ mod tests {
         assert!(value["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
         let run = &value["runs"][0];
         assert_eq!(run["tool"]["driver"]["name"], "VitestDedup");
+        assert_eq!(
+            run["tool"]["driver"]["informationUri"],
+            "https://vitestdedup.dev"
+        );
         assert!(run["tool"]["driver"]["rules"].is_array());
         assert!(run["invocations"].is_array());
         assert!(run["results"].is_array());
