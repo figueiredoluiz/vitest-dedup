@@ -13,6 +13,7 @@ pub(crate) mod limits;
 pub(crate) mod manifest_fs;
 mod nuxt;
 pub(crate) mod operands;
+mod ownership;
 pub(crate) mod packages;
 pub(crate) mod proof;
 mod resolve;
@@ -28,6 +29,7 @@ pub use completion::completes_inertly;
 pub(crate) use completion::{
     fresh_loop_binding, primitive, selected_module_expression, ModuleExpressions,
 };
+pub(crate) use ownership::CollectionOwner;
 pub use resolve::{
     classify_tsconfig_gap, confinement_refusals, manifest_refusals, resolve, resolve_file,
     take_confinement_refusal, take_manifest_refusal, take_package_gaps, take_tsconfig_gaps,
@@ -214,6 +216,8 @@ impl Lines {
 // count each other's work.
 #[cfg(test)]
 thread_local! {
+    pub(crate) static OWNER_ANCESTOR_STEPS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
     pub(crate) static UNIQUE_RELATIVE_CHECKS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
     pub(crate) static TRANSFORM_KNOWN_CHECKS: std::cell::Cell<usize> =

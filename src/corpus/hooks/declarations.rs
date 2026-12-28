@@ -4,7 +4,7 @@ use super::{uncertain, Expansions, Hook, Input};
 use crate::corpus::{runners::ImportedHook, TestCase};
 use crate::framework::{HookTiming, Registers};
 use crate::inventory::{Site, SiteKind};
-use crate::lang::{Lines, NodeId, Tree};
+use crate::lang::{CollectionOwner, Lines, NodeId, Tree};
 use crate::model::{Position, Span};
 use crate::normal::Normalizer;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -56,7 +56,7 @@ impl Declarations {
                 .filter_map(|site| {
                     Some((
                         site.node,
-                        normalizer.suites_around(site.node)?.last().copied(),
+                        owner(input, site.node)?.callbacks.last().copied(),
                     ))
                 })
                 .collect(),
@@ -92,16 +92,14 @@ impl Declarations {
     pub(super) fn chains(
         &self,
         calls: impl Iterator<Item = NodeId>,
-        normalizer: &Normalizer<'_>,
+        input: &Input<'_>,
     ) -> Vec<Vec<usize>> {
         let mut chains = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for call in calls {
-            let around = normalizer
-                .suites_around(call)
-                .expect("eligible registration has a closed scope");
-            let path: Vec<_> = std::iter::once(None)
-                .chain(around.iter().copied().map(Some))
+            let owner = owner(input, call).expect("eligible registration has a closed scope");
+            let path: Vec<_> = std::iter::once(owner.root)
+                .chain(owner.callbacks.iter().copied().map(Some))
                 .collect();
             if !paths.insert(path.clone()) {
                 continue;
@@ -158,10 +156,12 @@ impl Placement<'_, '_> {
         normalizer: &mut Normalizer<'_>,
     ) -> Option<(Option<NodeId>, Hook)> {
         let &scope = self.scopes.get(&site.node)?;
-        if normalizer
-            .suites_around(site.node)
-            .is_some_and(|around| around.iter().any(|scope| self.dead.contains(scope)))
-        {
+        if owner(self.input, site.node).is_some_and(|owner| {
+            owner
+                .callbacks
+                .iter()
+                .any(|scope| self.dead.contains(scope))
+        }) {
             return None;
         }
         let key = effect_key(&self.input.parsed.tree, site, normalizer)
@@ -214,6 +214,13 @@ impl Placement<'_, '_> {
         let (line, column) = self.lines.position(self.input.source, offset);
         Position { line, column }
     }
+}
+
+/// Inventory supplies suite identity; method spelling supplies no callback authority.
+fn owner(input: &Input<'_>, node: NodeId) -> Option<CollectionOwner> {
+    input.parsed.tree.collection_owner(node, None, |callback| {
+        input.structure.suites.contains_key(&callback)
+    })
 }
 
 /// Only a bare hook with exactly one inline callback can carry a proved effect key.
