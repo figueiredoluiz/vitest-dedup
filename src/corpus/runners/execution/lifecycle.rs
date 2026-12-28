@@ -75,11 +75,6 @@ impl Planner<'_> {
         normalizer: &mut Normalizer<'_>,
     ) -> Option<Hook> {
         let HookSite { node, timing } = site;
-        // Only per-test setup establishes the same starting state for every test. Teardown
-        // writes can distinguish the first execution from later ones despite being idempotent.
-        if timing != crate::framework::HookTiming::BeforeEach {
-            return None;
-        }
         let HookSource {
             module,
             relative,
@@ -92,7 +87,7 @@ impl Planner<'_> {
             .flatten()
             .map(|argument| tree.inner(argument))
             .filter(|&callback| tree.is_function(callback));
-        let key = callback.and_then(|callback| normalizer.hook_effects(callback))?;
+        let key = callback.and_then(|callback| initial_setup(normalizer, callback, timing))?;
         let lines = lines.get_or_init(|| Lines::new(module.source));
         let position = |offset| {
             let (line, column) = lines.position(module.source, offset);

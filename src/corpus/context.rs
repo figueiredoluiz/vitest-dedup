@@ -11,6 +11,7 @@ pub(super) struct Input<'a> {
     pub found: &'a inventory::Inventory,
     pub structure: &'a Structure,
     pub admitted: &'a HashSet<NodeId>,
+    pub caller_hooks_proved: bool,
     pub inert_statements: Option<&'a HashSet<NodeId>>,
     pub path: &'a Path,
     pub root: &'a Path,
@@ -59,25 +60,42 @@ impl Input<'_> {
             || inert(normalizer, self.tree, statement)
     }
 
-    /// A registering expression is its call. A loop or sequence holding one stays whole.
+    /// Only a completed caller proof replaces its hook syntax with the shared lifecycle identity.
+    fn proved_hook(&self, kind: SiteKind) -> bool {
+        self.caller_hooks_proved && matches!(kind, SiteKind::Registers(Registers::Hook(_)))
+    }
+
+    /// Select only the complete expression or sole initializer of a statement.
+    fn registration_call(&self, statement: NodeId) -> Option<NodeId> {
+        let tree = self.tree;
+        let expression = match tree.kind(statement) {
+            "ExpressionStatement" => tree.child(statement, "expression"),
+            "VariableDeclaration" => match tree.list(statement, "declarations").as_slice() {
+                [Some(declaration)] => tree.child(*declaration, "init"),
+                _ => None,
+            },
+            _ => None,
+        };
+        expression.map(|expression| tree.inner(expression))
+    }
+
+    /// Read a completed registration call without discarding a surrounding loop or sequence.
     fn registration(&self, statement: NodeId) -> bool {
-        self.tree.kind(statement) == "ExpressionStatement"
-            && self
-                .tree
-                .child(statement, "expression")
-                .is_some_and(|expression| {
-                    let call = self.tree.inner(expression);
-                    self.admitted.contains(&call)
-                        || self.found.sites.iter().any(|site| {
-                            site.node == call
-                                && matches!(
-                                    site.kind,
-                                    SiteKind::Registers(
-                                        Registers::Test | Registers::Suite | Registers::Bench
-                                    )
+        let Some(call) = self.registration_call(statement) else {
+            return false;
+        };
+        self.admitted.contains(&call)
+            || (self.tree.kind(statement) == "ExpressionStatement"
+                && self.found.sites.iter().any(|site| {
+                    site.node == call
+                        && (self.proved_hook(site.kind)
+                            || matches!(
+                                site.kind,
+                                SiteKind::Registers(
+                                    Registers::Test | Registers::Suite | Registers::Bench
                                 )
-                        })
-                })
+                            ))
+                }))
     }
 }
 
@@ -110,6 +128,7 @@ fn ambient_statements(
     let mut ambient: HashMap<Option<NodeId>, Vec<NodeId>> = HashMap::new();
     for site in input.found.sites.iter().filter(|site| {
         !input.admitted.contains(&site.node)
+            && !input.proved_hook(site.kind)
             && matches!(
                 site.kind,
                 SiteKind::Registers(Registers::Hook(_)) | SiteKind::Wrapper(_)

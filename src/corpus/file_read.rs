@@ -210,6 +210,7 @@ impl<'request> Request<'request> {
                 found: &file.found,
                 structure: &file.structure,
                 admitted: &file.admitted,
+                caller_hooks_proved: file.expanded.caller_context.is_some(),
                 inert_statements: self
                     .frame
                     .and_then(|frame| frame.inert_statements.as_deref())

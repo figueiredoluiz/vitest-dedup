@@ -139,7 +139,7 @@ fn uncertain_caller_hooks_stay_unproved() {
     let hook = "beforeEach(() => { ready = 1 })";
     for source in [
         CALLER.replace("beforeEach", "afterEach"),
-        CALLER.replace("beforeEach", "beforeAll"),
+        CALLER.replace("beforeEach", "afterAll"),
         CALLER.replace(hook, "beforeEach(async () => { ready = 1 })"),
         CALLER.replace(hook, "beforeEach(() => { ready += 1 })"),
         CALLER.replace(hook, "beforeEach(() => { ready = Date.now() })"),
