@@ -155,11 +155,14 @@ impl Planner<'_> {
             Imported::Namespace => return None,
         };
         let helper = self.imported_source(module, import, run)?;
-        let template = inventory::runners::callable_template(
-            &run.sources,
-            &helper,
-            &name,
-            self.inventory_setting(),
+        let template = inventory::runners::callable_template_with_read_budget(
+            inventory::runners::TemplateRequest {
+                sources: &run.sources,
+                path: &helper,
+                export: &name,
+                setting: self.inventory_setting(),
+            },
+            &mut self.remaining_work,
         )
         .ok()?;
         depth.checked_sub(template.resolution_depth)?;

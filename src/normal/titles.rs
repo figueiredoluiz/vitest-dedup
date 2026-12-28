@@ -83,9 +83,37 @@ pub(crate) fn value_within(
     let mut limit = Limit {
         copied: true,
         left: budget,
+        accounting: CopyAccounting::Retained,
     };
     let value = read(parsed, node, 0, &mut 256, Reading::of(bindings), &mut limit)?;
     Some((value, budget - limit.left))
+}
+
+/// A factory setup read may decline to bind a value after doing work.
+pub(crate) struct SetupValueRead {
+    pub value: Option<Value>,
+    pub spent: usize,
+    pub exhausted: bool,
+}
+
+/// Keep copy charges when an optional setup value cannot be represented.
+pub(crate) fn setup_value_within(
+    parsed: &Parsed,
+    node: NodeId,
+    bindings: &HashMap<SymbolId, Value>,
+    budget: usize,
+) -> SetupValueRead {
+    let mut limit = Limit {
+        copied: true,
+        left: budget,
+        accounting: CopyAccounting::Attempted,
+    };
+    let value = read(parsed, node, 0, &mut 256, Reading::of(bindings), &mut limit);
+    SetupValueRead {
+        value,
+        spent: budget - limit.left,
+        exhausted: limit.accounting == CopyAccounting::Exhausted,
+    }
 }
 
 /// [`value_within`] for a title, which must be a string.
@@ -108,6 +136,14 @@ struct Limit {
     copied: bool,
     /// The copied text this read may still take.
     left: usize,
+    accounting: CopyAccounting,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CopyAccounting {
+    Retained,
+    Attempted,
+    Exhausted,
 }
 
 impl Limit {
@@ -118,6 +154,7 @@ impl Limit {
         Self {
             copied: true,
             left: 2 * MAX_TEXT_BYTES,
+            accounting: CopyAccounting::Retained,
         }
     }
 
@@ -126,6 +163,7 @@ impl Limit {
         Self {
             copied: false,
             left: MAX_TEXT_BYTES,
+            accounting: CopyAccounting::Retained,
         }
     }
 
@@ -139,8 +177,21 @@ impl Limit {
 
     /// Spends text a `const` or binding supplies, which every reader copies again.
     fn supplied(&mut self, bytes: usize) -> Option<()> {
-        self.left = self.left.checked_sub(bytes)?;
+        let Some(left) = self.left.checked_sub(bytes) else {
+            if self.accounting == CopyAccounting::Attempted {
+                self.accounting = CopyAccounting::Exhausted;
+            }
+            return None;
+        };
+        self.left = left;
         Some(())
+    }
+
+    /// Recover the value's allowance only when the caller budgets retained text.
+    fn discard_value(&mut self, before: usize) {
+        if self.accounting == CopyAccounting::Retained {
+            self.left = before;
+        }
     }
 }
 
@@ -377,9 +428,8 @@ fn read(
             let (spelled, left) = (std::mem::replace(&mut limit.copied, true), limit.left);
             let value = child(init, limit).filter(|value| !value.is_object() && !value.is_array());
             limit.copied = spelled;
-            // A refused value keeps nothing, so it spends nothing.
             if value.is_none() {
-                limit.left = left;
+                limit.discard_value(left);
             }
             value
         }
@@ -596,8 +646,7 @@ impl Replay<'_, '_> {
                 statements.push(statement);
             }
         }
-        // Every read copies what the `let` supplies, as for a `const`; a refused value spends
-        // nothing.
+        // Every read copies what the `let` supplies, as for a `const`.
         let (spelled, left) = (
             std::mem::replace(&mut self.limit.copied, true),
             self.limit.left,
@@ -605,7 +654,7 @@ impl Replay<'_, '_> {
         let value = self.replay(declarator, &statements);
         self.limit.copied = spelled;
         if value.is_none() {
-            self.limit.left = left;
+            self.limit.discard_value(left);
         }
         value
     }

@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// Imported identity and conditional transforms spend parse work in both planner phases.
+#[test]
+fn imported_transform_reads_share_the_caller_budget() {
+    for (caller, factory, wrap) in [
+        (
+            include_str!("../../../../fixtures/oracle/imported-transform-identity/case.test.ts"),
+            include_str!("../../../../fixtures/oracle/imported-transform-identity/factory.ts"),
+            include_str!("../../../../fixtures/oracle/imported-transform-identity/wrap.ts"),
+        ),
+        (
+            include_str!("../../../../fixtures/oracle/imported-transform-condition/case.test.ts"),
+            include_str!("../../../../fixtures/oracle/imported-transform-condition/factory.ts"),
+            include_str!("../../../../fixtures/oracle/imported-transform-condition/wrap.ts"),
+        ),
+    ] {
+        let padded = format!("{wrap}/*{}*/", "x".repeat(2 * 1024 * 1024));
+        for (wrap, large) in [(wrap, false), (padded.as_str(), true)] {
+            let mut results = corpora(
+                &[
+                    ("case.test.ts", caller),
+                    ("factory.ts", factory),
+                    ("wrap.ts", wrap),
+                ],
+                &["case.test.ts"],
+            );
+            assert_eq!(results.len(), 1);
+            let corpus = results.pop().unwrap();
+            if large {
+                assert_eq!(corpus.tests.len(), 3, "over-budget transform must refuse");
+                assert!(corpus
+                    .tests
+                    .iter()
+                    .all(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)));
+                assert_rule_absent(owned_findings("case.test.ts", corpus), Rule::DuplicateTest);
+            } else {
+                assert_eq!(corpus.tests.len(), 2);
+                assert!(corpus.tests.iter().all(|case| case.exclusion.is_none()));
+                assert_eq!(duplicate_count("case.test.ts", corpus), 1);
+            }
+        }
+    }
+}
+
 const FACTORY_BUDGET_FILES: &[(&str, &str)] = &[
     (
         "helper.ts",
@@ -26,6 +69,76 @@ const FACTORY_BUDGET_FILES: &[(&str, &str)] = &[
         include_str!("../../../../fixtures/oracle/helper-proof-work/factory-control.test.ts"),
     ),
 ];
+
+/// Replaying a sparse factory initializer pays for every materialized array slot.
+#[test]
+fn imported_factory_budgets_include_sparse_setup_slots() {
+    const CALLER: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/case.test.ts");
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/sparse-factory.ts");
+    const SPARSE: &str = ",,,,,,,,,,,,,,,,";
+    let repeated = repeated_factory_calls("sparse-factory");
+    assert_eq!(FACTORY.matches(SPARSE).count(), 1);
+    let large = FACTORY.replace(SPARSE, &",".repeat(8192));
+    let empty = FACTORY.replace(SPARSE, "");
+    let dense = FACTORY.replace(SPARSE, &["0"; 16].join(","));
+    for (factory, caller, comparable) in [
+        (FACTORY, CALLER, 2),
+        (empty.as_str(), CALLER, 2),
+        (dense.as_str(), CALLER, 2),
+        (empty.as_str(), repeated.as_str(), 600),
+        (large.as_str(), repeated.as_str(), 0),
+    ] {
+        assert_factory_setup_budget("sparse-factory.ts", factory, caller, comparable);
+    }
+}
+
+/// Optional setup reads pay for text even when a later operand makes the value unreadable.
+#[test]
+fn imported_factory_budgets_charge_refused_setup_reads() {
+    const CALLER: &str =
+        include_str!("../../../../fixtures/oracle/factory-failed-setup/case.test.ts");
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/factory-failed-setup/failed-factory.ts");
+    assert_eq!(FACTORY.matches("setup-seed").count(), 1);
+    let repeated = repeated_factory_calls("failed-factory");
+    let large = FACTORY.replace("setup-seed", &"x".repeat(16_384));
+    assert_factory_setup_budget("failed-factory.ts", FACTORY, CALLER, 2);
+    assert_factory_setup_budget("failed-factory.ts", FACTORY, &repeated, 600);
+    assert_factory_setup_budget("failed-factory.ts", &large, &repeated, 0);
+}
+
+fn repeated_factory_calls(module: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut caller = format!("import {{make}} from './{module}'\n");
+    for index in 0..600 {
+        writeln!(caller, "const r{index}=make()\nr{index}.run()").unwrap();
+    }
+    caller
+}
+
+fn assert_factory_setup_budget(module: &str, factory: &str, caller: &str, comparable: usize) {
+    let mut results = corpora(
+        &[("case.test.ts", caller), (module, factory)],
+        &["case.test.ts"],
+    );
+    let corpus = results.pop().unwrap();
+    if comparable == 0 {
+        assert_eq!(corpus.tests.len(), 1200);
+        for case in &corpus.tests {
+            assert_eq!(case.exclusion, Some(Exclusion::RegisteredElsewhere));
+        }
+        assert!(owned_findings("case.test.ts", corpus).findings.is_empty());
+    } else {
+        assert_eq!(corpus.tests.len(), comparable);
+        for case in &corpus.tests {
+            assert_eq!(case.exclusion, None);
+        }
+        assert_eq!(duplicate_count("case.test.ts", corpus), 1);
+    }
+}
 
 /// The inventory's second read must fit alongside the callable reader's first read.
 #[test]

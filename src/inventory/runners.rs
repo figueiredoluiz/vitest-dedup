@@ -319,6 +319,14 @@ pub fn callable_template(
     Ok(resolved_template(sources, path, export, setting)?.into_callable())
 }
 
+/// Resolve a specialized callable while charging its source parses to the caller.
+pub(crate) fn callable_template_with_read_budget(
+    request: TemplateRequest<'_>,
+    remaining: &mut usize,
+) -> Result<CallableTemplate, Refusal> {
+    Ok(resolved_template_with_read_budget(request, Some(remaining))?.into_callable())
+}
+
 /// Resolved source/module facts, before parameter and registration-body admission.
 struct ResolvedTemplate {
     path: PathBuf,

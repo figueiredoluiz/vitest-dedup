@@ -502,43 +502,63 @@ impl<'a> OperandProof<'a> {
                     _ => Unknown,
                 }
             }
-            "ArrayExpression" | "ObjectExpression" => {
-                let object = tree.kind(node) == "ObjectExpression";
-                let Field::List(items) =
-                    tree.field_of(node, if object { "properties" } else { "elements" })
-                else {
-                    return Unknown;
-                };
-                if completion && !self.spend(items.len()) {
-                    return Limit;
-                }
-                let mut result = Proved;
-                for item in items {
-                    let Field::Node(mut child) = *item else {
-                        continue;
-                    };
-                    if object {
-                        if tree.kind(child) != "Property"
-                            || tree.flag(child, "computed")
-                            || tree.text(child, "kind") != Some("init")
-                            || super::property_name(tree, child) == Some("__proto__")
-                        {
-                            return Unknown;
-                        }
-                        let Some(value) = tree.child(child, "value") else {
-                            return Unknown;
-                        };
-                        child = value;
-                    }
-                    result = result.and(self.check(child, left, completion));
-                    if !result.inert() {
-                        return result;
-                    }
-                }
-                result
-            }
+            "ArrayExpression" | "ObjectExpression" => self.collection(node, left, completion),
             _ => Unknown,
         }
+    }
+
+    /// Prove each materialized operand with the same allowance as its collection.
+    fn collection(
+        &mut self,
+        node: NodeId,
+        left: &mut usize,
+        completion: bool,
+    ) -> OperandCompletion {
+        use OperandCompletion::{Limit, Proved, Unknown};
+        let tree = &self.parsed.tree;
+        let object = tree.kind(node) == "ObjectExpression";
+        let Field::List(items) =
+            tree.field_of(node, if object { "properties" } else { "elements" })
+        else {
+            return Unknown;
+        };
+        if completion && !self.spend(items.len()) {
+            return Limit;
+        }
+        let mut result = Proved;
+        for item in items {
+            let Field::Node(mut child) = *item else {
+                // Construction pays for each reached array hole without spending a logical node.
+                if !completion && !object && !self.spend(1) {
+                    return Limit;
+                }
+                continue;
+            };
+            if object {
+                let Some(value) = self.object_operand(child) else {
+                    return Unknown;
+                };
+                child = value;
+            }
+            result = result.and(self.check(child, left, completion));
+            if !result.inert() {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// Read a non-computed data property whose initializer cannot change the prototype.
+    fn object_operand(&self, node: NodeId) -> Option<NodeId> {
+        let tree = &self.parsed.tree;
+        if tree.kind(node) != "Property"
+            || tree.flag(node, "computed")
+            || tree.text(node, "kind") != Some("init")
+            || super::property_name(tree, node) == Some("__proto__")
+        {
+            return None;
+        }
+        tree.child(node, "value")
     }
 }
 

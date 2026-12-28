@@ -37,16 +37,25 @@ impl Planner<'_> {
         let Some(init) = tree.child(declarator, "init") else {
             return Some(());
         };
-        if let Some((value, spent)) =
-            normal::titles::value_within(module.parsed, init, &frame.values, self.remaining_work())
-        {
-            self.charge(spent)?;
-            if let Some(binding) = normal::InvocationValue::scalar(&value) {
-                self.charge(binding.form.len().saturating_add(binding.shape.len()))?;
-                frame.bindings.insert(symbol, binding);
-                frame.values.insert(symbol, value);
-            }
+        let read = normal::titles::setup_value_within(
+            module.parsed,
+            init,
+            &frame.values,
+            self.remaining_work(),
+        );
+        self.charge(read.spent)?;
+        if read.exhausted {
+            return None;
         }
+        let Some(value) = read.value else {
+            return Some(());
+        };
+        let Some(binding) = normal::InvocationValue::scalar(&value) else {
+            return Some(());
+        };
+        self.charge(binding.form.len().saturating_add(binding.shape.len()))?;
+        frame.bindings.insert(symbol, binding);
+        frame.values.insert(symbol, value);
         Some(())
     }
 
