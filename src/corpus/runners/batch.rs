@@ -6,7 +6,7 @@ mod hooks;
 use super::returned::ReturnedCalls;
 use super::{
     positions, Batch, CallRequest, Expansion, ImportedHook, Invocation, Module, Planner, Run,
-    Setting, TemplateCache, MAX_LINE_INDEX_BYTES, MAX_WORK,
+    Setting, TemplateCache, MAX_FACTORY_INVENTORY_BYTES, MAX_LINE_INDEX_BYTES, MAX_WORK,
 };
 use crate::framework::Chain;
 use crate::inventory::{Inventory, Label, Site, SiteKind};
@@ -63,6 +63,7 @@ impl<'a> Candidate<'a> {
             owner,
             sources: BTreeMap::new(),
             remaining_line_index_bytes: MAX_LINE_INDEX_BYTES,
+            remaining_factory_inventory_bytes: MAX_FACTORY_INVENTORY_BYTES,
             checked: HashSet::new(),
             read_sizes: HashMap::new(),
             source_bytes: 0,

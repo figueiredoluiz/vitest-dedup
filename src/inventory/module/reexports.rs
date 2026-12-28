@@ -250,9 +250,7 @@ impl<'s> Module<'s> {
                 .imports
                 .last_resolved
                 .as_deref()
-                .is_some_and(|dependency| {
-                    lookup.modules.sources.transform_config_known(dependency)
-                });
+                .is_some_and(|dependency| lookup.modules.transform_config_known(dependency));
         if admitted_edge {
             state.record_load(statement, &theirs.load_events);
         }
