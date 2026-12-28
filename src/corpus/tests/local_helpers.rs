@@ -322,9 +322,8 @@ fn a_suite_position_call_admits_a_later_const_helper() {
         .all(|test| test.exclusion.is_some() && test.title.is_none()));
 }
 
-/// Inert labels beside a call inside a suite keep the expansion. A caller that writes a hook, or a
-/// call inside a suite whose helper registers one, refuses: hook context reaches handwritten and
-/// expanded tests by different paths, and a hook registered in a suite governs every test there.
+/// Inert labels beside a call inside a suite keep the expansion. A suite hook, or a call inside a
+/// suite whose helper registers one, refuses because its lifecycle context remains unproved.
 #[test]
 fn labels_keep_the_expansion_and_hooks_refuse_it() {
     let header = "import { describe, test, expect, beforeEach } from 'vitest'\n";
@@ -348,10 +347,6 @@ fn labels_keep_the_expansion_and_hooks_refuse_it() {
         (
             "a caller hook",
             format!("{header}let ready = 0\n{reads}describe('s', () => {{\n  beforeEach(() => {{\n    ready = 1\n  }})\n  reads()\n}})\n"),
-        ),
-        (
-            "a top-level caller hook",
-            format!("{header}let ready = 0\n{reads}beforeEach(() => {{\n  ready = 1\n}})\ndescribe('s', () => {{\n  reads()\n}})\n"),
         ),
         (
             "a helper hook inside a suite",

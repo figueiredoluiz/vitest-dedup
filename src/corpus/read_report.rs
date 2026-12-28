@@ -286,10 +286,11 @@ pub(super) fn assemble<'model>(
 ) -> super::FileCorpus {
     let imported = super::imported::collect(
         input.expansions,
-        &super::imported::SuiteTitles {
+        &super::imported::Caller {
             structure: &input.file.structure,
             names: &input.titles.names,
             displays: &input.titles.displays,
+            caller_context: input.file.expanded.caller_context.as_deref(),
         },
         normalizer,
         &mut direct.cases.tests,

@@ -74,6 +74,7 @@ pub(super) fn expand(
         })
         .collect();
     Batch {
+        caller_context: None,
         calls: Vec::new(),
         refused,
         templates: HashSet::new(),

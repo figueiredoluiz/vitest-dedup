@@ -246,6 +246,7 @@ export const RUST_MODULES = {
   // Initial measurements for the extracted runner proof and execution phases.
   'src/corpus/runners/batch.rs': 98, // 263/267 lines.
   'src/corpus/runners/batch/closure.rs': 97, // 170/175 lines.
+  'src/corpus/runners/batch/hooks.rs': 100,
   'src/corpus/runners/execution.rs': 98, // 157/160 lines.
   'src/corpus/runners/execution/lifecycle.rs': 98, // 86/87 lines.
   'src/corpus/runners/execution/reading.rs': 100, // 47/47 lines.

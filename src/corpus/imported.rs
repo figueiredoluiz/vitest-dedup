@@ -6,13 +6,14 @@ use crate::normal::{Normalizer, Structure};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-pub(super) struct SuiteTitles<'a> {
+pub(super) struct Caller<'a> {
     pub structure: &'a Structure,
     pub names: &'a HashMap<NodeId, Option<String>>,
     pub displays: &'a HashMap<NodeId, Option<String>>,
+    pub caller_context: Option<&'a str>,
 }
 
-impl SuiteTitles<'_> {
+impl Caller<'_> {
     /// Resolve the entire prefix through the requested title view or leave it unknown.
     fn prefix(
         &self,
@@ -44,7 +45,7 @@ pub(super) struct Contributions {
 /// Retain admitted expansion records and the caller-side sites needed for hook scheduling.
 pub(super) fn collect(
     calls: Vec<runners::Expansion>,
-    titles: &SuiteTitles<'_>,
+    titles: &Caller<'_>,
     normalizer: &Normalizer<'_>,
     tests: &mut Vec<TestCase>,
 ) -> Contributions {
@@ -70,6 +71,9 @@ pub(super) fn collect(
     if !imported_context.is_empty() {
         contextualize_imported_tests(tests, &imported_context);
     }
+    if let Some(context) = titles.caller_context {
+        contextualize_imported_tests(tests, &format!("caller:{context}"));
+    }
     Contributions {
         helper_sources,
         hooks: imported_hooks,
@@ -82,7 +86,7 @@ pub(super) fn collect(
 
 /// Apply the caller's suite ancestry separately to comparison names and display titles.
 fn prefix_titles(
-    titles: &SuiteTitles<'_>,
+    titles: &Caller<'_>,
     normalizer: &Normalizer<'_>,
     call: NodeId,
     tests: &mut [TestCase],

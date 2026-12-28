@@ -16,13 +16,35 @@ pub(super) fn can_expand(parsed: &Parsed, found: &Inventory) -> bool {
         && found.sites.iter().all(|site| {
             matches!(
                 site.kind,
-                SiteKind::Registers(Registers::Test | Registers::Suite) | SiteKind::Wrapper(_)
+                SiteKind::Registers(Registers::Test | Registers::Suite | Registers::Hook(_))
+                    | SiteKind::Wrapper(_)
             )
         })
 }
 
+/// Caller test titles must evaluate inertly, even when rendering exceeds the normal title cap.
+pub(super) fn titles(batch: &mut Candidate<'_>, templates: &HashSet<NodeId>) -> Option<()> {
+    for site in batch.found.sites.iter().filter(|site| {
+        site.kind == SiteKind::Registers(Registers::Test) && !templates.contains(&site.node)
+    }) {
+        batch.check_title(site)?;
+    }
+    Some(())
+}
+
+/// Close both dependency and local-helper links before publishing any expansion.
+pub(super) fn complete(
+    batch: &Candidate<'_>,
+    run: &super::Run,
+    calls: &[&Site],
+    templates: &HashSet<NodeId>,
+) -> Option<()> {
+    imports(batch, run)?;
+    helpers(batch, calls, templates)
+}
+
 /// Every runtime dependency must already have a proof, even when its binding is unused.
-pub(super) fn imports(batch: &Candidate<'_>, run: &super::Run) -> Option<()> {
+fn imports(batch: &Candidate<'_>, run: &super::Run) -> Option<()> {
     let module = batch.module;
     let tree = &module.parsed.tree;
     let setting = batch.planner.setting;
@@ -66,11 +88,7 @@ fn bindings_link(parsed: &Parsed, statement: NodeId, checked: &HashSet<SymbolId>
 }
 
 /// Every registering helper must be called through an admitted site and initialized on time.
-pub(super) fn helpers(
-    batch: &Candidate<'_>,
-    calls: &[&Site],
-    templates: &HashSet<NodeId>,
-) -> Option<()> {
+fn helpers(batch: &Candidate<'_>, calls: &[&Site], templates: &HashSet<NodeId>) -> Option<()> {
     let parsed = batch.module.parsed;
     let tree = &parsed.tree;
     let callees = callee_positions(batch, calls);

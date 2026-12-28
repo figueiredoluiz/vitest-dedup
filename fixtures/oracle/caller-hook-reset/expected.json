@@ -1,0 +1,7 @@
+{
+  "files": {
+    "factory.test.ts": { "tasks": 3, "wrapperSites": ["wrapper@6", "wrapper@7", "wrapper@8"], "next": {} },
+    "one.test.ts": { "tasks": 3, "wrapperSites": ["wrapper@6"], "next": {} },
+    "two.test.ts": { "tasks": 3, "wrapperSites": ["wrapper@6"], "next": {} }
+  }
+}

@@ -1,13 +1,14 @@
 //! Admission phases for one complete caller's invocation batch.
 
 mod closure;
+mod hooks;
 
 use super::returned::ReturnedCalls;
 use super::{
     positions, Batch, CallRequest, Expansion, ImportedHook, Invocation, Module, Planner, Run,
     Setting, TemplateCache, MAX_WORK,
 };
-use crate::framework::{Chain, Registers};
+use crate::framework::Chain;
 use crate::inventory::{Inventory, Label, Site, SiteKind};
 use crate::lang::{Declaration, NodeId, SymbolId};
 use crate::normal::titles;
@@ -22,14 +23,15 @@ pub(super) fn closed_batch(
     run: &mut Run,
 ) -> Option<Batch> {
     let mut batch = Candidate::new(module, found, setting, run)?;
+    let caller_context = hooks::context(&mut batch, run)?;
     batch.prepare_returned(run)?;
     let templates = batch.templates()?;
     let calls = batch.calls()?;
-    batch.check_titles(&templates)?;
+    closure::titles(&mut batch, &templates)?;
     let expansions = batch.expand_calls(&calls, run)?;
-    closure::imports(&batch, run)?;
-    closure::helpers(&batch, &calls, &templates)?;
-    Some(batch.finish(expansions, templates))
+    hooks::scheduling(caller_context.as_deref(), &expansions)?;
+    closure::complete(&batch, run, &calls, &templates)?;
+    Some(batch.finish(expansions, templates, caller_context))
 }
 
 /// State reachable only after the caller's initial collection and source authority checks.
@@ -169,16 +171,6 @@ impl<'a> Candidate<'a> {
         Some(calls)
     }
 
-    /// Caller test titles must evaluate inertly, even when rendering exceeds the normal title cap.
-    fn check_titles(&mut self, templates: &HashSet<NodeId>) -> Option<()> {
-        for site in self.found.sites.iter().filter(|site| {
-            site.kind == SiteKind::Registers(Registers::Test) && !templates.contains(&site.node)
-        }) {
-            self.check_title(site)?;
-        }
-        Some(())
-    }
-
     /// Retains the inert skip and todo chains and charges any deferred title proof.
     fn check_title(&mut self, site: &Site) -> Option<()> {
         let parsed = self.module.parsed;
@@ -281,7 +273,12 @@ impl<'a> Candidate<'a> {
     }
 
     /// Attaches source and mutation facts only to a completed batch.
-    fn finish(mut self, mut expansions: Vec<Expansion>, templates: HashSet<NodeId>) -> Batch {
+    fn finish(
+        mut self,
+        mut expansions: Vec<Expansion>,
+        templates: HashSet<NodeId>,
+        caller_context: Option<String>,
+    ) -> Batch {
         let tree = &self.module.parsed.tree;
         expansions.sort_by_key(|expansion| tree.span(expansion.call).start);
         let mutation_sites = self
@@ -298,6 +295,7 @@ impl<'a> Candidate<'a> {
             self.planner.inert_statements
         };
         Batch {
+            caller_context,
             calls: expansions,
             refused: HashSet::new(),
             templates,

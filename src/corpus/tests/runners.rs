@@ -4,6 +4,7 @@ use crate::model::Rule;
 use std::path::PathBuf;
 
 mod budgets;
+mod caller_hooks;
 mod controls;
 mod derived;
 mod eval;
