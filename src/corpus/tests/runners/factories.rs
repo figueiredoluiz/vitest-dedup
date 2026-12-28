@@ -240,3 +240,45 @@ fn imported_factory_line_indexes_stay_with_their_sources() {
         assert_eq!(case.span, span);
     }
 }
+
+/// Reuse only source-local inventory and preserve output on both source-sensitive routes.
+#[test]
+fn imported_factory_reuses_only_source_local_inventory() {
+    use crate::corpus::runners::PLANNER_INVENTORY_READS;
+
+    const CALLER: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/case.test.ts");
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/sparse-factory.ts");
+    for (link, expected_reads) in [
+        ("", 0),
+        ("import type { Marker } from './helper'\n", 4),
+        ("import './helper'\n", 4),
+    ] {
+        let factory = format!("{link}{FACTORY}");
+        let before = PLANNER_INVENTORY_READS.get();
+        let corpus = corpora(
+            &[
+                ("case.test.ts", CALLER),
+                ("sparse-factory.ts", &factory),
+                (
+                    "helper.ts",
+                    "export type Marker = string; export const safe = true",
+                ),
+            ],
+            &["case.test.ts"],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 2, "{link}");
+        assert!(
+            corpus.tests.iter().all(|case| case.exclusion.is_none()),
+            "{link}"
+        );
+        assert_eq!(duplicate_count("case.test.ts", corpus), 1, "{link}");
+        assert_eq!(
+            PLANNER_INVENTORY_READS.get() - before,
+            expected_reads,
+            "{link}"
+        );
+    }
+}

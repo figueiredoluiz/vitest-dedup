@@ -165,6 +165,7 @@ impl Modules {
         request: ProjectImport<'_>,
         imports: &mut ProjectImports,
     ) -> Option<ModuleExports> {
+        self.work.source_view_read.set(true);
         let ProjectImport {
             from,
             specifier,

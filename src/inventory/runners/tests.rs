@@ -338,7 +338,8 @@ fn returned_object_templates_refuse_effects_and_uncertain_outcomes() {
         "export function make({enabled=true}){return {run:()=>enabled}}",
         "export function make(mode){const prefix=mode;return {run:()=>prefix}}",
     ] {
-        let template = read_factory(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let (template, _) =
+            read_factory(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(template.parameters.len(), 1, "{source}");
         assert_eq!(
             template.parsed.tree.kind(template.object),
@@ -405,7 +406,7 @@ fn returned_factory_setup_proofs_charge_expanded_work() {
         root: root.path(),
         major: crate::framework::Formatting::Unknown,
     };
-    let template = factory_template(
+    let (template, _) = factory_template(
         TemplateRequest {
             sources: &Sources::default(),
             path: &path,

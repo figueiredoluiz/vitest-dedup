@@ -294,18 +294,22 @@ pub(crate) fn template_with_read_budget(
     })
 }
 
-/// Read a first-party factory, charging its source parses to the caller's allowance.
+/// Read a factory within the source allowance, returning its inventory when it needed no project view.
 pub(crate) fn factory_template(
     request: TemplateRequest<'_>,
     remaining: &mut usize,
-) -> Result<ReturnedTemplate<Parameter>, Refusal> {
-    let resolved = resolved_template_with_read_budget(request, Some(&mut *remaining))?;
+) -> Result<(ReturnedTemplate<Parameter>, Option<Inventory>), Refusal> {
+    let mut resolved = resolved_template_with_read_budget(request, Some(&mut *remaining))?;
     let parameters = returned_parameters(
         &resolved.parsed,
         resolved.function,
         resolved.found.direct_eval,
     )?;
-    returned::prove_template(resolved, parameters, *remaining)
+    let inventory = resolved
+        .inventory_source_local
+        .then(|| std::mem::take(&mut resolved.found));
+    let template = returned::prove_template(resolved, parameters, *remaining)?;
+    Ok((template, inventory))
 }
 
 /// Resolve a first-party callable while retaining its exact implementation for a specialized
@@ -334,6 +338,7 @@ struct ResolvedTemplate {
     parsed: Parsed,
     function: NodeId,
     found: Inventory,
+    inventory_source_local: bool,
     dependencies: HashSet<PathBuf>,
     resolution_depth: usize,
     dependency_bytes: HashMap<PathBuf, usize>,

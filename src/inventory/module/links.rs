@@ -25,7 +25,7 @@ impl<'s> Module<'s> {
             return true;
         }
         let emission = self.import_emission.get_or_init(|| {
-            let emit = modules.sources.emit_options(self.path, self.setting.root)?;
+            let emit = modules.emit_options(self.path, self.setting.root)?;
             let metadata = if emit.decorator_metadata && !emit.verbatim {
                 self.parsed.decorator_metadata_imports()
             } else {
@@ -143,7 +143,7 @@ impl<'s> Module<'s> {
             && imports
                 .last_resolved
                 .as_deref()
-                .is_some_and(|dependency| modules.sources.transform_config_known(dependency));
+                .is_some_and(|dependency| modules.transform_config_known(dependency));
         // Only an equal summary is shared: a partial one never stands for a
         // complete one.
         let resolved = imports.last_resolved.clone();

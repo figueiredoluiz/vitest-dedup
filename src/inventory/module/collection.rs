@@ -88,12 +88,12 @@ impl<'s> Module<'s> {
             exports.get(ON_LOAD) == Some(&Export::Wrapper(Reach::Tasks)) && selected_branch;
         let transform_needed = (depth > 0 && provider) || self.has_namespace_load_candidate();
         let mut transform_known =
-            !transform_needed || lookup.modules.sources.transform_config_known(self.path);
+            !transform_needed || lookup.modules.transform_config_known(self.path);
         let mut safe_dependency = selected_tests.is_some() && transform_known;
         if depth > 0 && safe_dependency {
             self.record_dependency_providers(conditional, provider);
         } else if self.record_root_providers(conditional, depth, transform_needed) {
-            transform_known = lookup.modules.sources.transform_config_known(self.path);
+            transform_known = lookup.modules.transform_config_known(self.path);
             safe_dependency = selected_tests.is_some() && transform_known;
         }
         DependencyProof {
@@ -216,9 +216,7 @@ impl<'s> Module<'s> {
             && matches!(self.root_conditional, ConditionalLoad::One { .. }))
         .then(|| self.reconciled_loads(namespace_offset))
         .flatten()
-        .filter(|_| {
-            proof.transform_needed || lookup.modules.sources.transform_config_known(self.path)
-        })
+        .filter(|_| proof.transform_needed || lookup.modules.transform_config_known(self.path))
     }
 
     /// The original import placeholders and the selected namespace placeholder, when admitted.

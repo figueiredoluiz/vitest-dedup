@@ -31,7 +31,18 @@ use work::{TemplateCache, TemplateRead};
 
 type InvocationBindings = HashMap<SymbolId, normal::InvocationValue>;
 type TemplateKey = (PathBuf, String);
-type FactoryTemplate = inventory::runners::ReturnedTemplate<inventory::runners::Parameter>;
+
+/// A construction proof may carry the inventory read from its own parsed module.
+struct FactoryTemplate {
+    proof: inventory::runners::ReturnedTemplate<inventory::runners::Parameter>,
+    inventory: Option<Box<Inventory>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PLANNER_INVENTORY_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 /// Initial setup is useful only with the shared proof that every later cell write stays fixed.
 fn initial_setup(
@@ -118,6 +129,9 @@ const MAX_WORK: usize = 8 * 1024 * 1024;
 /// Room for optional line indexes without displacing structural proofs or charging invocations.
 const MAX_LINE_INDEX_BYTES: usize = 256 * 1024;
 
+/// Optional factory inventories use their own ceiling so they cannot displace structural proofs.
+const MAX_FACTORY_INVENTORY_BYTES: usize = 256 * 1024;
+
 /// The exact source admitted for a relative path during this caller's expansion.
 struct InvocationSource {
     text: String,
@@ -135,6 +149,7 @@ struct Planner<'a> {
     owner: PathBuf,
     sources: BTreeMap<PathBuf, InvocationSource>,
     remaining_line_index_bytes: usize,
+    remaining_factory_inventory_bytes: usize,
     checked: HashSet<PathBuf>,
     read_sizes: HashMap<PathBuf, usize>,
     source_bytes: usize,
@@ -319,6 +334,8 @@ impl<'a> Planner<'a> {
 
     /// Read one module's registrations using the planner's shared resolution cache.
     fn inventory(&self, module: Module<'_>, run: &mut Run) -> Option<Inventory> {
+        #[cfg(test)]
+        PLANNER_INVENTORY_READS.set(PLANNER_INVENTORY_READS.get() + 1);
         let found = inventory::inventory(
             inventory::Input::new(
                 module.path,

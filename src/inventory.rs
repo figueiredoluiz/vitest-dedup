@@ -316,6 +316,8 @@ struct ImportWork {
     bytes: usize,
     /// The byte ceiling shared by every pass over this root.
     source_bytes_limit: usize,
+    /// Whether this pass consulted the project source view, even on a cache hit.
+    source_view_read: std::cell::Cell<bool>,
     /// Lookups that cut or reused a cut on an active path. Their ancestors are partial.
     cycle_cuts: usize,
     /// Cycle-cut summaries scoped to this root reading and its retries.
@@ -343,6 +345,7 @@ impl Default for ImportWork {
             analyses: 0,
             bytes: 0,
             source_bytes_limit: MAX_IMPORT_SOURCE_BYTES,
+            source_view_read: std::cell::Cell::new(false),
             cycle_cuts: 0,
             cycle_exports: HashMap::new(),
             cycle_bytes: 0,
@@ -400,9 +403,22 @@ impl Modules {
         }
     }
 
+    /// Observe the configuration access before reading the TypeScript emission options.
+    fn emit_options(&self, path: &Path, root: &Path) -> Option<crate::lang::EmitOptions> {
+        self.work.source_view_read.set(true);
+        self.sources.emit_options(path, root)
+    }
+
+    /// Observe a configuration check even when its result is already cached.
+    fn transform_config_known(&self, path: &Path) -> bool {
+        self.work.source_view_read.set(true);
+        self.sources.transform_config_known(path)
+    }
+
     /// Whether ordinary discovery leaves `path` on Vitest's default module collection. Reuses
     /// a configuration's proof while its analysis root is the same.
     fn default_module_collection(&mut self, path: &Path, root: &Path, source: &str) -> bool {
+        self.work.source_view_read.set(true);
         let sources = self.sources.clone();
         crate::framework::vitest::config::default_module_collection(path, root, source, &sources, {
             |config, root| match self.isolation.get(config) {

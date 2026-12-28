@@ -57,6 +57,44 @@ impl<T> TemplateCache<T> {
 }
 
 impl Planner<'_> {
+    /// Reserve the retained factory inventory before allocating its own box.
+    pub(super) fn retain_factory_inventory(&mut self, found: Inventory) -> Option<Box<Inventory>> {
+        use crate::memory::HeapBytes;
+
+        let sites = found.sites.capacity() * std::mem::size_of::<inventory::Site>()
+            + found
+                .sites
+                .iter()
+                .map(|site| {
+                    site.chain.heap_bytes()
+                        + site.title.heap_bytes()
+                        + site.labels.capacity() * std::mem::size_of::<inventory::Label>()
+                })
+                .sum::<usize>();
+        let escapes = found.escapes.capacity() * std::mem::size_of::<inventory::Escape>()
+            + found
+                .escapes
+                .iter()
+                .map(|escape| escape.text.capacity())
+                .sum::<usize>();
+        let mocks = found.in_place_mocks.capacity() * std::mem::size_of::<inventory::InPlaceMock>()
+            + found
+                .in_place_mocks
+                .iter()
+                .map(|mock| mock.callee.capacity())
+                .sum::<usize>();
+        let values = found.registration_values.capacity() * (std::mem::size_of::<NodeId>() + 1) * 2;
+        let bytes = std::mem::size_of::<Inventory>()
+            + sites
+            + escapes
+            + mocks
+            + values
+            + found.loads.capacity() * std::mem::size_of::<u32>();
+        self.remaining_factory_inventory_bytes =
+            self.remaining_factory_inventory_bytes.checked_sub(bytes)?;
+        Some(Box::new(found))
+    }
+
     /// Reserve a complete inventory's owned storage before cloning it.
     pub(super) fn inventory_copy_work(&mut self, found: &Inventory) -> Option<()> {
         self.charge(std::mem::size_of::<Inventory>())?;

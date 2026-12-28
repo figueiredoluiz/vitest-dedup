@@ -22,6 +22,7 @@ struct FactoryCall<'a, 'b> {
 struct FactoryExecution<'a, 'b> {
     factory: Module<'a>,
     plan: FactoryPlan<'a>,
+    inventory: Option<&'a Inventory>,
     call: FactoryCall<'a, 'b>,
 }
 
@@ -38,7 +39,7 @@ struct FactoryFrame<'a> {
     module: Module<'a>,
     plan: FactoryPlan<'a>,
     frame: Frame,
-    found: Inventory,
+    found: &'a Inventory,
 }
 
 struct LeafCache<'a> {
@@ -104,6 +105,7 @@ impl Planner<'_> {
         let FactoryExecution {
             factory,
             plan,
+            inventory,
             call: FactoryCall { calls, actual },
         } = execution;
         self.charge(plan.work)?;
@@ -117,8 +119,15 @@ impl Planner<'_> {
             },
         )?;
         self.bind_factory_setup(factory, plan.setup, &mut frame)?;
-        let found = self.inventory(factory, run)?;
-        self.inventory_copy_work(&found)?;
+        let fresh;
+        let found = match inventory {
+            Some(found) => found,
+            None => {
+                fresh = self.inventory(factory, run)?;
+                &fresh
+            }
+        };
+        self.inventory_copy_work(found)?;
         frame.inventory = Some(Box::new(found.clone()));
         let mut factory_frame = FactoryFrame {
             module: factory,

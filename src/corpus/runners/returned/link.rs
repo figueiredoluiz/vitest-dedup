@@ -28,7 +28,8 @@ impl Planner<'_> {
         let caller = calls.caller;
         let name = link.export_name()?;
         let helper = self.imported_source(caller, link.import, run)?;
-        let template = self.imported_factory_template(helper, name, run)?;
+        let retained = self.imported_factory_template(helper, name, run)?;
+        let template = &retained.proof;
         let depth = calls.depth.checked_sub(template.resolution_depth)?;
         self.factory_object_work(&template.parsed, template.function, template.object)?;
         self.admit_dependencies(&template.dependency_bytes, &template.dependencies, run)?;
@@ -47,6 +48,7 @@ impl Planner<'_> {
                     parsed: &template.parsed,
                 },
                 plan,
+                inventory: retained.inventory.as_deref(),
                 call: FactoryCall {
                     calls: ReturnedCalls { depth, ..calls },
                     actual,
@@ -80,6 +82,7 @@ impl Planner<'_> {
                     setup: &plan.setup,
                     work: plan.work,
                 },
+                inventory: None,
                 call: FactoryCall {
                     calls: ReturnedCalls {
                         depth: calls.depth - 1,
@@ -116,7 +119,7 @@ impl Planner<'_> {
         if let Some(template) = self.factory_templates.entries.get(&key) {
             return Some(Rc::clone(template));
         }
-        let template = inventory::runners::factory_template(
+        let (proof, inventory) = inventory::runners::factory_template(
             inventory::runners::TemplateRequest {
                 sources: &run.sources,
                 path: &key.0,
@@ -126,11 +129,12 @@ impl Planner<'_> {
             &mut self.remaining_work,
         )
         .ok()?;
+        let inventory = inventory.and_then(|found| self.retain_factory_inventory(found));
         self.factory_templates.retain(TemplateRead {
             key,
-            nodes: template.parsed.tree.nodes().count(),
-            proof: template,
-            retained_bytes: FactoryTemplate::retained_bytes,
+            nodes: proof.parsed.tree.nodes().count(),
+            proof: FactoryTemplate { proof, inventory },
+            retained_bytes: |template| template.proof.retained_bytes(),
             remaining_work: &mut self.remaining_work,
             sibling_bytes: self.runner_templates.bytes,
         })

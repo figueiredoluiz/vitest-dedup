@@ -82,13 +82,15 @@ impl Reader<'_> {
             self.module(&at.0, &source, &parsed)?;
             match exported(&parsed, &at.1)? {
                 Export::Here(function) => {
-                    let found = self.inventory(&at.0, &source, &parsed)?;
+                    let (found, inventory_source_local) =
+                        self.inventory(&at.0, &source, &parsed)?;
                     return Ok(ResolvedTemplate {
                         path: at.0,
                         source,
                         parsed,
                         function,
                         found,
+                        inventory_source_local,
                         dependencies: self.checked,
                         resolution_depth: depth,
                         dependency_bytes: self.read_sizes,
@@ -113,7 +115,7 @@ impl Reader<'_> {
         path: &Path,
         source: &str,
         parsed: &Parsed,
-    ) -> Result<Inventory, Refusal> {
+    ) -> Result<(Inventory, bool), Refusal> {
         let mut modules = Modules::with_sources(self.sources.clone());
         let source_limit = self
             .remaining
@@ -130,7 +132,8 @@ impl Reader<'_> {
         if found.import_limit.is_some() {
             return Err(Refusal::Limit);
         }
-        Ok(found)
+        let source_local = modules.work.prior_analyses == 0 && !modules.work.source_view_read.get();
+        Ok((found, source_local))
     }
 
     /// Read only from the selected authority, refusing recovered parse errors too.
