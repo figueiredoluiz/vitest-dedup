@@ -6,7 +6,7 @@ mod hooks;
 use super::returned::ReturnedCalls;
 use super::{
     positions, Batch, CallRequest, Expansion, ImportedHook, Invocation, Module, Planner, Run,
-    Setting, TemplateCache, MAX_WORK,
+    Setting, TemplateCache, MAX_LINE_INDEX_BYTES, MAX_WORK,
 };
 use crate::framework::Chain;
 use crate::inventory::{Inventory, Label, Site, SiteKind};
@@ -62,6 +62,7 @@ impl<'a> Candidate<'a> {
             setting,
             owner,
             sources: BTreeMap::new(),
+            remaining_line_index_bytes: MAX_LINE_INDEX_BYTES,
             checked: HashSet::new(),
             read_sizes: HashMap::new(),
             source_bytes: 0,
@@ -287,7 +288,12 @@ impl<'a> Candidate<'a> {
             .remove(self.module.path)
             .unwrap_or_default();
         if let Some(last) = expansions.last_mut() {
-            last.sources = self.planner.sources.into_iter().collect();
+            last.sources = self
+                .planner
+                .sources
+                .into_iter()
+                .map(|(path, source)| (path, source.text))
+                .collect();
         }
         let inert_statements = if expansions.is_empty() {
             None

@@ -12,12 +12,31 @@ pub(super) fn read_parsed(
     run: &mut Run,
     frame: Option<runners::Frame>,
 ) -> Result<FileCorpus, Refusal> {
+    read_with_lines(module, setting, run, frame, None)
+}
+
+/// Analyze a module using the line index of its exact source when the caller already owns it.
+pub(super) fn read_with_lines(
+    module: runners::Module<'_>,
+    setting: Setting<'_>,
+    run: &mut Run,
+    frame: Option<runners::Frame>,
+    lines: Option<&Lines>,
+) -> Result<FileCorpus, Refusal> {
     let mut file = file_facts::read(module, setting, run, frame.as_ref());
+    let owned_lines;
+    let lines = match lines {
+        Some(lines) => lines,
+        None => {
+            owned_lines = index_source(module.source);
+            &owned_lines
+        }
+    };
     let request = Request {
         module,
         setting,
         frame: frame.as_ref(),
-        lines: Lines::new(module.source),
+        lines,
     };
     let settings = request.normalization(&run.exports);
     let context = DirectWork::new(
@@ -55,11 +74,24 @@ pub(super) fn read_parsed(
     ))
 }
 
+/// Build the line-start table used by direct test and diagnostic record assembly.
+pub(super) fn index_source(source: &str) -> Lines {
+    #[cfg(test)]
+    INDEXED_SOURCE_BYTES.set(INDEXED_SOURCE_BYTES.get() + source.len());
+    Lines::new(source)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INDEXED_SOURCE_BYTES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 struct Request<'a> {
     module: runners::Module<'a>,
     setting: Setting<'a>,
     frame: Option<&'a runners::Frame>,
-    lines: Lines,
+    lines: &'a Lines,
 }
 
 struct CaseWork<'a> {
@@ -191,7 +223,7 @@ impl<'request> Request<'request> {
             setup: &setup,
             suites: &titles,
             invocation: self.frame,
-            lines: &self.lines,
+            lines: self.lines,
         };
         let direct = work.collect(&reader, normalizer, make_normalizer);
         (direct, titles)
@@ -233,7 +265,7 @@ impl<'request> Request<'request> {
         read_report::FileInput {
             module: self.module,
             setting: self.setting,
-            lines: &self.lines,
+            lines: self.lines,
             file,
             titles,
             ordinary: self.frame.is_none(),

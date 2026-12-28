@@ -71,12 +71,17 @@ impl Planner<'_> {
         self.left = self.left.checked_sub(steps.len().max(1))?;
         let mut found = self.invocation_inventory(module, parent, run)?;
         if let Some(known) = self.sources.get(relative) {
-            if known != module.source {
+            if known.text != module.source {
                 return None;
             }
         } else {
-            self.sources
-                .insert(relative.to_path_buf(), module.source.to_owned());
+            self.sources.insert(
+                relative.to_path_buf(),
+                InvocationSource {
+                    text: module.source.to_owned(),
+                    lines: None,
+                },
+            );
         }
         let mut frame = self.frame(
             module,

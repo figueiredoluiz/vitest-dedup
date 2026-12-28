@@ -166,3 +166,77 @@ fn returned_factory_enclosing_capture_requires_initialization() {
         Rule::CrossFileDuplicate,
     );
 }
+
+/// Repeated factory reads share an index, with a fallback for line-dense sources.
+#[test]
+fn repeated_factory_reads_reuse_the_source_line_index() {
+    const CALLER: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/case.test.ts");
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/sparse-factory.ts");
+    const SUFFIX_BYTES: usize = 72 * 1024;
+    let source = FACTORY
+        .replace("=> test(", "=> /*😀*/ test(")
+        .replace('\n', "\r\n");
+    assert_eq!(source.matches("/*😀*/ test(").count(), 1);
+    let prefix = source.split_once("test('case'").unwrap().0;
+    let (line, column) = (
+        prefix.bytes().filter(|byte| *byte == b'\n').count() + 1,
+        prefix.rsplit('\n').next().unwrap().encode_utf16().count() + 1,
+    );
+    let read = |source: &str| {
+        use crate::corpus::file_read::INDEXED_SOURCE_BYTES;
+
+        let before = INDEXED_SOURCE_BYTES.get();
+        let corpus = corpora(
+            &[("case.test.ts", CALLER), ("sparse-factory.ts", source)],
+            &["case.test.ts"],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 2);
+        for case in &corpus.tests {
+            assert_eq!(case.exclusion, None);
+            assert_eq!(case.span.start_byte as usize, prefix.len());
+            assert_eq!(case.span.start.line as usize, line);
+            assert_eq!(case.span.start.column as usize, column);
+        }
+        assert_eq!(duplicate_count("case.test.ts", corpus), 1);
+        INDEXED_SOURCE_BYTES.get() - before
+    };
+    let baseline = read(&source);
+    let padded = format!("{source}/*{}*/", "x".repeat(SUFFIX_BYTES - 4));
+    let dense = format!("{source}/*{}*/", "\n".repeat(SUFFIX_BYTES - 4));
+    assert_eq!(read(&padded) - baseline, SUFFIX_BYTES);
+    assert_eq!(read(&dense) - baseline, 2 * SUFFIX_BYTES + source.len());
+}
+
+/// Warm invocations use each helper's own coordinates even when a second helper is interleaved.
+#[test]
+fn imported_factory_line_indexes_stay_with_their_sources() {
+    const CALLER: &str = "import { make as left } from './left';\n\
+        import { make as right } from './right';\n\
+        const first = left(); first.run(); const second = right(); second.run();\n\
+        const third = left(); third.run(); const fourth = right(); fourth.run();";
+    const FACTORY: &str =
+        include_str!("../../../../fixtures/oracle/factory-sparse-setup/sparse-factory.ts");
+    let shifted = format!("\n\n{FACTORY}");
+    let corpus = corpora(
+        &[
+            ("case.test.ts", CALLER),
+            ("left.ts", FACTORY),
+            ("right.ts", &shifted),
+        ],
+        &["case.test.ts"],
+    )
+    .remove(0);
+    assert_eq!(corpus.tests.len(), 4);
+    let first = corpus.tests[0].span;
+    let second = corpus.tests[1].span;
+    assert_eq!(second.start.line, first.start.line + 2);
+    assert_eq!(second.start.column, first.start.column);
+    assert_eq!(second.start_byte, first.start_byte + 2);
+    for (case, span) in corpus.tests.iter().zip([first, second, first, second]) {
+        assert_eq!(case.exclusion, None);
+        assert_eq!(case.span, span);
+    }
+}

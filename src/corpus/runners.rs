@@ -115,6 +115,15 @@ pub(super) struct Module<'a> {
 /// The work one expansion batch may do, in visited nodes and copied or rendered bytes.
 const MAX_WORK: usize = 8 * 1024 * 1024;
 
+/// Room for optional line indexes without displacing structural proofs or charging invocations.
+const MAX_LINE_INDEX_BYTES: usize = 256 * 1024;
+
+/// The exact source admitted for a relative path during this caller's expansion.
+struct InvocationSource {
+    text: String,
+    lines: Option<Lines>,
+}
+
 /// One atomic expansion batch shares its source, work, admission and recursion bounds.
 struct Planner<'a> {
     /// First pass records all derived sites before any returned invocation is normalized.
@@ -124,7 +133,8 @@ struct Planner<'a> {
     local_templates: HashSet<NodeId>,
     setting: Setting<'a>,
     owner: PathBuf,
-    sources: BTreeMap<PathBuf, String>,
+    sources: BTreeMap<PathBuf, InvocationSource>,
+    remaining_line_index_bytes: usize,
     checked: HashSet<PathBuf>,
     read_sizes: HashMap<PathBuf, usize>,
     source_bytes: usize,
