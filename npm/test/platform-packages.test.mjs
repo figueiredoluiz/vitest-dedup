@@ -45,12 +45,14 @@ async function completeSetFixture(t, versionForTarget) {
 test('a tracked workspace manifest exists for every target and nothing else', async () => {
   const names = Object.values(TARGETS).map((target) => target.packageName)
   assert.equal(names.length, 8)
+  assert.equal(rootManifest.homepage, 'https://vitestdedup.dev')
   assert.deepEqual(rootManifest.workspaces, ['npm/platforms/*'])
   assert.deepEqual(Object.keys(rootManifest.optionalDependencies).sort(), [...names].sort())
   for (const target of Object.values(TARGETS)) {
     assert.equal(rootManifest.optionalDependencies[target.packageName], rootManifest.version)
     const manifest = JSON.parse(await readFile(
       new URL(`../../npm/platforms/${target.packageDirectory}/package.json`, import.meta.url), 'utf8'))
+    assert.equal(manifest.homepage, rootManifest.homepage)
     assert.deepEqual(manifest, platformManifest(target, rootManifest.version))
   }
 })
@@ -86,6 +88,7 @@ test('the platform README steers users to the launcher package', () => {
   const manifest = platformManifest(TARGETS['linux-x64-musl'], '1.2.3')
   const readme = renderPlatformReadme(manifest)
   assert.match(readme, /^# vitest-dedup-linux-x64-musl$/m)
+  assert.ok(readme.includes('[vitest-dedup](https://vitestdedup.dev)'))
   assert.match(readme, /Do not install this package directly/)
   assert.match(readme, /npm install --save-dev vitest-dedup/)
   assert.match(readme, /npm audit signatures/)

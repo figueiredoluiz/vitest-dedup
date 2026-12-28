@@ -45,7 +45,7 @@ export function platformManifest(target, version) {
     type: 'git',
     url: 'git+https://github.com/figueiredoluiz/vitest-dedup.git',
   }
-  manifest.homepage = 'https://github.com/figueiredoluiz/vitest-dedup'
+  manifest.homepage = 'https://vitestdedup.dev'
   manifest.license = 'MIT'
   return manifest
 }
@@ -57,13 +57,13 @@ export function platformManifest(target, version) {
  * node_modules and should I install it?" -- and to state the supply-chain properties, because a
  * package containing one prebuilt executable is exactly the shape people are right to be wary of.
  */
-export function renderPlatformReadme({ name, description }) {
+export function renderPlatformReadme({ name, description, homepage }) {
   return `# ${name}
 
 ${description}.
 
 This is an optional platform package for
-[vitest-dedup](https://www.npmjs.com/package/vitest-dedup), a static analyzer for duplicate and
+[vitest-dedup](${homepage}), a static analyzer for duplicate and
 near-duplicate Vitest tests.
 
 **Do not install this package directly.** Install the main package, which selects the right
