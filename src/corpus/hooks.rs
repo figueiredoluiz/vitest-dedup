@@ -91,7 +91,7 @@ pub(super) fn collect(
     }
     let declarations = Declarations::collect(&input, &dead, normalizer, &expansions);
     let calls = witnessing_calls(&input.found.sites, tests).chain(expansions.tests.iter().copied());
-    let chains = declarations.chains(calls, normalizer);
+    let chains = declarations.chains(calls, &input);
     Hooks {
         declarations: declarations.hooks,
         chains,

@@ -1,0 +1,10 @@
+{
+  "files": {
+    "class.test.ts": { "tasks": 3, "wrapperSites": [], "next": {} },
+    "disjoint.test.ts": { "tasks": 4, "wrapperSites": [], "next": {} },
+    "known.test.ts": { "tasks": 3, "wrapperSites": [], "next": {} },
+    "deferred.test.ts": { "tasks": 3, "wrapperSites": [], "next": { "reasons": ["order-dependent-state"], "testsExcluded": 1 } },
+    "eager.test.ts": { "tasks": 3, "wrapperSites": [], "next": { "reasons": ["order-dependent-state"], "testsExcluded": 1 } },
+    "framed.test.ts": { "tasks": 3, "wrapperSites": ["wrapper@3"], "next": {} }
+  }
+}

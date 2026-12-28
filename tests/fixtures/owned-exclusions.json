@@ -1236,6 +1236,16 @@
       "otherReasons": [],
       "testsExcluded": 2
     },
+    "oracle/hook-ownership/deferred.test.ts": {
+      "reason": "order-dependent-state",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
+    "oracle/hook-ownership/eager.test.ts": {
+      "reason": "order-dependent-state",
+      "otherReasons": [],
+      "testsExcluded": 1
+    },
     "oracle/hook-proof-boundaries/reset-alias.test.ts": {
       "reason": "order-dependent-state",
       "otherReasons": [],
