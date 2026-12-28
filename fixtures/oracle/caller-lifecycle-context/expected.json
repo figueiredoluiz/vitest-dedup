@@ -1,0 +1,7 @@
+{
+  "files": {
+    "before-each.test.ts": { "tasks": 5, "wrapperSites": ["wrapper@11", "wrapper@12", "wrapper@13", "wrapper@14"], "next": {} },
+    "before-all.test.ts": { "tasks": 5, "wrapperSites": ["wrapper@11", "wrapper@12", "wrapper@13", "wrapper@14"], "next": {} },
+    "hooked.test.ts": { "tasks": 3, "wrapperSites": ["wrapper@3"], "next": {} }
+  }
+}

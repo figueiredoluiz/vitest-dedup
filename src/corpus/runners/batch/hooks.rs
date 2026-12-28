@@ -19,7 +19,10 @@ pub(super) fn context(batch: &mut Candidate<'_>, run: &super::Run) -> Option<Opt
         .found
         .sites
         .iter()
-        .filter(|site| matches!(site.kind, SiteKind::Registers(Registers::Hook(_))))
+        .filter_map(|site| match site.kind {
+            SiteKind::Registers(Registers::Hook(timing)) => Some((site, timing)),
+            _ => None,
+        })
         .collect();
     if hooks.is_empty() {
         return Some(None);
@@ -51,16 +54,20 @@ pub(super) fn context(batch: &mut Candidate<'_>, run: &super::Run) -> Option<Opt
     }
     let effects = hooks
         .into_iter()
-        .map(|site| reset(batch, site, &mut normalizer))
+        .map(|(site, timing)| reset(batch, site, timing, &mut normalizer))
         .collect::<Option<Vec<_>>>()?;
     let context = serde_json::to_string(&(&batch.planner.owner, effects)).ok()?;
     Some(Some(context))
 }
 
 /// The inventory owns API identity; the position proof owns scope and the normalizer owns effects.
-fn reset(batch: &Candidate<'_>, site: &Site, normalizer: &mut Normalizer<'_>) -> Option<String> {
-    if site.kind != SiteKind::Registers(Registers::Hook(HookTiming::BeforeEach))
-        || !site.chain.is_empty()
+fn reset(
+    batch: &Candidate<'_>,
+    site: &Site,
+    timing: HookTiming,
+    normalizer: &mut Normalizer<'_>,
+) -> Option<String> {
+    if !site.chain.is_empty()
         || !site.labels.is_empty()
         || !batch
             .positions
@@ -77,5 +84,6 @@ fn reset(batch: &Candidate<'_>, site: &Site, normalizer: &mut Normalizer<'_>) ->
     };
     let callback = tree.inner(*callback);
     tree.is_function(callback).then_some(())?;
-    normalizer.hook_effects(callback)
+    let effect = super::super::initial_setup(normalizer, callback, timing)?;
+    Some(format!("{timing:?}:{effect}"))
 }

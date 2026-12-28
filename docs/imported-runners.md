@@ -37,10 +37,11 @@ cannot close around, a module load the file does not import by name, or a regist
 read as a value refuses the whole file's expansion. Every value it imports from a project module must be
 a runner the proof read.
 
-Module-level `beforeEach` hooks can qualify when the existing effect proof establishes
+Module-level `beforeEach` and `beforeAll` hooks can qualify when the existing effect proof establishes
 synchronous, parameterless inline callbacks that overwrite local `let` cells with fixed scalar
-values. Caller and expanded callbacks must also have proved scheduling. Caller lifecycle identity
-remains part of comparison context. Suite hooks, other phases, mock-reset calls and unknown effects
+values and proves every later write assigns the same value. Caller and expanded callbacks must also
+have proved scheduling. Direct, local-helper, imported-helper and returned-factory tests share the
+completed caller lifecycle identity. Suite hooks, teardown phases, mock-reset calls and unknown effects
 still refuse expansion.
 
 A closed caller may also make a direct call to a parameterless local module function with no

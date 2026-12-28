@@ -132,6 +132,10 @@ impl Walk<'_> {
         if invalid {
             return None;
         }
+        *self.remaining_work = self
+            .remaining_work
+            .checked_sub(std::mem::size_of::<NodeId>())?;
+        self.positions.registrations.insert(binding.factory_call);
         self.positions.result_sites.insert(binding.factory_call);
         self.positions
             .result_sites

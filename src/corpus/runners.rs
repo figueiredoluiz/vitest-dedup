@@ -33,6 +33,18 @@ type InvocationBindings = HashMap<SymbolId, normal::InvocationValue>;
 type TemplateKey = (PathBuf, String);
 type FactoryTemplate = inventory::runners::ReturnedTemplate<inventory::runners::Parameter>;
 
+/// Initial setup is useful only with the shared proof that every later cell write stays fixed.
+fn initial_setup(
+    normalizer: &mut Normalizer<'_>,
+    callback: NodeId,
+    timing: crate::framework::HookTiming,
+) -> Option<String> {
+    use crate::framework::HookTiming;
+    matches!(timing, HookTiming::BeforeAll | HookTiming::BeforeEach)
+        .then(|| normalizer.hook_effects(callback))
+        .flatten()
+}
+
 /// Expand a closed root registration scope; other contexts retain their explicit exclusions.
 /// No subset of a failed batch may erase a wrapper's context or claim complete admission.
 pub(super) fn expand(
