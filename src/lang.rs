@@ -182,6 +182,11 @@ impl Lines {
         Self { starts }
     }
 
+    /// Allocated bytes for the line starts, including spare capacity.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.starts.capacity() * std::mem::size_of::<u32>()
+    }
+
     /// The 1-based line of a byte offset.
     pub fn line(&self, offset: u32) -> u32 {
         match self.starts.binary_search(&offset) {
