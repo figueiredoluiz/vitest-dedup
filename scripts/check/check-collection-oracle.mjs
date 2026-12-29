@@ -33,13 +33,15 @@
 // so a file that imports one only for that (`import './x'`) is not compared; a file that imports
 // named values is, as long as its collection reads none of them. Treating every stub load as a
 // dependency instead halved the comparison on the owned corpus (374 files to 205).
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { collectAnalyzer, collectBenchmarks, collectFreshWithVitest, collectWithVitest, compareDirectory, compareSites, declaredMajor, installedMajor, matchKnown, oracleBinary } from './lib/collection-oracle.mjs'
-import { judgeCase, readCases } from './lib/oracle-cases.mjs'
+import { expectedProblems, judgeCase, readCases } from './lib/oracle-cases.mjs'
 import { cachedCollector } from './lib/oracle-vitest-cache.mjs'
+import { runAnalyzerJsonl } from './lib/run-analyzer.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // What Vitest collected is reused while nothing it reads has changed; see `lib/oracle-vitest-cache.mjs`.
@@ -131,18 +133,8 @@ async function selfCheck(collectVitest) {
 async function runCases(binary, { cases, problems }, collectVitest) {
   const totals = { failures: [...problems], held: [], dirs: cases.length, files: 0 }
   for (const oracleCase of cases) {
-    const { dir } = oracleCase
-    const vitest = await collectVitest(dir)
-    const pinTestExclusions = Object.values(oracleCase.expected.files).some((entry) => entry.testExclusions !== undefined)
-    const { titles, sites, exclusions, testExclusions } = collectAnalyzer(binary, ROOT, dir, { pinTestExclusions })
-    const judged = judgeCase(oracleCase, {
-      vitest,
-      located: compareSites(vitest, sites),
-      titles: compareDirectory(vitest, titles),
-      sites,
-      exclusions,
-      testExclusions,
-    })
+    const vitest = await collectVitest(oracleCase.dir)
+    const { judged } = measureCase(binary, oracleCase, vitest)
     totals.failures.push(...judged.failures)
     totals.held.push(...judged.held)
     totals.files += judged.files
@@ -151,8 +143,151 @@ async function runCases(binary, { cases, problems }, collectVitest) {
   return totals
 }
 
+/** Judge a single case and keep the title inventory for strict positive controls. */
+function measureCase(binary, oracleCase, vitest) {
+  const { dir, expected } = oracleCase
+  const pinTestExclusions = Object.values(expected.files).some(entry => entry.testExclusions !== undefined)
+  const { titles, sites, exclusions, testExclusions } = collectAnalyzer(binary, ROOT, dir, { pinTestExclusions })
+  const judged = judgeCase(oracleCase, {
+    vitest,
+    located: compareSites(vitest, sites),
+    titles: compareDirectory(vitest, titles),
+    sites,
+    exclusions,
+    testExclusions,
+  })
+  return { judged, titles }
+}
+
+const NK2_SOURCE = join(ROOT, 'fixtures', 'oracle', 'stored-builder-routes')
+const CAPTURES = ['plain', 'sequence']
+const PRESERVING_ROUTES = ['control', 'unrelated-object', 'neutral-import']
+const NK2_ROUTES = ['assigned', 'project-namespace', 'dynamic-import', ...PRESERVING_ROUTES]
+const DIRECT_TITLES = ['direct left', 'direct right']
+
+/** Copy the selected stored-builder files and project their existing pins. */
+function copyNk2Case(dir) {
+  const manifest = JSON.parse(readFileSync(join(NK2_SOURCE, 'expected.json'), 'utf8'))
+  const problems = expectedProblems(manifest, 'stored-builder-routes')
+  if (problems.length) throw new Error(problems.join('\n'))
+  const paths = CAPTURES.flatMap(form => NK2_ROUTES.map(route => `${form}--${route}.test.ts`))
+  const files = Object.fromEntries(paths.map(path => {
+    const entry = manifest.files[path]
+    if (!entry || ![2, 3].includes(entry.tasks)) throw new Error(`Missing collection pin for ${path}`)
+    return [path, entry]
+  }))
+  for (const path of [...paths, 'project-reexport.ts', 'neutral.ts']) {
+    copyFileSync(join(NK2_SOURCE, path), join(dir, path))
+  }
+  const expected = {
+    files,
+    knownSites: manifest.knownSites?.filter(({ path }) => Object.hasOwn(files, path)),
+    knownTitles: manifest.knownTitles?.filter(({ path }) => Object.hasOwn(files, path)),
+    blindUnderCurrent: (manifest.blindUnderCurrent ?? []).filter(path => Object.hasOwn(files, path)),
+  }
+  return { dir, expected }
+}
+
+/** Move the write from after the stored call to immediately before it. */
+function writeNk2TimingControls(dir) {
+  const call = "run('stored', () => expect(1).toBe(1))"
+  const write = 'test.extend = () => () => {}'
+  const anchor = `${call}\n\n${write}`
+  return Object.fromEntries(CAPTURES.map(form => {
+    const original = readFileSync(join(NK2_SOURCE, `${form}--after-call.test.ts`), 'utf8').replaceAll('\r\n', '\n')
+    if (original.split(anchor).length !== 2) throw new Error(`Expected one ${form} capture timing anchor`)
+    const path = `${form}--after-capture.test.ts`
+    writeFileSync(join(dir, path), original.replace(anchor, `${write}\n\n${call}`))
+    return [path, { tasks: 3 }]
+  }))
+}
+
+/** Collect the requested files and verify the direct pair and stored registration. */
+function collectNk2(dir, files) {
+  const observed = collectWithVitest(ROOT, dir)
+  if (observed.size !== Object.keys(files).length) throw new Error(`Unexpected file count in ${basename(dir)}`)
+  for (const [path, { tasks }] of Object.entries(files)) {
+    const file = observed.get(path)
+    if (!file || file.unprobed || file.overlapping || file.stubReads.length || file.collectErrors.length ||
+      file.registrationCount !== file.suiteHookCount || file.unlocatedRegistrations > 0) {
+      throw new Error(`${path}: no trusted Vitest collection`)
+    }
+    if (file.tasks.length !== tasks) throw new Error(`${path}: expected ${tasks} tasks, collected ${file.tasks.length}`)
+    const titles = tasks === 3 ? ['stored', ...DIRECT_TITLES] : DIRECT_TITLES
+    if (!isDeepStrictEqual(file.tests, titles)) throw new Error(`${path}: collected titles ${JSON.stringify(file.tests)}`)
+  }
+  return observed
+}
+
+/** Find where the analyzer reports the same-file independent duplicate pair. */
+function nk2Duplicates(binary, dir) {
+  const argumentsForAnalyzer = [dir, '--vitest-major', String(installedMajor(ROOT))]
+  const { records } = runAnalyzerJsonl(binary, argumentsForAnalyzer, {}, { timeoutMs: 30_000 })
+  return new Set(records.flatMap(record => {
+    if (record.type !== 'finding' || record.rule !== 'duplicate-test' || record.locations?.length !== 2) return []
+    const [left, right] = record.locations.map(({ path }) => basename(path))
+    return left === right && DIRECT_TITLES.every(title => record.titles?.includes(title)) ? [left] : []
+  }))
+}
+
+/** Judge the selected pins and require the independent duplicate in the eligible cases. */
+function measureNk2(binary, pinned, timing) {
+  const oracleCase = copyNk2Case(pinned)
+  const { expected } = oracleCase
+  const timingFiles = writeNk2TimingControls(timing)
+  const vitest = collectNk2(pinned, expected.files)
+  const timingVitest = collectNk2(timing, timingFiles)
+  const { judged, titles } = measureCase(binary, oracleCase, vitest)
+  const failures = judged.failures.map(failure => failure.replace(pinned, 'stored-builder-routes'))
+  for (const route of PRESERVING_ROUTES) {
+    const path = `plain--${route}.test.ts`
+    if (!isDeepStrictEqual(titles.tests.get(path), vitest.get(path).tests)) {
+      failures.push(`${path}: the analyzer did not retain all three proved titles`)
+    }
+  }
+  const duplicates = new Set([...nk2Duplicates(binary, pinned), ...nk2Duplicates(binary, timing)])
+  const allFiles = new Map([...vitest, ...timingVitest])
+  for (const path of allFiles.keys()) {
+    if (expected.blindUnderCurrent.includes(path)) {
+      if (duplicates.has(path)) failures.push(`${path}: the pinned blind case now reports the direct duplicate`)
+    } else if (!duplicates.has(path)) {
+      failures.push(`${path}: the direct duplicate finding is missing`)
+    }
+  }
+  const tasks = [...allFiles.values()].reduce((count, file) => count + file.tasks.length, 0)
+  console.log(`Vitest ${installedMajor(ROOT)} collected ${tasks} tests in ${allFiles.size} files. Direct duplicate found in ${duplicates.size}/${allFiles.size}.`)
+  for (const path of expected.blindUnderCurrent) console.log(`HELD ${path}: pinned blind case`)
+  for (const failure of failures) console.error(`FAIL ${failure}`)
+  return failures.length ? 1 : 0
+}
+
+/** Run only the manually selected stored-builder replay in a temporary project. */
+function runNk2(args) {
+  if (args.length !== 1) {
+    console.error('Usage: node scripts/check/check-collection-oracle.mjs --nk2 <analyzer-binary>')
+    return 2
+  }
+  const binary = oracleBinary(ROOT, resolve(args[0]))
+  if (!binary) return 2
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-dedup-nk2-')))
+  try {
+    symlinkSync(join(ROOT, 'node_modules'), join(work, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+    const pinned = join(work, 'pinned')
+    const timing = join(work, 'timing')
+    mkdirSync(pinned)
+    mkdirSync(timing)
+    return measureNk2(binary, pinned, timing)
+  } catch (error) {
+    console.error(`FAIL ${error.message}`)
+    return 2
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
 /** Collects every directory with Vitest and the analyzer, compares them, and returns the exit code. */
 async function main() {
+  if (process.argv[2] === '--nk2') return runNk2(process.argv.slice(3))
   const binary = oracleBinary(ROOT, process.argv[2])
   if (binary === null) return 2
   const manifest = JSON.parse(readFileSync(join(ROOT, 'fixtures', 'recall', 'manifest.json'), 'utf8'))
