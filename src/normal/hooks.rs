@@ -49,27 +49,7 @@ impl Normalizer<'_> {
                 .filter(|callback| {
                     std::iter::once(*callback)
                         .chain(tree.descendants(*callback))
-                        .any(|node| match tree.kind(node) {
-                            "AwaitExpression"
-                            | "YieldExpression"
-                            | "ImportExpression"
-                            | "NewExpression"
-                            | "TaggedTemplateExpression"
-                            | "SpreadElement" => true,
-                            "CallExpression" | "MemberExpression" => {
-                                !self.synchronous_assertion_node(node)
-                            }
-                            _ if tree.is_function(node) => {
-                                tree.flag(node, "async")
-                                    || tree.flag(node, "generator")
-                                    || !runtime.contains(&tree.span(node))
-                            }
-                            "Property" => {
-                                tree.text(node, "kind").is_some_and(|kind| kind != "init")
-                                    || tree.flag(node, "computed")
-                            }
-                            _ => false,
-                        })
+                        .any(|node| self.hook_node_is_deferred(node, &runtime))
                 })
                 .map(|callback| DeferredCallback {
                     span: tree.span(callback),
@@ -81,6 +61,30 @@ impl Normalizer<'_> {
         self.hook_scheduling
             .as_deref()
             .expect("callback facts initialized")
+    }
+
+    /// Classify one visited node without changing callback traversal or cache ownership.
+    fn hook_node_is_deferred(&self, node: NodeId, runtime: &HashSet<Span>) -> bool {
+        let tree = self.tree;
+        match tree.kind(node) {
+            "AwaitExpression"
+            | "YieldExpression"
+            | "ImportExpression"
+            | "NewExpression"
+            | "TaggedTemplateExpression"
+            | "SpreadElement" => true,
+            "CallExpression" | "MemberExpression" => !self.synchronous_assertion_node(node),
+            _ if tree.is_function(node) => {
+                tree.flag(node, "async")
+                    || tree.flag(node, "generator")
+                    || !runtime.contains(&tree.span(node))
+            }
+            "Property" => {
+                tree.text(node, "kind").is_some_and(|kind| kind != "init")
+                    || tree.flag(node, "computed")
+            }
+            _ => false,
+        }
     }
 
     /// Canonical state transformations, or no proof. Lexical writes retain exact binding identity.
@@ -106,27 +110,31 @@ impl Normalizer<'_> {
         };
         let mut effects = Vec::new();
         for statement in statements {
-            let expression = if tree.kind(statement) == "ExpressionStatement" {
-                tree.child(statement, "expression")?
-            } else {
-                statement
-            };
-            let expression = tree.inner(expression);
-            if tree.kind(expression) == "AssignmentExpression"
-                && tree.text(expression, "operator") == Some("=")
-            {
-                let target = tree.inner(tree.child(expression, "left")?);
-                if tree.kind(target) != "Identifier" {
-                    return None;
-                }
-                let value = tree.inner(tree.child(expression, "right")?);
-                let effect = self.lexical_write_effect(callback, target, value)?;
-                effects.push(effect);
-            } else {
-                return None;
-            }
+            effects.push(self.hook_statement_effect(callback, statement)?);
         }
         (!effects.is_empty()).then(|| serde_json::to_string(&effects).expect("strings serialize"))
+    }
+
+    /// Read a single plain assignment before proving its lexical write effect.
+    fn hook_statement_effect(&mut self, callback: NodeId, statement: NodeId) -> Option<String> {
+        let tree = self.tree;
+        let expression = if tree.kind(statement) == "ExpressionStatement" {
+            tree.child(statement, "expression")?
+        } else {
+            statement
+        };
+        let expression = tree.inner(expression);
+        if tree.kind(expression) != "AssignmentExpression"
+            || tree.text(expression, "operator") != Some("=")
+        {
+            return None;
+        }
+        let target = tree.inner(tree.child(expression, "left")?);
+        if tree.kind(target) != "Identifier" {
+            return None;
+        }
+        let value = tree.inner(tree.child(expression, "right")?);
+        self.lexical_write_effect(callback, target, value)
     }
 
     /// An overwrite of one lexical cell, or no proof.
@@ -176,12 +184,7 @@ impl Normalizer<'_> {
             current = tree.inner(current);
             match tree.kind(current) {
                 "MemberExpression" => {
-                    if tree.flag(current, "computed")
-                        || tree
-                            .child(current, "property")
-                            .and_then(|property| tree.text(property, "name"))
-                            .is_some_and(|name| matches!(name, "resolves" | "rejects"))
-                    {
+                    if !self.synchronous_assertion_member(current) {
                         return false;
                     }
                     let object = tree.child(current, "object").expect("member has an object");
@@ -192,31 +195,7 @@ impl Normalizer<'_> {
                     current = callee;
                 }
                 "Identifier" => {
-                    if !tree.outer_parent(current).is_some_and(|call| {
-                        tree.kind(call) == "CallExpression"
-                            && tree.child(call, "callee") == Some(current)
-                    }) {
-                        return false;
-                    }
-                    let Some(symbol) = self.scopes.symbol_at(tree.span(current).start) else {
-                        return false;
-                    };
-                    let Declaration::Import {
-                        import,
-                        ref imported,
-                        ..
-                    } = self.scopes.symbol(symbol).declaration
-                    else {
-                        return false;
-                    };
-                    let crate::lang::Imported::Named(name) = imported else {
-                        return false;
-                    };
-                    return self.setting.dialect.assertion(name).is_some()
-                        && tree
-                            .child(import, "source")
-                            .and_then(|source| tree.text(source, "value"))
-                            .is_some_and(|source| self.setting.dialect.is_api_module(source));
+                    return self.synchronous_assertion_import(current);
                 }
                 _ => return false,
             }
@@ -224,9 +203,47 @@ impl Normalizer<'_> {
         false
     }
 
+    /// Computed and asynchronous assertion members cannot establish synchronous completion.
+    fn synchronous_assertion_member(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        !tree.flag(node, "computed")
+            && !tree
+                .child(node, "property")
+                .and_then(|property| tree.text(property, "name"))
+                .is_some_and(|name| matches!(name, "resolves" | "rejects"))
+    }
+
+    /// The chain base must be a called, named assertion import from the configured framework.
+    fn synchronous_assertion_import(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        if !tree.outer_parent(node).is_some_and(|call| {
+            tree.kind(call) == "CallExpression" && tree.child(call, "callee") == Some(node)
+        }) {
+            return false;
+        }
+        let Some(symbol) = self.scopes.symbol_at(tree.span(node).start) else {
+            return false;
+        };
+        let Declaration::Import {
+            import,
+            ref imported,
+            ..
+        } = self.scopes.symbol(symbol).declaration
+        else {
+            return false;
+        };
+        let crate::lang::Imported::Named(name) = imported else {
+            return false;
+        };
+        self.setting.dialect.assertion(name).is_some()
+            && tree
+                .child(import, "source")
+                .and_then(|source| tree.text(source, "value"))
+                .is_some_and(|source| self.setting.dialect.is_api_module(source))
+    }
+
     /// A cell remains at one value after its first hook write, even across queued callbacks.
     fn hook_write_value(&self, symbol: SymbolId) -> Option<String> {
-        let tree = self.tree;
         let mut raw = None;
         for reference in self
             .scopes
@@ -236,24 +253,30 @@ impl Normalizer<'_> {
             .filter(|reference| reference.write)
         {
             let node = reference.node?;
-            let assignment = tree.outer_parent(node)?;
-            if tree.kind(assignment) != "AssignmentExpression"
-                || tree.text(assignment, "operator") != Some("=")
-                || tree.inner(tree.child(assignment, "left")?) != node
-            {
-                return None;
-            }
-            let value = tree.inner(tree.child(assignment, "right")?);
-            if !primitive(tree, value) {
-                return None;
-            }
-            let next = tree.text(value, "raw")?;
+            let next = self.hook_write_literal(node)?;
             if raw.is_some_and(|prior| prior != next) {
                 return None;
             }
             raw = Some(next);
         }
         raw.map(str::to_owned)
+    }
+
+    /// Preserve the exact primitive spelling written directly to this reference.
+    fn hook_write_literal(&self, node: NodeId) -> Option<&str> {
+        let tree = self.tree;
+        let assignment = tree.outer_parent(node)?;
+        if tree.kind(assignment) != "AssignmentExpression"
+            || tree.text(assignment, "operator") != Some("=")
+            || tree.inner(tree.child(assignment, "left")?) != node
+        {
+            return None;
+        }
+        let value = tree.inner(tree.child(assignment, "right")?);
+        if !primitive(tree, value) {
+            return None;
+        }
+        tree.text(value, "raw")
     }
 
     /// Whether an expression can be evaluated without calling code or reading a property.
@@ -266,24 +289,14 @@ impl Normalizer<'_> {
         match tree.kind(node) {
             "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression" => true,
             "Literal" => primitive(tree, node),
-            "VariableDeclaration" => tree.list(node, "declarations").into_iter().all(|item| {
-                item.is_some_and(|item| {
-                    tree.child(item, "id")
-                        .is_some_and(|id| tree.kind(id) == "Identifier")
-                        && tree
-                            .child(item, "init")
-                            .is_none_or(|init| self.hook_registration_inert(init))
-                })
-            }),
-            "ObjectExpression" => tree.list(node, "properties").into_iter().all(|item| {
-                item.is_some_and(|item| {
-                    tree.kind(item) == "Property"
-                        && !tree.flag(item, "computed")
-                        && tree
-                            .child(item, "value")
-                            .is_some_and(|value| self.hook_registration_inert(value))
-                })
-            }),
+            "VariableDeclaration" => tree
+                .list(node, "declarations")
+                .into_iter()
+                .all(|item| item.is_some_and(|item| self.hook_declaration_inert(item))),
+            "ObjectExpression" => tree
+                .list(node, "properties")
+                .into_iter()
+                .all(|item| item.is_some_and(|item| self.hook_property_inert(item))),
             "ArrayExpression" => tree
                 .list(node, "elements")
                 .into_iter()
@@ -291,6 +304,26 @@ impl Normalizer<'_> {
             "EmptyStatement" => true,
             _ => false,
         }
+    }
+
+    /// A registration declaration keeps its identifier-only and inert-initializer requirements.
+    fn hook_declaration_inert(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        tree.child(node, "id")
+            .is_some_and(|id| tree.kind(id) == "Identifier")
+            && tree
+                .child(node, "init")
+                .is_none_or(|init| self.hook_registration_inert(init))
+    }
+
+    /// An object entry cannot compute its key or evaluate an effectful value.
+    fn hook_property_inert(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        tree.kind(node) == "Property"
+            && !tree.flag(node, "computed")
+            && tree
+                .child(node, "value")
+                .is_some_and(|value| self.hook_registration_inert(value))
     }
 }
 
