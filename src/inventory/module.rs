@@ -10,6 +10,7 @@ mod collection;
 mod exporting;
 mod fixture;
 mod import_origins;
+pub(crate) mod lifecycle;
 mod links;
 mod mock_receivers;
 mod mocking;

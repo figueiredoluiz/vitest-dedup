@@ -63,10 +63,9 @@ fn a_suite_position_call_admits_a_later_const_helper() {
         .all(|test| test.exclusion.is_some() && test.title.is_none()));
 }
 
-/// Inert labels beside a call inside a suite keep the expansion. A suite hook, or a call inside a
-/// suite whose helper registers one, refuses because its lifecycle context remains unproved.
+/// Labels retain participants; only shared state with a proved effective owner becomes comparable.
 #[test]
-fn labels_keep_the_expansion_and_hooks_refuse_it() {
+fn labels_and_proved_helper_hooks_keep_the_expansion() {
     let header = "import { describe, test, expect, beforeEach } from 'vitest'\n";
     let reads = "function reads() {\n  test('reads', () => {\n    expect(ready).toBe(1)\n  })\n}\n";
     let labeled = format!(
@@ -84,26 +83,69 @@ fn labels_keep_the_expansion_and_hooks_refuse_it() {
         "the inert label marks the participant, it does not exclude it",
     );
     let install = "function install() {\n  beforeEach(() => {\n    ready = 1\n  })\n  test('reads', () => {\n    expect(ready).toBe(1)\n  })\n}\n";
-    for (name, source) in [
+    for (name, source, count, comparable, expanded_exclusion) in [
         (
             "a caller hook",
             format!("{header}let ready = 0\n{reads}describe('s', () => {{\n  beforeEach(() => {{\n    ready = 1\n  }})\n  reads()\n}})\n"),
+            1, 0, Some(Exclusion::OrderDependentState),
         ),
         (
             "a helper hook inside a suite",
             format!("{header}let ready = 0\n{install}describe('s', () => {{\n  install()\n}})\ntest('reads', () => {{\n  expect(ready).toBe(1)\n}})\n"),
+            2, 1, None,
         ),
     ] {
-        // Only a test the file writes itself, never an expanded one, is compared.
         let corpus = corpora(&[("a.test.ts", &source)], &["a.test.ts"]).remove(0);
-        assert!(
-            corpus
-                .tests
-                .iter()
-                .filter(|test| test.exclusion.is_none())
-                .all(|test| test.origin.is_none() && test.span.start.line > 8),
-            "{name}: {:?}",
-            corpus.tests.iter().map(|t| (&t.title, t.exclusion, t.span.start.line)).collect::<Vec<_>>()
+        scoped_participants(&corpus, (count, comparable), name);
+        participant_exclusions(&corpus, expanded_exclusion, name);
+    }
+}
+
+/// A helper's scoped reset leaves its outer sibling uncertain while retaining its owned case.
+fn scoped_participants(corpus: &FileCorpus, counts: (usize, usize), name: &str) {
+    assert_eq!(corpus.tests.len(), counts.0, "{name}");
+    assert_eq!(
+        corpus
+            .tests
+            .iter()
+            .filter(|test| test.exclusion.is_none())
+            .count(),
+        counts.1,
+        "{name}"
+    );
+    assert_eq!(
+        corpus
+            .tests
+            .iter()
+            .filter(|test| test.exclusion == Some(Exclusion::OrderDependentState))
+            .count(),
+        1,
+        "{name}"
+    );
+}
+
+/// The expanded helper and handwritten outer case retain their own expected eligibility.
+fn participant_exclusions(corpus: &FileCorpus, expanded_exclusion: Option<Exclusion>, name: &str) {
+    assert_eq!(
+        corpus
+            .tests
+            .iter()
+            .filter(|test| test.origin.is_some())
+            .count(),
+        1,
+        "{name}"
+    );
+    let expanded = corpus
+        .tests
+        .iter()
+        .find(|test| test.origin.is_some())
+        .expect("one expanded helper participant");
+    assert_eq!(expanded.exclusion, expanded_exclusion, "{name}");
+    if let Some(outer) = corpus.tests.iter().find(|test| test.origin.is_none()) {
+        assert_eq!(
+            outer.exclusion,
+            Some(Exclusion::OrderDependentState),
+            "{name}"
         );
     }
 }

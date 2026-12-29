@@ -1,13 +1,13 @@
-// Two twin suites each calling a helper that registers a `beforeEach` and a test. A hook
-// registered inside a suite governs every test there, handwritten ones included, and the engine
-// composes hook context only file-wide for expanded tests, so a suite-position call whose
-// invocation registers a hook refuses: the whole file's expansion keeps today's exclusions.
-// Named weakening: delete the `beforeEach` from `install` and the two calls expand and pair.
+// Two twin suites each call a helper that registers a `beforeEach` and a test. The hook
+// governs every test in its own suite. Shared AST ownership places the reached callback
+// into that suite before reading the lexical cell and composing the comparison context.
+// Both invocations write the same primitive value, so the two reading tests are redundant.
+// Changing the helper to accumulate ready instead must retain order-dependent uncertainty.
 // @vitest-dedup:extracted 2
-// @vitest-dedup:expect rule=none verdict=distinct severity=none
-// @vitest-dedup:isolates not-isolable the isolated variable is the hook the invocation registers, which no participant fingerprint carries; the guard is the corpus gate's silence assertion plus the named weakening in the header
-// @vitest-dedup:participant L26 "reads"
-// @vitest-dedup:participant L30 "reads"
+// @vitest-dedup:expect rule=duplicate-test verdict=redundant severity=error
+// Each invocation contributes its own test at the shared template declaration.
+// @vitest-dedup:participant L20 "a > reads"
+// @vitest-dedup:participant L20 "b > reads"
 import { describe, test, expect, beforeEach } from 'vitest'
 
 let ready = 0

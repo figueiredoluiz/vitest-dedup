@@ -1,4 +1,4 @@
-// A hooks-only helper is context for the tests around it; its one-call-away twin is an excluded case.
+// Closed hook and test helpers share their caller suite's proved lifecycle context.
 import { describe, expect, test } from 'vitest'
 import { reexported } from './barrel'
 import { closed, open } from './setup'

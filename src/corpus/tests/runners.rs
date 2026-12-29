@@ -6,6 +6,7 @@ use std::path::PathBuf;
 mod budgets;
 mod caller_hooks;
 mod caller_lifecycle;
+mod complete_lifecycle;
 mod controls;
 mod derived;
 mod eval;

@@ -15,6 +15,24 @@ Set a rule to `off`, `warning` or `error` in [configuration](configuration.md) o
 | `duplicate-each-row` | Warning | Two rows of one parameterized test or suite carry the same case. |
 | `redundant-hook` | Warning | A lifecycle hook repeats work another hook in its execution chain already performs. |
 
+## Helper lifecycle
+
+Closed helper invocations can participate under caller and suite hooks when their effective
+lifecycle is proved. Supported effects include primitive lexical overwrites, teardown, returned
+cleanup, and `aroundEach`/`aroundAll` callbacks that await their continuation exactly once.
+Hook phase, order and suite ownership remain part of every body comparison. A teardown write
+does not establish the value seen by the first test; changing first observations stay unresolved.
+
+Fresh `vi.fn` instances with a constant-return implementation can participate when all uses are
+tracked and a per-test clear/reset boundary proves stable history. Instance `mockRestore` also
+clears fresh history; global `restoreAllMocks` alone does not prove that boundary.
+An `afterEach` reset must cover every tracked use of the same instance to establish its first
+observation; a sibling suite's earlier uses can otherwise leave history behind.
+Escaped mocks, shadowed receivers, unknown callbacks and conditional continuations remain unresolved. These
+lifecycle facts do not establish that a hook can be deleted: `redundant-hook` keeps its separate
+idempotence and scheduling requirements.
+Helpers that themselves register suites retain their existing registration uncertainty.
+
 ## Verdicts
 
 Each finding carries a verdict naming its remedy, because the remedies differ.

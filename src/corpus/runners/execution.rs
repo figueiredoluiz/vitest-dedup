@@ -25,7 +25,7 @@ struct Location<'a> {
 struct StepOutputs<'a> {
     frame: &'a Frame,
     cases: HashMap<u32, Vec<TestCase>>,
-    hooks: HashMap<NodeId, Hook>,
+    hooks: HashMap<NodeId, LifecycleHook>,
     invocation: Invocation,
 }
 
@@ -119,7 +119,9 @@ impl Planner<'_> {
                 }
                 // The caller owns lifecycle context. These declarations are captured below
                 // without entering the helper test frame's ambient context.
-                inventory::runners::Step::Registration(_, Registers::Hook(_)) => {}
+                inventory::runners::Step::Registration(node, Registers::Hook(_)) => {
+                    frame.registrations.insert(*node);
+                }
                 inventory::runners::Step::Call(_) => {}
                 _ => return None,
             }
@@ -155,11 +157,13 @@ impl Planner<'_> {
         direct
             .diagnostics
             .extend(self.read_hook_diagnostics(&location, frame, run)?);
-        let (normalized_hooks, scheduling_safe) = self.normalize_hooks(&location, &live, run)?;
+        let (normalized_hooks, scheduling_safe, mock_uses) =
+            self.normalize_hooks(&location, &live, run)?;
         let invocation = Invocation {
             scheduling_safe,
             tests: Vec::new(),
             hooks: Vec::new(),
+            mock_uses,
             diagnostic_hooks: direct.diagnostics,
         };
         self.interleave_steps(
@@ -212,6 +216,7 @@ impl Planner<'_> {
                     outputs.invocation.scheduling_safe &= nested.scheduling_safe;
                     outputs.invocation.tests.extend(nested.tests);
                     outputs.invocation.hooks.extend(nested.hooks);
+                    outputs.invocation.mock_uses.extend(nested.mock_uses);
                     outputs
                         .invocation
                         .diagnostic_hooks

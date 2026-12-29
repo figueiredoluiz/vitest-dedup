@@ -4,6 +4,7 @@ mod execution;
 mod factory_result;
 mod facts;
 mod frame_binding;
+mod mock_state;
 mod positions;
 mod returned;
 mod transforms;
@@ -17,8 +18,8 @@ use crate::model::{Position, Span};
 use crate::normal::{self, Normalizer, Structure};
 use execution::Execution;
 use factory_result::{returned_leaf, returned_result_binding, ReturnedBinding};
-use facts::Invocation;
 pub(super) use facts::{title, title_in_suite, Batch, Expansion, Frame, ImportedHook, SuiteTitle};
+use facts::{Invocation, LifecycleHook, MockUse, ResetEffect};
 use frame_binding::{CallRequest, FrameRequest};
 use serde_json::Value;
 use std::cell::OnceCell;
@@ -140,6 +141,7 @@ struct InvocationSource {
 
 /// One atomic expansion batch shares its source, work, admission and recursion bounds.
 struct Planner<'a> {
+    mock_facts: HashMap<(PathBuf, Vec<NodeId>), Rc<inventory::lifecycle::MockEffects>>,
     /// First pass records all derived sites before any returned invocation is normalized.
     preparing: bool,
     mutation_sites: HashMap<PathBuf, HashSet<(u32, u32)>>,

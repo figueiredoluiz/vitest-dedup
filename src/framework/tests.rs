@@ -230,6 +230,34 @@ fn a_checkout_under_a_tests_directory_keeps_its_neutral_files() {
     assert!(files.iter().all(|file| !file.ends_with("tests.rs")));
 }
 
+/// Lifecycle vocabulary reaches the boundary check, including custom adapter spellings.
+#[test]
+fn the_boundary_check_rejects_mock_lifecycle_names() {
+    let custom = super::Dialect {
+        mock_lifecycle: &[(
+            "customReset",
+            super::MockOperation::InstanceReset(super::MockReset::Reset),
+        )],
+        ..DIALECT
+    };
+    for dialect in [&DIALECT, &custom] {
+        let names: HashSet<&str> = dialect.names().collect();
+        assert!(!dialect.mock_lifecycle.is_empty());
+        for (name, _) in dialect.mock_lifecycle {
+            let planted = string_literals(&format!(r#"let operation = "{name}";"#));
+            assert_eq!(violations(&planted, &names), [*name]);
+        }
+        let excluded: Vec<_> = dialect
+            .mock_history_path
+            .iter()
+            .chain(dialect.mock_history_assertions)
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert!(!excluded.is_empty());
+        assert_eq!(violations(&excluded, &names), ["mock"]);
+    }
+}
+
 #[test]
 fn the_vitest_dialect_declares_the_documented_api() {
     let registrations: Vec<_> = DIALECT

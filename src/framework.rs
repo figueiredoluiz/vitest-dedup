@@ -6,7 +6,9 @@
 //! and never spells an API name; the boundary test in this module enforces that for the neutral
 //! modules. Vitest, in [`vitest`], is the one adapter.
 
+mod lifecycle;
 pub mod vitest;
+pub use lifecycle::{MockOperation, MockReset};
 
 /// What a registration call registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +344,12 @@ pub struct Dialect {
     /// Members of [`Self::mocking_namespace`] that load no module and replace nothing they are
     /// not handed; some return the namespace ([`Self::chaining_mocking_members`]).
     pub inert_mocking_members: &'static [&'static str],
+    /// Intrinsic state operations with separately proved operands and receivers.
+    pub mock_lifecycle: &'static [(&'static str, MockOperation)],
+    /// Synchronous intrinsic matchers that may observe a proved mock without exposing it.
+    pub mock_history_assertions: &'static [&'static str],
+    /// Readonly intrinsic path producing a primitive call-count observation.
+    pub mock_history_path: &'static [&'static str],
     /// Members of [`Self::inert_mocking_members`] that return the mocking namespace itself (or a
     /// promise of it), so their result is another reference to it.
     pub chaining_mocking_members: &'static [&'static str],
@@ -520,7 +528,8 @@ impl Dialect {
         self.api_modules.contains(&module)
     }
 
-    /// Every name this dialect declares.
+    /// Declared API spellings for framework-neutral boundary checks.
+    /// Assertion metadata and mock-history paths do not contribute names.
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
         let registrations: &'static [Registration] = self.registrations;
         let namespaces: &'static [Namespace] = self.namespaces;
@@ -536,6 +545,7 @@ impl Dialect {
             .chain(self.global_stub)
             .chain(self.inert_mocking_members.iter().copied())
             .chain(self.chaining_mocking_members.iter().copied())
+            .chain(self.mock_lifecycle.iter().map(|(name, _)| *name))
             .chain(self.api_global)
             .chain(self.hoisting_objects.iter().copied())
             .chain(self.hoisted_helpers.iter().copied())

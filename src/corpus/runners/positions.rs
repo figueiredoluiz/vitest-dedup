@@ -23,6 +23,7 @@ pub(super) struct Positions {
 pub(super) fn collect(
     parsed: &Parsed,
     found: &Inventory,
+    mock_declarations: &HashSet<NodeId>,
     remaining_work: &mut usize,
 ) -> Option<Positions> {
     let tree = &parsed.tree;
@@ -34,6 +35,7 @@ pub(super) fn collect(
     let mut walk = Walk {
         parsed,
         direct_eval: found.direct_eval,
+        mock_declarations,
         prove_inert_calls: !found.direct_eval
             && found
                 .sites
@@ -68,6 +70,7 @@ struct Scope<'a> {
 struct Walk<'a> {
     parsed: &'a Parsed,
     direct_eval: bool,
+    mock_declarations: &'a HashSet<NodeId>,
     prove_inert_calls: bool,
     remaining_work: &'a mut usize,
     sites: HashMap<NodeId, &'a Site>,
@@ -100,7 +103,9 @@ impl Walk<'_> {
 
     /// Record reached inert calls separately from registration sites and inert declarations.
     fn inert_setup(&mut self, statement: NodeId, expression: Option<NodeId>) -> Option<()> {
-        if inventory::runners::inert_declaration(self.parsed, statement) {
+        if inventory::runners::inert_declaration(self.parsed, statement)
+            || self.mock_declarations.contains(&statement)
+        {
             return Some(());
         }
         let call = expression.filter(|_| self.prove_inert_calls)?;

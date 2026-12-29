@@ -7,13 +7,7 @@
         "hook-wrapper@8",
         "wrapper@9"
       ],
-      "next": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 2
-      }
+      "next": {}
     }
   }
 }

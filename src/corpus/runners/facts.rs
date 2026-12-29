@@ -15,8 +15,8 @@ pub(in crate::corpus) struct Frame {
     pub bindings: InvocationBindings,
     pub values: HashMap<SymbolId, Value>,
     pub sites: HashSet<NodeId>,
-    /// In the calling file's own module, its top-level registrations: a read of that module for a
-    /// same-file helper's tests treats them as the caller's read does, not as module setup.
+    /// Proved collection statements: selected hooks within this invocation and, in the caller's
+    /// own parsed module, the caller's registrations. Explicit roots confine hook placement.
     pub registrations: HashSet<NodeId>,
     /// Proved inert caller statements shared only with a read of the same parsed tree.
     pub inert_statements: Option<Rc<HashSet<NodeId>>>,
@@ -57,7 +57,32 @@ pub(in crate::corpus) struct Expansion {
     pub sources: Vec<(PathBuf, String)>,
     /// Hooks registered by this proved invocation, attached to its caller scope.
     pub hooks: Vec<ImportedHook>,
+    pub mock_uses: Vec<MockUse>,
     pub diagnostic_hooks: Vec<(PathBuf, crate::corpus::records::DiagnosticHook)>,
+}
+
+impl Expansion {
+    /// Retain effects separately from deletion keys; the completed batch assigns caller scopes.
+    pub(super) fn from_invocation(call: NodeId, invocation: Invocation) -> Self {
+        Self {
+            scheduling_safe: invocation.scheduling_safe,
+            call,
+            tests: invocation.tests,
+            mock_uses: invocation.mock_uses,
+            sources: Vec::new(),
+            hooks: invocation
+                .hooks
+                .into_iter()
+                .map(|hook| ImportedHook {
+                    call,
+                    hook: hook.hook,
+                    effect: hook.effect,
+                    resets: hook.resets,
+                })
+                .collect(),
+            diagnostic_hooks: invocation.diagnostic_hooks,
+        }
+    }
 }
 
 /// A hook written in a runner and registered at one caller invocation.
@@ -65,21 +90,80 @@ pub(in crate::corpus) struct Expansion {
 pub(in crate::corpus) struct ImportedHook {
     pub call: NodeId,
     pub hook: Hook,
+    pub effect: String,
+    pub resets: Vec<ResetEffect>,
+}
+
+/// A binding identity is meaningful only in its source module.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::corpus) struct MockUse {
+    pub module: PathBuf,
+    pub symbol: SymbolId,
+}
+
+/// A recorded reset and the lifecycle boundary where it executes.
+#[derive(Clone)]
+pub(in crate::corpus) struct ResetEffect {
+    pub timing: crate::framework::HookTiming,
+    pub reset: crate::framework::MockReset,
+    pub target: Option<MockUse>,
+}
+
+impl ResetEffect {
+    /// Local binding IDs are qualified before any effect leaves its parsed module.
+    pub(super) fn qualify(
+        module: &Path,
+        resets: Vec<(
+            crate::framework::HookTiming,
+            crate::framework::MockReset,
+            Option<SymbolId>,
+        )>,
+    ) -> Vec<Self> {
+        resets
+            .into_iter()
+            .map(|(timing, reset, target)| Self {
+                timing,
+                reset,
+                target: target.map(|symbol| MockUse {
+                    module: module.to_path_buf(),
+                    symbol,
+                }),
+            })
+            .collect()
+    }
+
+    /// Only a per-test history boundary protects a fresh constant-return instance.
+    pub(super) fn protects(&self, usage: &MockUse) -> bool {
+        use crate::framework::{HookTiming, MockReset};
+        let history = matches!(self.reset, MockReset::Clear | MockReset::Reset)
+            || (self.reset == MockReset::Restore && self.target.is_some());
+        matches!(self.timing, HookTiming::BeforeEach | HookTiming::AfterEach)
+            && history
+            && self.target.as_ref().is_none_or(|target| target == usage)
+    }
+}
+
+/// An effect summary and the separate optional idempotent-deletion key.
+pub(super) struct LifecycleHook {
+    pub hook: Hook,
+    pub effect: String,
+    pub resets: Vec<ResetEffect>,
 }
 
 /// The registrations one invocation contributes before the caller assigns their scope.
 pub(super) struct Invocation {
     pub scheduling_safe: bool,
     pub tests: Vec<TestCase>,
-    pub hooks: Vec<Hook>,
+    pub hooks: Vec<LifecycleHook>,
+    pub mock_uses: Vec<MockUse>,
     pub diagnostic_hooks: Vec<(PathBuf, crate::corpus::records::DiagnosticHook)>,
 }
 
 /// Complete expansions, or the caller scopes whose effects remain unproved.
 #[derive(Default)]
 pub(in crate::corpus) struct Batch {
-    /// A proved caller lifecycle, shared by all tests registered in this module.
-    pub caller_context: Option<String>,
+    /// Complete effective lifecycle by caller registration byte offset.
+    pub caller_context: Option<HashMap<u32, String>>,
     pub calls: Vec<Expansion>,
     pub refused: HashSet<Option<NodeId>>,
     /// Sites written inside a same-file helper: they register only through the admitted calls,

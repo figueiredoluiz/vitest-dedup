@@ -747,75 +747,6 @@ fn binding_work_keeps_owned_exact_findings_at_exhaustion() {
     }
 }
 
-/// Diagnostic hook collection re-reads a runner without changing the caller's trace eligibility.
-#[test]
-fn binding_work_is_independent_of_imported_hook_diagnostics() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("case.test.ts");
-    let helper = "import { beforeEach, test, expect } from 'vitest';
-        let ready = 0;
-        export function install() { beforeEach(() => { ready = 1; });
-          test('expanded', () => { const [left, right] = [1, 1]; expect(left).toBe(right); }); }";
-    fs::write(dir.path().join("helper.ts"), helper).unwrap();
-    for (invoke, diagnostics, admitted) in [
-        ("install();", false, true),
-        ("install();", true, true),
-        ("describe('scope', () => { install(); });", true, false),
-    ] {
-        let source = format!("import {{ test, describe, expect }} from 'vitest'; import {{ install }} from './helper';
-            {invoke} test('later', () => {{ const [left, right] = [1, 1]; expect(left).toBe(right); }});");
-        fs::write(&path, &source).unwrap();
-        let parsed = crate::lang::parse(&path, &source).unwrap();
-        let mut run = Run {
-            diagnostics,
-            binding_work: crate::behavior::BindingWork::with_limit(if admitted { 6 } else { 3 }),
-            diagnostic_binding_work: crate::behavior::BindingWork::with_limit(2),
-            ..Run::default()
-        };
-        let corpus = super::read_parsed(
-            crate::corpus::runners::Module {
-                path: &path,
-                source: &source,
-                parsed: &parsed,
-            },
-            Setting::vitest5(dir.path()),
-            &mut run,
-            None,
-        )
-        .unwrap();
-        assert_eq!(corpus.tests.len(), 2, "{diagnostics}");
-        assert_eq!(
-            corpus.diagnostic_hooks.len(),
-            usize::from(admitted && diagnostics)
-        );
-        assert!(
-            corpus.diagnostic_hooks.iter().all(|(_, hook)| hook
-                .views
-                .as_ref()
-                .is_some_and(|views| views.trace.is_some())),
-            "the emitted hook keeps its trace"
-        );
-        assert_eq!(
-            run.diagnostic_binding_work,
-            crate::behavior::BindingWork::with_limit(2),
-            "the hook needs no binding visits and the diagnostic pass discards its test traces"
-        );
-        let complete: Vec<_> = corpus
-            .tests
-            .iter()
-            .filter(|test| test.exclusion.is_none() && test.trace_complete)
-            .collect();
-        assert_eq!(
-            complete.len(),
-            if admitted { 2 } else { 1 },
-            "{invoke}, diagnostics {diagnostics}"
-        );
-        assert!(complete
-            .iter()
-            .any(|test| test.title.as_deref() == Some("later")));
-    }
-}
-
 /// An uncertain imported registration excludes its calls and their direct neighbors.
 fn assert_unproved_registration_corpus(corpus: &FileCorpus, wrappers: usize) {
     assert_eq!(corpus.tests.len(), wrappers + 2, "{corpus:?}");
@@ -5332,8 +5263,7 @@ fn a_recovered_panic_drops_the_run_caches() {
 }
 
 /// A call of a helper that registers only hooks is no excluded case: it registers no test, and
-/// its hooks key the tests of its scope. One edit away, a test in the helper makes the call one
-/// `registered-elsewhere` case.
+/// its hooks key the tests of its scope. Adding an empty test retains its own excluded participant.
 #[test]
 fn a_hooks_only_helper_call_is_context_not_an_excluded_test() {
     let server = |extra: &str| {
@@ -5371,12 +5301,11 @@ describe('without', () => {
         &["a.test.ts"],
     )
     .remove(0);
-    assert_eq!(
-        corpus.exclusions().get(&Exclusion::RegisteredElsewhere),
-        Some(&1),
-        "{:?}",
-        corpus.tests
-    );
+    assert_eq!(corpus.tests.len(), 3);
+    assert_eq!(corpus.exclusions().get(&Exclusion::EmptyBody), Some(&1));
+    assert!(!corpus
+        .exclusions()
+        .contains_key(&Exclusion::RegisteredElsewhere));
 }
 
 /// A static returned-object leaf and an independent proved helper expand in one atomic batch.

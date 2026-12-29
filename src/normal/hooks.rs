@@ -1,13 +1,16 @@
 //! A bounded proof that repeating a synchronous hook adds no effect.
 
+mod lifecycle;
+mod ownership;
+
 use super::Normalizer;
 use crate::lang::{Declaration, NodeId, Span, SymbolId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// One callback whose execution cannot establish the absence of deferred work.
 pub(super) struct DeferredCallback {
     span: Span,
-    hook_scope: Option<Option<Span>>,
+    hook_scopes: Vec<Option<Span>>,
 }
 
 impl Normalizer<'_> {
@@ -18,8 +21,9 @@ impl Normalizer<'_> {
             scope.is_none_or(|scope| {
                 scope.contains(callback.span)
                     || callback
-                        .hook_scope
-                        .is_some_and(|outer| outer.is_none_or(|outer| outer.contains(scope)))
+                        .hook_scopes
+                        .iter()
+                        .any(|outer| outer.is_none_or(|outer| outer.contains(scope)))
             })
         })
     }
@@ -38,12 +42,7 @@ impl Normalizer<'_> {
         if self.hook_scheduling.is_none() {
             let tree = self.tree;
             let runtime: HashSet<_> = self.structure.run_time.iter().copied().collect();
-            let hooks: HashMap<_, _> = self
-                .structure
-                .hooks
-                .iter()
-                .map(|hook| (hook.span, hook.scope))
-                .collect();
+            let hooks = self.structure.hook_scopes();
             let deferred = tree
                 .nodes()
                 .filter(|node| tree.is_function(*node) && runtime.contains(&tree.span(*node)))
@@ -74,7 +73,7 @@ impl Normalizer<'_> {
                 })
                 .map(|callback| DeferredCallback {
                     span: tree.span(callback),
-                    hook_scope: hooks.get(&tree.span(callback)).copied(),
+                    hook_scopes: hooks.get(&tree.span(callback)).cloned().unwrap_or_default(),
                 })
                 .collect();
             self.hook_scheduling = Some(deferred);
@@ -138,22 +137,7 @@ impl Normalizer<'_> {
         value: NodeId,
     ) -> Option<String> {
         let tree = self.tree;
-        if !primitive(tree, value) {
-            return None;
-        }
-        let symbol = self.scopes.symbol_at(tree.span(target).start)?;
-        let binding = self.scopes.symbol(symbol);
-        let Declaration::Variable(declaration) = binding.declaration else {
-            return None;
-        };
-        // A lexical cell has no setter. Parameters, globals, imports, consts and properties
-        // cannot borrow this proof, nor can a callback-local temporary be useful setup.
-        if tree.span(callback).contains(binding.span)
-            || tree.text(tree.parent(declaration)?, "kind") != Some("let")
-            || tree.flag(tree.parent(declaration)?, "declare")
-        {
-            return None;
-        }
+        let symbol = self.lexical_cell(callback, target, value)?;
         let raw = tree.text(value, "raw")?;
         let fixed = if let Some(value) = self.hook_writes.get(&symbol) {
             value.as_deref() == Some(raw)
@@ -164,6 +148,24 @@ impl Normalizer<'_> {
             fixed
         };
         fixed.then(|| format!("write:{symbol:?}:{raw}"))
+    }
+
+    /// A primitive overwrite of an outer runtime let has no setter or callback-local identity.
+    fn lexical_cell(&self, callback: NodeId, target: NodeId, value: NodeId) -> Option<SymbolId> {
+        let tree = self.tree;
+        if !primitive(tree, value) || tree.kind(target) != "Identifier" {
+            return None;
+        }
+        let symbol = self.scopes.symbol_at(tree.span(target).start)?;
+        let binding = self.scopes.symbol(symbol);
+        let Declaration::Variable(declaration) = binding.declaration else {
+            return None;
+        };
+        let statement = tree.parent(declaration)?;
+        (tree.text(statement, "kind") == Some("let")
+            && !tree.flag(statement, "declare")
+            && !tree.span(callback).contains(binding.span))
+        .then_some(symbol)
     }
 
     /// Only a directly imported framework assertion and its synchronous member chain qualify.
