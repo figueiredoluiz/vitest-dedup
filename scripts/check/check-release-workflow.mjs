@@ -32,7 +32,7 @@
 // extracted, targets compared, field-value pairs compared, jobs scanned) and fails loudly, with the
 // counts printed, if that floor is not met.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -153,13 +153,18 @@ if (payloads[0]) {
 // root, exactly like the real `publish` job (which does `mkdir -p dist && cd dist` before running
 // this). `../npm/lib/targets.mjs` is a relative import specifier resolved by Node against the
 // current working directory for a `-e` script (there is no real module file backing it), so the
-// cwd's depth relative to the repo root has to match, not just its name. A scratch directory is
-// created directly under the repo root rather than reusing a real `dist/` so this check neither
-// depends on a prior build having produced one nor clobbers one that has.
+// cwd's depth relative to the root has to match. Copy the real module and its manifest into a
+// temporary tree with that layout so the check leaves the checkout and any build output alone.
 if (payloads[1]) {
-  const scratchDir = mkdtempSync(join(repoRoot, '.tmp-release-check-'))
+  const scratchRoot = mkdtempSync(join(tmpdir(), 'release-check-'))
   try {
-    const stdout = runPayload('count eval', payloads[1].full, scratchDir)
+    const dist = join(scratchRoot, 'dist')
+    const npmDir = join(scratchRoot, 'npm')
+    mkdirSync(dist)
+    mkdirSync(join(npmDir, 'lib'), { recursive: true })
+    copyFileSync(targetsMjsPath, join(npmDir, 'lib', 'targets.mjs'))
+    copyFileSync(prebuiltTargetsPath, join(npmDir, 'prebuilt-targets.json'))
+    const stdout = runPayload('count eval', payloads[1].full, dist)
     if (stdout !== null) {
       const trimmed = stdout.trim()
       if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
@@ -169,7 +174,7 @@ if (payloads[1]) {
       }
     }
   } finally {
-    rmSync(scratchDir, { recursive: true, force: true })
+    rmSync(scratchRoot, { recursive: true, force: true })
   }
 }
 
