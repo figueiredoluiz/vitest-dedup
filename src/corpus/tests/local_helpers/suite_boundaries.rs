@@ -2,27 +2,27 @@
 
 use super::*;
 
-/// An imported runner that registers a hook, called inside a suite, refuses: the hook governs every
-/// test in that suite, which the expansion's file-wide lifecycle does not express. Called at the top
-/// level, the same runner expands.
+/// The same proved hook and participant survive both module and recorded-suite invocation owners.
 #[test]
-fn an_imported_runner_with_a_hook_inside_a_suite_refuses() {
+fn an_imported_runner_with_a_hook_keeps_its_suite_owner() {
     let runner = "import { beforeEach, expect, test } from 'vitest'\nlet ready = 0\nexport function install() {\n  beforeEach(() => {\n    ready = 1\n  })\n  test('reads', () => {\n    expect(ready).toBe(1)\n  })\n}\n";
     let expanded = |caller: &str| {
         let caller = format!(
             "import {{ describe }} from 'vitest'\nimport {{ install }} from './runner'\n{caller}"
         );
-        corpora(
+        let corpus = corpora(
             &[("runner.ts", runner), ("a.test.ts", &caller)],
             &["a.test.ts"],
         )
-        .remove(0)
-        .tests
-        .iter()
-        .any(|test| test.title.as_deref() == Some("reads") && test.exclusion.is_none())
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 1);
+        corpus
+            .tests
+            .iter()
+            .any(|test| test.title.as_deref() == Some("reads") && test.exclusion.is_none())
     };
     assert!(expanded("install()\n"), "the top-level call expands");
-    assert!(!expanded("describe('s', () => {\n  install()\n})\n"));
+    assert!(expanded("describe('s', () => {\n  install()\n})\n"));
 }
 
 /// A suite opens its body to the sequence only with exactly a title and a callback that takes

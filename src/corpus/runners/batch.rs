@@ -5,8 +5,8 @@ mod hooks;
 
 use super::returned::ReturnedCalls;
 use super::{
-    positions, Batch, CallRequest, Expansion, ImportedHook, Invocation, Module, Planner, Run,
-    Setting, TemplateCache, MAX_FACTORY_INVENTORY_BYTES, MAX_LINE_INDEX_BYTES, MAX_WORK,
+    positions, Batch, CallRequest, Expansion, Module, Planner, Run, Setting, TemplateCache,
+    MAX_FACTORY_INVENTORY_BYTES, MAX_LINE_INDEX_BYTES, MAX_WORK,
 };
 use crate::framework::Chain;
 use crate::inventory::{Inventory, Label, Site, SiteKind};
@@ -23,14 +23,14 @@ pub(super) fn closed_batch(
     run: &mut Run,
 ) -> Option<Batch> {
     let mut batch = Candidate::new(module, found, setting, run)?;
-    let caller_context = hooks::context(&mut batch, run)?;
+    let caller_hooks = hooks::context(&mut batch, run)?;
     batch.prepare_returned(run)?;
     let templates = batch.templates()?;
     let calls = batch.calls()?;
     closure::titles(&mut batch, &templates)?;
     let expansions = batch.expand_calls(&calls, run)?;
-    hooks::scheduling(caller_context.as_deref(), &expansions)?;
     closure::complete(&batch, run, &calls, &templates)?;
+    let caller_context = caller_hooks.complete(&mut batch, &expansions, run)?;
     Some(batch.finish(expansions, templates, caller_context))
 }
 
@@ -42,7 +42,10 @@ struct Candidate<'a> {
     positions: positions::Positions,
     planner: Planner<'a>,
     checked_bindings: HashSet<SymbolId>,
+    mocks: Rc<inventory_mock::MockEffects>,
 }
+
+use crate::inventory::lifecycle as inventory_mock;
 
 impl<'a> Candidate<'a> {
     /// Establishes one caller, one set of invocation allowances, and one closed statement walk.
@@ -57,31 +60,14 @@ impl<'a> Candidate<'a> {
         if !closure::can_expand(parsed, found) {
             return None;
         }
-        let owner = run.sources.relative(module.path, setting.root)?;
-        let mut planner = Planner {
-            setting,
-            owner,
-            sources: BTreeMap::new(),
-            remaining_line_index_bytes: MAX_LINE_INDEX_BYTES,
-            remaining_factory_inventory_bytes: MAX_FACTORY_INVENTORY_BYTES,
-            checked: HashSet::new(),
-            read_sizes: HashMap::new(),
-            source_bytes: 0,
-            active: HashSet::new(),
-            left: 2000,
-            remaining_work: MAX_WORK,
-            runner_templates: TemplateCache::new(),
-            factory_templates: TemplateCache::new(),
-            caller: parsed,
-            unwritten_caller_bindings: HashSet::new(),
-            registrations: HashSet::new(),
-            inert_statements: None,
-            invocation: Vec::new(),
-            preparing: false,
-            mutation_sites: HashMap::new(),
-            local_templates: HashSet::new(),
-        };
-        let mut positions = positions::collect(parsed, found, &mut planner.remaining_work)?;
+        let mut planner = Self::planner(module, setting, run)?;
+        let mocks = planner.mock_effects(module, found)?;
+        let mut positions = positions::collect(
+            parsed,
+            found,
+            &mocks.declarations,
+            &mut planner.remaining_work,
+        )?;
         planner.registrations = positions.registrations.clone();
         if !positions.inert_statements.is_empty() {
             planner.inert_statements =
@@ -94,6 +80,35 @@ impl<'a> Candidate<'a> {
             positions,
             planner,
             checked_bindings: HashSet::new(),
+            mocks,
+        })
+    }
+
+    /// A single source-authorized planner owns allowances and caches for this caller.
+    fn planner(module: Module<'a>, setting: Setting<'a>, run: &Run) -> Option<Planner<'a>> {
+        Some(Planner {
+            mock_facts: HashMap::new(),
+            setting,
+            owner: run.sources.relative(module.path, setting.root)?,
+            sources: BTreeMap::new(),
+            remaining_line_index_bytes: MAX_LINE_INDEX_BYTES,
+            remaining_factory_inventory_bytes: MAX_FACTORY_INVENTORY_BYTES,
+            checked: HashSet::new(),
+            read_sizes: HashMap::new(),
+            source_bytes: 0,
+            active: HashSet::new(),
+            left: 2000,
+            remaining_work: MAX_WORK,
+            runner_templates: TemplateCache::new(),
+            factory_templates: TemplateCache::new(),
+            caller: module.parsed,
+            unwritten_caller_bindings: HashSet::new(),
+            registrations: HashSet::new(),
+            inert_statements: None,
+            invocation: Vec::new(),
+            preparing: false,
+            mutation_sites: HashMap::new(),
+            local_templates: HashSet::new(),
         })
     }
 
@@ -214,7 +229,7 @@ impl<'a> Candidate<'a> {
     /// Preserves the factory site and each admitted returned member in their execution order.
     fn expand_returned(&mut self, run: &mut Run) -> Option<Vec<Expansion>> {
         let mut expansions = Vec::new();
-        for (binding, in_suite) in &self.positions.returned_bindings {
+        for (binding, _) in &self.positions.returned_bindings {
             let (symbol, invocations) = self.planner.returned(
                 ReturnedCalls {
                     caller: self.module,
@@ -230,10 +245,11 @@ impl<'a> Candidate<'a> {
                 tests: Vec::new(),
                 sources: Vec::new(),
                 hooks: Vec::new(),
+                mock_uses: Vec::new(),
                 diagnostic_hooks: Vec::new(),
             });
             for (call, invocation) in invocations {
-                expansions.push(invocation_expansion(call, invocation, *in_suite)?);
+                expansions.push(Expansion::from_invocation(call, invocation));
             }
         }
         Some(expansions)
@@ -266,12 +282,7 @@ impl<'a> Candidate<'a> {
             },
             run,
         )?;
-        let in_suite = self
-            .positions
-            .stated
-            .get(&call)
-            .is_some_and(|statement| self.positions.suite_statements.contains(statement));
-        invocation_expansion(call, invocation, in_suite)
+        Some(Expansion::from_invocation(call, invocation))
     }
 
     /// Attaches source and mutation facts only to a completed batch.
@@ -279,7 +290,7 @@ impl<'a> Candidate<'a> {
         mut self,
         mut expansions: Vec<Expansion>,
         templates: HashSet<NodeId>,
-        caller_context: Option<String>,
+        caller_context: Option<HashMap<u32, String>>,
     ) -> Batch {
         let tree = &self.module.parsed.tree;
         expansions.sort_by_key(|expansion| tree.span(expansion.call).start);
@@ -310,23 +321,4 @@ impl<'a> Candidate<'a> {
             inert_statements,
         }
     }
-}
-
-/// A suite-position call cannot install hooks that would also affect handwritten tests.
-fn invocation_expansion(call: NodeId, invocation: Invocation, in_suite: bool) -> Option<Expansion> {
-    if in_suite && !invocation.hooks.is_empty() {
-        return None;
-    }
-    Some(Expansion {
-        scheduling_safe: invocation.scheduling_safe,
-        call,
-        tests: invocation.tests,
-        sources: Vec::new(),
-        hooks: invocation
-            .hooks
-            .into_iter()
-            .map(|hook| ImportedHook { call, hook })
-            .collect(),
-        diagnostic_hooks: invocation.diagnostic_hooks,
-    })
 }

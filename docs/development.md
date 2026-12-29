@@ -53,6 +53,10 @@ inventory::inventory(inventory::Input::new(path, source, parsed, setting), modul
 text that produced the parsed syntax. CLI options, npm and Action interfaces, reports and
 analysis behavior are unchanged.
 
+Custom `framework::Dialect` literals also supply `mock_lifecycle`, `mock_history_assertions`
+and `mock_history_path`. These tables describe intrinsic operations and observations; use empty
+slices when the adapter does not provide that proof. They do not authorize arbitrary mock calls.
+
 ### Gates `npm run check` does not run
 
 They are slow: `check:memory`, `check:memory:scaling`, `check:coverage:rust`, `check:mutation`.

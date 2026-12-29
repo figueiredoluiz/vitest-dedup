@@ -7,11 +7,56 @@ struct HookSource<'a> {
     module: Module<'a>,
     relative: &'a Path,
     lines: &'a OnceCell<Lines>,
+    mocks: &'a inventory::lifecycle::MockEffects,
 }
 
 struct HookSite {
     node: NodeId,
     timing: crate::framework::HookTiming,
+}
+
+struct Schedule<'a> {
+    sites: &'a [NodeId],
+    callbacks: &'a HashSet<NodeId>,
+    normalized: &'a HashMap<NodeId, LifecycleHook>,
+    nodes: usize,
+}
+
+impl HookSource<'_> {
+    /// Diagnostic coordinates and deletion identity stay independent of the lifecycle effect.
+    fn declaration(
+        &self,
+        site: &HookSite,
+        planner: &Planner<'_>,
+        key: Option<String>,
+    ) -> Option<Hook> {
+        let tree = &self.module.parsed.tree;
+        let lines = self.lines.get_or_init(|| Lines::new(self.module.source));
+        let position = |offset| {
+            let (line, column) = lines.position(self.module.source, offset);
+            Position { line, column }
+        };
+        Some(Hook {
+            path: Some(self.relative.to_path_buf()),
+            registration_files: vec![planner.owner.clone()],
+            span: Span {
+                start: position(tree.span(site.node).start),
+                end: position(tree.span(site.node).end),
+                start_byte: tree.span(site.node).start,
+                end_byte: tree.span(site.node).end,
+            },
+            timing: site.timing,
+            label: planner
+                .setting
+                .dialect
+                .registrations
+                .iter()
+                .find(|entry| entry.registers == Registers::Hook(site.timing))?
+                .canonical,
+            scope: None,
+            key: key.map(|key| format!("{}\u{0}{key}", self.module.path.display())),
+        })
+    }
 }
 
 impl Planner<'_> {
@@ -20,13 +65,8 @@ impl Planner<'_> {
         location: &Location<'_>,
         live: &LiveFrame,
         run: &Run,
-    ) -> Option<(HashMap<NodeId, Hook>, bool)> {
-        let Location {
-            module,
-            relative,
-            steps,
-            hooks,
-        } = *location;
+    ) -> Option<(HashMap<NodeId, LifecycleHook>, bool, Vec<MockUse>)> {
+        let module = location.module;
         let parsed = module.parsed;
         let LiveFrame { frame, found } = live;
         let structure = Structure::of(parsed, found);
@@ -42,13 +82,42 @@ impl Planner<'_> {
             &structure,
         )
         .for_registration(frame.function, frame.bindings.clone());
-        let mut normalized_hooks = HashMap::new();
+        let mocks = self.mock_effects(module, found)?;
         let lines = OnceCell::new();
         let source = HookSource {
             module,
-            relative,
+            relative: location.relative,
             lines: &lines,
+            mocks: &mocks,
         };
+        let (normalized_hooks, callbacks) =
+            self.normalize_hook_sites(source, location.steps, &mut hook_normalizer)?;
+        drop(lines);
+        let scheduled: Vec<_> = frame.sites.iter().chain(location.hooks).copied().collect();
+        let scheduling_safe = self.lifecycle_schedule(
+            &mut hook_normalizer,
+            Schedule {
+                sites: &scheduled,
+                callbacks: &callbacks,
+                normalized: &normalized_hooks,
+                nodes: parsed.tree.nodes().count(),
+            },
+            &mocks,
+        )?;
+        let mock_uses = Self::mock_uses(module, frame, &mocks);
+        Some((normalized_hooks, scheduling_safe, mock_uses))
+    }
+
+    /// Only the selected registration steps supply active hook callbacks and effects.
+    fn normalize_hook_sites(
+        &mut self,
+        source: HookSource<'_>,
+        steps: &[inventory::runners::Step],
+        normalizer: &mut Normalizer<'_>,
+    ) -> Option<(HashMap<NodeId, LifecycleHook>, HashSet<NodeId>)> {
+        let tree = &source.module.parsed.tree;
+        let mut normalized = HashMap::new();
+        let mut callbacks = HashSet::new();
         for step in steps {
             let inventory::runners::Step::Registration(node, Registers::Hook(timing)) = step else {
                 continue;
@@ -57,13 +126,32 @@ impl Planner<'_> {
                 node: *node,
                 timing: *timing,
             };
-            let hook = self.hook(source, site, &mut hook_normalizer)?;
-            normalized_hooks.insert(*node, hook);
+            normalized.insert(*node, self.hook(source, site, normalizer)?);
+            callbacks.insert(tree.inner(tree.list(*node, "arguments")[0]?));
         }
-        drop(lines);
-        let scheduled: Vec<_> = frame.sites.iter().chain(hooks).copied().collect();
-        let scheduling_safe = hook_normalizer.runner_scheduling_safe(&scheduled);
-        Some((normalized_hooks, scheduling_safe))
+        Some((normalized, callbacks))
+    }
+
+    /// Fixed setup preserves the existing synchrony proof; general effects read intrinsic facts.
+    fn lifecycle_schedule(
+        &mut self,
+        normalizer: &mut Normalizer<'_>,
+        schedule: Schedule<'_>,
+        mocks: &inventory::lifecycle::MockEffects,
+    ) -> Option<bool> {
+        Some(
+            if mocks.synchronous.is_empty()
+                && schedule
+                    .normalized
+                    .values()
+                    .all(|hook| hook.hook.key.is_some())
+            {
+                normalizer.runner_scheduling_safe(schedule.sites)
+            } else {
+                self.charge(schedule.nodes.checked_mul(schedule.sites.len().max(1))?)?;
+                normalizer.lifecycle_scheduling_safe(schedule.sites, schedule.callbacks, mocks)
+            },
+        )
     }
 
     /// Read an imported hook's body under the invocation bindings. A runner with an opaque hook
@@ -73,13 +161,9 @@ impl Planner<'_> {
         source: HookSource<'_>,
         site: HookSite,
         normalizer: &mut Normalizer<'_>,
-    ) -> Option<Hook> {
+    ) -> Option<LifecycleHook> {
         let HookSite { node, timing } = site;
-        let HookSource {
-            module,
-            relative,
-            lines,
-        } = source;
+        let module = source.module;
         let tree = &module.parsed.tree;
         let arguments = tree.list(node, "arguments");
         let callback = (arguments.len() == 1)
@@ -87,33 +171,39 @@ impl Planner<'_> {
             .flatten()
             .map(|argument| tree.inner(argument))
             .filter(|&callback| tree.is_function(callback));
-        let key = callback.and_then(|callback| initial_setup(normalizer, callback, timing))?;
-        let lines = lines.get_or_init(|| Lines::new(module.source));
-        let position = |offset| {
-            let (line, column) = lines.position(module.source, offset);
-            Position { line, column }
-        };
-        Some(Hook {
-            path: Some(relative.to_path_buf()),
-            registration_files: vec![self.owner.clone()],
-            span: Span {
-                start: position(tree.span(node).start),
-                end: position(tree.span(node).end),
-                start_byte: tree.span(node).start,
-                end_byte: tree.span(node).end,
-            },
-            timing,
-            label: self
-                .setting
-                .dialect
-                .registrations
-                .iter()
-                .find(|entry| entry.registers == Registers::Hook(timing))?
-                .canonical,
-            scope: None,
-            // Symbol IDs are local to this parsed module. The module path makes two helpers'
-            // otherwise equal lexical IDs distinct without weakening comparisons within one helper.
-            key: Some(format!("{}\u{0}{key}", module.path.display())),
+        let callback = callback?;
+        let effect = normalizer.lifecycle_effects(callback, timing, source.mocks)?;
+        let key = initial_setup(normalizer, callback, timing);
+        let hook = source.declaration(&site, self, key)?;
+        let identity = effect.identity(timing, module.path)?;
+        let resets = ResetEffect::qualify(module.path, effect.resets);
+        Some(LifecycleHook {
+            hook,
+            effect: identity,
+            resets,
         })
+    }
+
+    /// Transport only uses reached by this invocation's selected test callbacks.
+    fn mock_uses(
+        module: Module<'_>,
+        frame: &Frame,
+        mocks: &inventory::lifecycle::MockEffects,
+    ) -> Vec<MockUse> {
+        let tree = &module.parsed.tree;
+        mocks
+            .persistent_uses
+            .iter()
+            .filter(|(node, _)| {
+                frame
+                    .sites
+                    .iter()
+                    .any(|&site| tree.span(site).contains(tree.span(**node)))
+            })
+            .map(|(_, &symbol)| MockUse {
+                module: module.path.to_path_buf(),
+                symbol,
+            })
+            .collect()
     }
 }

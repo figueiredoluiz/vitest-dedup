@@ -132,6 +132,44 @@ pub static DIALECT: Dialect = Dialect {
     actual_module_loader: Some("importActual"),
     global_stub: Some("stubGlobal"),
     api_global: Some("__vitest_index__"),
+    mock_history_path: &["mock", "calls", "length"],
+    mock_history_assertions: &[
+        "toHaveBeenCalled",
+        "toHaveBeenCalledTimes",
+        "toHaveBeenCalledWith",
+        "toHaveBeenLastCalledWith",
+        "toHaveBeenNthCalledWith",
+        "toHaveReturned",
+        "toHaveReturnedTimes",
+        "toHaveReturnedWith",
+    ],
+    mock_lifecycle: &[
+        ("fn", super::MockOperation::Factory),
+        (
+            "clearAllMocks",
+            super::MockOperation::GlobalReset(super::MockReset::Clear),
+        ),
+        (
+            "resetAllMocks",
+            super::MockOperation::GlobalReset(super::MockReset::Reset),
+        ),
+        (
+            "restoreAllMocks",
+            super::MockOperation::GlobalReset(super::MockReset::Restore),
+        ),
+        (
+            "mockClear",
+            super::MockOperation::InstanceReset(super::MockReset::Clear),
+        ),
+        (
+            "mockReset",
+            super::MockOperation::InstanceReset(super::MockReset::Reset),
+        ),
+        (
+            "mockRestore",
+            super::MockOperation::InstanceReset(super::MockReset::Restore),
+        ),
+    ],
     inert_mocking_members: &[
         "fn",
         "spyOn",

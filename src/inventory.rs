@@ -14,6 +14,7 @@ mod exports;
 mod imports;
 mod loads;
 mod module;
+pub(crate) use module::lifecycle;
 #[cfg(test)]
 pub(crate) use module::{take_mock_bindings, take_mock_uses};
 mod reach;

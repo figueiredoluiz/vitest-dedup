@@ -122,6 +122,7 @@ export const RUST_MODULES = {
   // dialect's own tests and by the extractor reading it.
   'src/framework.rs': 100,
   'src/framework/vitest.rs': 100,
+  'src/framework/lifecycle.rs': 100, // Intrinsic meanings: 6/6 lines.
   'src/framework/vitest/titles.rs': 87,
   // Placeholder recognition: 91.25% on Rust 1.100 and Oxc 0.159 (previous floor 92%).
   'src/framework/vitest/stub.rs': 91.2,
@@ -150,6 +151,10 @@ export const RUST_MODULES = {
   // Bounded import traversal: focused measurement covers 123/130 lines (94.62%).
   'src/inventory/imports/traversal.rs': 94,
   'src/inventory/module.rs': 95,
+  // Intrinsic mock facts: initial full-suite measurements, existing floors unchanged.
+  'src/inventory/module/lifecycle.rs': 98, // 103/105 lines.
+  'src/inventory/module/lifecycle/factory.rs': 96, // 49/51 lines.
+  'src/inventory/module/lifecycle/instances.rs': 92, // 140/151 lines.
   // Carry the module's existing floor to each of its extracted proof owners.
   'src/inventory/module/analysis.rs': 95,
   'src/inventory/module/api_values.rs': 95,
@@ -197,6 +202,8 @@ export const RUST_MODULES = {
   'src/normal/suites.rs': 98,
   // Hook effect proof: measured at 99.23% (129/130 lines).
   'src/normal/hooks.rs': 99.2,
+  'src/normal/hooks/lifecycle.rs': 96, // 219/228 lines.
+  'src/normal/hooks/ownership.rs': 96, // 29/30 lines.
   // Statement completions: the wrapper, measured at 100% (33/33 lines).
   'src/normal/completion.rs': 100,
   // The completion evaluator: 96.41% on Rust 1.100 and Oxc 0.159 (previous floor 96.7%).
@@ -221,6 +228,7 @@ export const RUST_MODULES = {
   'src/corpus/engine.rs': 100, // 78/78 lines.
   'src/corpus/exclusion.rs': 97, // 89/91 lines.
   'src/corpus/file_facts.rs': 100, // 104/104 lines.
+  'src/corpus/file_facts/ownership.rs': 94, // 56/59 lines.
   'src/corpus/file_read.rs': 100, // 179/179 lines.
   'src/corpus/frame_admission.rs': 100, // 173/173 lines.
   'src/corpus/imported.rs': 98, // 113/115 lines.
@@ -248,6 +256,8 @@ export const RUST_MODULES = {
   'src/corpus/runners/batch.rs': 98, // 263/267 lines.
   'src/corpus/runners/batch/closure.rs': 97, // 170/175 lines.
   'src/corpus/runners/batch/hooks.rs': 100,
+  'src/corpus/runners/batch/hooks/placement.rs': 98, // 144/146 lines.
+  'src/corpus/runners/mock_state.rs': 97, // 39/40 lines.
   'src/corpus/runners/execution.rs': 98, // 157/160 lines.
   'src/corpus/runners/execution/lifecycle.rs': 98, // 86/87 lines.
   'src/corpus/runners/execution/reading.rs': 100, // 47/47 lines.

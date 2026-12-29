@@ -284,7 +284,7 @@ fn setup_phase_order_remains_in_context() {
     }
 }
 
-/// Imported once-only setup uses the same uncertainty boundary as caller setup.
+/// Imported setup needs completed synchronous effects rather than arbitrary writes.
 #[test]
 fn imported_setup_still_requires_fixed_synchronous_writes() {
     assert_eq!(HOOKED.matches("beforeAll").count(), 2);
@@ -293,7 +293,6 @@ fn imported_setup_still_requires_fixed_synchronous_writes() {
     for helper in [
         replace(HOOKED, "ready = 1", "ready += 1"),
         replace(HOOKED, "beforeAll(()", "beforeAll(async ()"),
-        HOOKED.replace("beforeAll", "afterEach"),
     ] {
         let results = corpora(
             &[("hooked.ts", &helper), ("case.test.ts", source)],

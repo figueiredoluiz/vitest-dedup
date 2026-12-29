@@ -1,5 +1,7 @@
 //! Inventory and structural facts prepared before any case is normalized.
 
+mod ownership;
+
 use super::{inventory, lang, runners, NodeId, Registers, Run, Setting, Site, SiteKind, Structure};
 use crate::lang::Parsed;
 use std::collections::{HashMap, HashSet};
@@ -66,7 +68,13 @@ pub(super) fn read(
     expanded.promote_inventory(parsed, &mut found);
     // Instantiation selects registrations, but every callback in the module still contributes
     // mutation facts used to reject order-dependent comparisons.
-    let structure = Structure::of(parsed, &found);
+    let structure = ownership::Input {
+        module,
+        setting,
+        run,
+        frame,
+    }
+    .structure(&found, &expanded);
     let returning = returning_functions(parsed);
     // Registrations through a test function's member (`test.describe`), by call.
     let members: HashMap<NodeId, NodeId> = found
@@ -79,14 +87,7 @@ pub(super) fn read(
         found.loads.clear();
         found.escapes.clear();
     }
-    let mut admitted: std::collections::HashSet<_> = expanded
-        .calls
-        .iter()
-        .map(|expansion| expansion.call)
-        .collect();
-    if let Some(frame) = frame {
-        admitted.extend(frame.registrations.iter().copied());
-    }
+    let admitted = admitted(&expanded, frame);
     Prepared {
         found,
         expanded,
@@ -96,6 +97,19 @@ pub(super) fn read(
         admitted,
         manifest_refused,
     }
+}
+
+/// A completed expansion and the selected frame share the same registration authority.
+fn admitted(expanded: &runners::Batch, frame: Option<&runners::Frame>) -> HashSet<NodeId> {
+    let mut admitted: HashSet<_> = expanded
+        .calls
+        .iter()
+        .map(|expansion| expansion.call)
+        .collect();
+    if let Some(frame) = frame {
+        admitted.extend(frame.registrations.iter().copied());
+    }
+    admitted
 }
 
 /// Use the planner's reserved inventory copy when available, otherwise read the module inventory.

@@ -138,7 +138,6 @@ const DELIBERATE_BLIND_FILES = new Set([
   'duplicates/not-duplicate-each-row-loop-template-title.test.ts',
   'duplicates/not-redundant-hook-describe-each-unread.test.ts',
   'duplicates/not-helper-call-in-skip-suite.test.ts',
-  'duplicates/not-helper-call-with-hooks.test.ts',
   'duplicates/not-helper-call-in-table-suite.test.ts',
   'edge/vi-domock-scoped.test.ts',
   'edge/vi-dounmock-scoped.test.ts',
@@ -160,7 +159,6 @@ const DELIBERATE_BLIND_FILES = new Set([
   'oracle/binding-stability/rewritten-namespace-call.test.ts',
   'oracle/binding-stability/rewritten-namespace-export.test.ts',
   'oracle/collection-scope-calls/optional-call.test.ts',
-  'oracle/hooks-only-control/control.test.ts',
   'oracle/hooks-only-cycle-head-direct/case.test.ts',
   'oracle/hooks-only-cycle-head-local/case.test.ts',
   'oracle/hooks-only-cycle-head-third/case.test.ts',
@@ -211,6 +209,11 @@ const DELIBERATE_BLIND_FILES = new Set([
   'recall/wrapper-reach-chain/chain.test.ts',
 ])
 
+/** Expanded cases belong to the recorded caller; ordinary cases keep their declaration file. */
+function registrationPath(record) {
+  return record.registrationFile ?? record.path
+}
+
 /**
  * Compare whole-corpus non-comparable test records with the pinned blind-file inventory,
  * appending any failures.
@@ -240,10 +243,10 @@ function checkBlindFiles(binary, failures) {
     if (record.type !== 'test' || typeof record.path !== 'string') continue
     // A todo or empty-bodied test has nothing to compare; it neither blinds nor clears a file.
     if (NOTHING_TO_COMPARE.has(record.exclusion)) continue
-    const entry = comparableByPath.get(record.path) ?? { any: false, anyComparable: false }
+    const entry = comparableByPath.get(registrationPath(record)) ?? { any: false, anyComparable: false }
     entry.any = true
     if (record.comparable === true) entry.anyComparable = true
-    comparableByPath.set(record.path, entry)
+    comparableByPath.set(registrationPath(record), entry)
   }
   const blind = new Set(
     [...comparableByPath.entries()]

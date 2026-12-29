@@ -133,13 +133,11 @@ fn caller_effect_changes_cannot_borrow_comparison_identity() {
     assert_eq!(duplicate_count("case.test.ts", changed), 1);
 }
 
-/// Unsupported phases, effects, registration shapes and scheduling keep the whole batch refused.
+/// Unknown effects, registration shapes and scheduling keep the whole batch refused.
 #[test]
 fn uncertain_caller_hooks_stay_unproved() {
     let hook = "beforeEach(() => { ready = 1 })";
     for source in [
-        CALLER.replace("beforeEach", "afterEach"),
-        CALLER.replace("beforeEach", "afterAll"),
         CALLER.replace(hook, "beforeEach(async () => { ready = 1 })"),
         CALLER.replace(hook, "beforeEach(() => { ready += 1 })"),
         CALLER.replace(hook, "beforeEach(() => { ready = Date.now() })"),
@@ -147,10 +145,6 @@ fn uncertain_caller_hooks_stay_unproved() {
         CALLER.replace("let ready = 0", "declare let ready: number"),
         CALLER.replace("let ready = 0", "const ready = 0"),
         CALLER.replace("let ready = 0", "var ready = 0"),
-        CALLER.replace(
-            hook,
-            "describe('suite', () => { beforeEach(() => { ready = 1 }); install() })",
-        ),
         CALLER.replace("test('caller', ()", "test('caller', async ()"),
     ] {
         let corpus = read(&source);

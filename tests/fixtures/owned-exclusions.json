@@ -1,5 +1,22 @@
 {
   "files": {
+    "oracle/caller-lifecycle-complete/mock-sibling-first.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 4 },
+    "oracle/caller-lifecycle-complete/test-local-mock-unknown-hook.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
+    "oracle/caller-lifecycle-complete/named-helper-hook.test.ts": { "reason": "registered-inside-function", "otherReasons": ["helper-effects-unproved", "registered-elsewhere"], "testsExcluded": 4 },
+    "oracle/caller-lifecycle-complete/mock-concise-return.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/mock-concise-all-return.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/mock-registry-return.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/local-mock-async.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 4 },
+    "oracle/caller-lifecycle-complete/after-each-first.test.ts": { "reason": "order-dependent-state", "otherReasons": [], "testsExcluded": 2 },
+    "oracle/caller-lifecycle-complete/around-suffix-first.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/helper-nested-scope.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/helper-scoped-reset.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/mock-escaped.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
+    "oracle/caller-lifecycle-complete/mock-global-restore.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/mock-unprotected.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 3 },
+    "oracle/caller-lifecycle-complete/shadowed-mock.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
+    "oracle/caller-lifecycle-complete/uncertain-around.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
+    "oracle/caller-lifecycle-complete/uncertain.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
     "oracle/closed-caller-inert-call/effect.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": ["helper-effects-unproved"],
@@ -815,13 +832,6 @@
       ],
       "testsExcluded": 3
     },
-    "duplicates/not-helper-call-with-hooks.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "unresolved-context"
-      ],
-      "testsExcluded": 3
-    },
     "duplicates/not-redundant-hook-accumulator.test.ts": {
       "reason": "order-dependent-state",
       "otherReasons": [],
@@ -1290,13 +1300,6 @@
       "reason": "order-dependent-state",
       "otherReasons": [],
       "testsExcluded": 1
-    },
-    "oracle/hooks-only-control/control.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 2
     },
     "oracle/hooks-only-cycle-head-direct/case.test.ts": {
       "reason": "registered-elsewhere",
@@ -2207,11 +2210,6 @@
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
-    },
-    "recall/runner-hook-inside-suite/install.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [],
-      "testsExcluded": 2
     },
     "recall/runner-in-source-binding/run.test.ts": {
       "reason": "registered-elsewhere",

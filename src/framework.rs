@@ -6,7 +6,9 @@
 //! and never spells an API name; the boundary test in this module enforces that for the neutral
 //! modules. Vitest, in [`vitest`], is the one adapter.
 
+mod lifecycle;
 pub mod vitest;
+pub use lifecycle::{MockOperation, MockReset};
 
 /// What a registration call registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +344,12 @@ pub struct Dialect {
     /// Members of [`Self::mocking_namespace`] that load no module and replace nothing they are
     /// not handed; some return the namespace ([`Self::chaining_mocking_members`]).
     pub inert_mocking_members: &'static [&'static str],
+    /// Intrinsic state operations with separately proved operands and receivers.
+    pub mock_lifecycle: &'static [(&'static str, MockOperation)],
+    /// Synchronous intrinsic matchers that may observe a proved mock without exposing it.
+    pub mock_history_assertions: &'static [&'static str],
+    /// Readonly intrinsic path producing a primitive call-count observation.
+    pub mock_history_path: &'static [&'static str],
     /// Members of [`Self::inert_mocking_members`] that return the mocking namespace itself (or a
     /// promise of it), so their result is another reference to it.
     pub chaining_mocking_members: &'static [&'static str],

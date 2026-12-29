@@ -1,7 +1,7 @@
 //! Attach proved helper executions to the file that invokes them.
 
 use super::{digest, records, runners, Hooks, TestCase};
-use crate::lang::NodeId;
+use crate::lang::{NodeId, Tree};
 use crate::normal::{Normalizer, Structure};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -10,7 +10,8 @@ pub(super) struct Caller<'a> {
     pub structure: &'a Structure,
     pub names: &'a HashMap<NodeId, Option<String>>,
     pub displays: &'a HashMap<NodeId, Option<String>>,
-    pub caller_context: Option<&'a str>,
+    pub tree: &'a Tree,
+    pub caller_context: Option<&'a HashMap<u32, String>>,
 }
 
 impl Caller<'_> {
@@ -59,20 +60,21 @@ pub(super) fn collect(
         .map(|expansion| expansion.call)
         .collect();
     let admitted_calls: Vec<_> = calls.iter().map(|expansion| expansion.call).collect();
+    for test in tests.iter_mut() {
+        contextualize(titles, test.span.start_byte, std::slice::from_mut(test));
+    }
     for expansion in calls {
         let mut expansion_tests = expansion.tests;
         prefix_titles(titles, normalizer, expansion.call, &mut expansion_tests);
+        contextualize(
+            titles,
+            titles.tree.span(expansion.call).start,
+            &mut expansion_tests,
+        );
         tests.extend(expansion_tests);
         helper_sources.extend(expansion.sources);
         imported_hooks.extend(expansion.hooks);
         imported_diagnostic_hooks.extend(expansion.diagnostic_hooks);
-    }
-    let imported_context = lifecycle_context(&imported_hooks);
-    if !imported_context.is_empty() {
-        contextualize_imported_tests(tests, &imported_context);
-    }
-    if let Some(context) = titles.caller_context {
-        contextualize_imported_tests(tests, &format!("caller:{context}"));
     }
     Contributions {
         helper_sources,
@@ -116,6 +118,16 @@ fn prefix_titles(
     }
 }
 
+/// Attach only the completed registration's own effective lifecycle.
+fn contextualize(caller: &Caller<'_>, offset: u32, tests: &mut [TestCase]) {
+    if let Some(context) = caller
+        .caller_context
+        .and_then(|contexts| contexts.get(&offset))
+    {
+        contextualize_imported_tests(tests, &format!("caller:{context}"));
+    }
+}
+
 /// Attach effect keys for imported hook declarations that appear in scheduled chains.
 pub(super) fn apply_diagnostic_effects(
     imported: &mut [(PathBuf, records::DiagnosticHook)],
@@ -134,22 +146,6 @@ pub(super) fn apply_diagnostic_effects(
                 .flatten()
             });
     }
-}
-
-/// Context surrounding imported registrations belongs to their executions, even though their
-/// declarations were normalized in another module.
-fn lifecycle_context(imported: &[runners::ImportedHook]) -> String {
-    let context: Vec<_> = imported
-        .iter()
-        .map(|imported| {
-            format!(
-                "{:?}\u{1}{}",
-                imported.hook.timing,
-                imported.hook.key.as_deref().unwrap_or("unknown")
-            )
-        })
-        .collect();
-    context.join("\u{1}")
 }
 
 /// Prevent tests under an imported lifecycle from borrowing equivalence across another caller.

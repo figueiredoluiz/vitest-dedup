@@ -87,14 +87,14 @@ impl<'s> Module<'s> {
     }
 
     /// Settle local binding facts without reading imports, configurations or export summaries.
-    fn initialize_bindings(&mut self) {
+    pub(super) fn initialize_bindings(&mut self) {
         self.redeclared = self.redeclarations();
         self.evaluates = crate::inventory::direct_eval(self.parsed);
         self.rewritten_globals = self.global_writes();
     }
 
     /// Initialize one analysis from the same borrowed source, tree, and framework settings.
-    fn new(input: &crate::inventory::Input<'s>) -> Self {
+    pub(super) fn new(input: &crate::inventory::Input<'s>) -> Self {
         let crate::inventory::Input {
             path,
             source,
