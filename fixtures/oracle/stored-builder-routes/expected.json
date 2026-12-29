@@ -417,19 +417,19 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       },
       "waitsOn": "telling a write that cannot reach the captured builder from one that can"
     },
     "sequence--api-global-member.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--api-global.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--assigned.test.ts": {
       "tasks": 2,
@@ -438,7 +438,7 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--builder-property.test.ts": {
@@ -449,7 +449,7 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       },
       "waitsOn": "telling a write that cannot reach the captured builder from one that can"
     },
@@ -465,13 +465,13 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--chained-import-actual.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--computed-key.test.ts": {
       "tasks": 2,
@@ -480,13 +480,13 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--conditional-alias.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 3 }
     },
     "sequence--const-alias.test.ts": {
       "tasks": 2,
@@ -495,7 +495,7 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--control.test.ts": {
@@ -521,19 +521,19 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       },
       "waitsOn": "telling a write that cannot reach the captured builder from one that can"
     },
     "sequence--define-getter-computed.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--define-getter.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--define-property.test.ts": {
       "tasks": 2,
@@ -542,13 +542,13 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--dynamic-import.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--framework-barrel.test.ts": {
       "tasks": 3,
@@ -558,12 +558,12 @@
     "sequence--import-actual.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--project-import-actual.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--namespace.test.ts": {
       "tasks": 2,
@@ -572,13 +572,15 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--neutral-dynamic-import.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {}
+      "next": {},
+      "nextToday": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 },
+      "waitsOn": "not following a dynamic import of a project module"
     },
     "sequence--inline-type-import.test.ts": {
       "tasks": 3,
@@ -602,7 +604,7 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--project-named.test.ts": {
@@ -612,23 +614,23 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--project-namespace.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--reached-global-object.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--nul-namespace.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--reflect-set.test.ts": {
       "tasks": 2,
@@ -637,38 +639,40 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       }
     },
     "sequence--reflected-api-global.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--replacing-dynamic-import.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--replacing-import.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--replacing-glob.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--replacing-relay.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--runner-replace.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {}
+      "next": {},
+      "nextToday": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 },
+      "waitsOn": "an import of the framework's own packages, which on Vitest 4 share its registration API"
     },
     "sequence--spy-on.test.ts": {
       "tasks": 2,
@@ -680,7 +684,7 @@
           "registered-elsewhere",
           "helper-effects-unproved"
         ],
-        "testsExcluded": 4
+        "testsExcluded": 5
       }
     },
     "sequence--type-only-globals.test.ts": {
@@ -691,7 +695,7 @@
     "sequence--type-query-read.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "sequence--uncalled-patch.test.ts": {
       "tasks": 3,
@@ -701,7 +705,7 @@
         "reasons": [
           "registered-elsewhere"
         ],
-        "testsExcluded": 1
+        "testsExcluded": 2
       },
       "waitsOn": "telling a write that cannot reach the captured builder from one that can"
     },
@@ -751,7 +755,7 @@
       "path": "sequence--runner-replace.test.ts",
       "kind": "missing-site",
       "item": "test@6",
-      "reason": "The runner package import makes the sequence admission decline without recording the stored call as unproven.",
+      "reason": "The runner package import leaves the stored sequence call unresolved.",
       "waitsOn": "an import of the framework's own packages, which on Vitest 4 share its registration API"
     },
     {
@@ -786,7 +790,7 @@
       "path": "sequence--neutral-dynamic-import.test.ts",
       "kind": "missing-site",
       "item": "test@7",
-      "reason": "A project import makes the sequence admission decline without recording the stored call as unproven.",
+      "reason": "A dynamic project import leaves the stored sequence call unresolved.",
       "waitsOn": "reading project imports that never touch Vitest as unable to replace the builder"
     },
     {
@@ -795,36 +799,6 @@
       "item": "test@11",
       "reason": "The sequence capture is refused with no site for the stored call.",
       "waitsOn": "telling a write that cannot reach the captured builder from one that can"
-    }
-  ],
-  "knownTitles": [
-    {
-      "path": "sequence--define-getter-computed.test.ts",
-      "kind": "extra-test",
-      "item": "extend",
-      "reason": "The direct registration inventory treats the inherited getter-definition method as a test call.",
-      "waitsOn": "distinguishing known registration members from arbitrary receiver methods"
-    },
-    {
-      "path": "sequence--define-getter.test.ts",
-      "kind": "extra-test",
-      "item": "extend",
-      "reason": "The direct registration inventory treats the inherited getter-definition method as a test call.",
-      "waitsOn": "distinguishing known registration members from arbitrary receiver methods"
-    },
-    {
-      "path": "sequence--neutral-dynamic-import.test.ts",
-      "kind": "missing-test",
-      "item": "stored",
-      "reason": "A project import makes the sequence admission decline without recording the stored call as unproven.",
-      "waitsOn": "reading project imports that never touch Vitest as unable to replace the builder"
-    },
-    {
-      "path": "sequence--runner-replace.test.ts",
-      "kind": "missing-test",
-      "item": "stored",
-      "reason": "The runner package import makes the sequence admission decline without recording the stored call as unproven.",
-      "waitsOn": "an import of the framework's own packages, which on Vitest 4 share its registration API"
     }
   ]
 }
