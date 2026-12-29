@@ -280,6 +280,17 @@ This workflow relaxes no gate threshold or corpus exclusion.
 
 ### Probing and proving a change
 
+To check a stored fixture-builder receiver or capture change before review, use a binary built from
+the candidate checkout and install the pinned Vitest.
+
+```sh
+node scripts/check/check-collection-oracle.mjs --nk2 ./target/debug/vitest-dedup
+```
+
+This opt-in check uses twelve existing `stored-builder-routes` oracle pins and two timing controls
+with a write between builder capture and invocation. It requires the independent duplicate pair
+except in cases the manifest marks as blind, and reports those cases by name.
+
 `npm run probe -- <test file or directory>...` copies each input to a temporary project and prints
 what Vitest collects beside what the analyzer reports, marking a run that failed or counted a
 different number of tests. It reads
