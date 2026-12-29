@@ -33,7 +33,7 @@ impl<'s> Module<'s> {
                         .unwrap_or(from);
                     (position, from)
                 } else {
-                    let position = self.v8_position(callee);
+                    let position = self.v8_position(node, callee);
                     (position, self.mapped_from(callee).unwrap_or(position))
                 };
                 Site {
@@ -119,19 +119,16 @@ impl<'s> Module<'s> {
     }
 
     /// Where V8 places a call in a stack frame (see [`Site::position`]).
-    fn v8_position(&self, callee: NodeId) -> u32 {
+    fn v8_position(&self, call: NodeId, callee: NodeId) -> u32 {
         let tree = self.tree;
         let inner = tree.inner(callee);
         match tree.kind(inner) {
             "MemberExpression" if !tree.flag(inner, "computed") => tree
                 .child(inner, "property")
                 .map_or(tree.span(inner).start, |property| tree.span(property).start),
-            "CallExpression" | "TaggedTemplateExpression" => {
-                let end = tree.span(callee).end as usize;
-                self.source[end..]
-                    .find('(')
-                    .map_or(end as u32, |offset| (end + offset) as u32)
-            }
+            "CallExpression" | "TaggedTemplateExpression" => tree
+                .call_arguments_start(self.source, call)
+                .unwrap_or(tree.span(callee).end),
             _ => tree.span(inner).start,
         }
     }
