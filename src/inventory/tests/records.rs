@@ -8,6 +8,41 @@ const TEST: SiteKind = SiteKind::Registers(Registers::Test);
 const REGISTRATION_VALUES: &str =
     include_str!("../../../fixtures/oracle/registration-routes/values.ts");
 
+/// Trivia between a chained callee and its arguments cannot become the registration position.
+#[test]
+fn chained_registration_positions_follow_the_argument_delimiter() {
+    let fixture =
+        include_str!("../../../fixtures/oracle/chained-registration-position/case.test.ts");
+    let block_gap = " /* ( */ ('block'";
+    offset(fixture, block_gap);
+    for trivia in [" ", " /* ( */ ", " // (\n  ", " /* (\r\n */ /* (( */ "] {
+        let source = fixture.replace(block_gap, &format!("{trivia}('block'"));
+        let (found, parsed) = inventory_with_tree(&source, &[], false);
+        assert_eq!(parsed.parse_errors, 0, "{trivia:?}");
+        let cases = [
+            ("plain", "('plain'", "test.each([1])"),
+            ("block", "('block'", "test.each([2])"),
+            ("line", "('line'", "test.each([3])"),
+            ("tagged", "('tagged'", "test.each`value"),
+            ("typed", "('typed'", "test.each([5])"),
+            ("optional", "('optional'", "test.each([6])"),
+            ("direct left", "test('direct left'", "test('direct left'"),
+            ("direct right", "test('direct right'", "test('direct right'"),
+        ];
+        assert_eq!(found.sites.len(), cases.len(), "{trivia:?}: {found:?}");
+        for (site, (title, position, from)) in found.sites.iter().zip(cases) {
+            assert_eq!(site.kind, TEST, "{title}");
+            assert_eq!(site.title.as_deref(), Some(title));
+            assert_eq!(
+                site.position,
+                offset(&source, position),
+                "{title}: {trivia:?}"
+            );
+            assert_eq!(site.from, offset(&source, from), "{title}: {trivia:?}");
+        }
+    }
+}
+
 /// The same exported value registers through a named import and either static namespace spelling.
 #[test]
 fn direct_project_namespace_calls_match_named_task_wrappers() {

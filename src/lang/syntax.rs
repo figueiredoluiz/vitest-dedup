@@ -390,9 +390,12 @@ impl Tree {
 
     /// The opening argument delimiter after the parsed callee and any erased type arguments.
     pub(crate) fn call_arguments_start(&self, source: &str, call: NodeId) -> Option<u32> {
-        let before = self
-            .child(call, "typeArguments")
-            .or_else(|| self.child(call, "callee"))?;
+        if self.kind(call) != "CallExpression" {
+            return None;
+        }
+        let type_arguments = self.child(call, "typeArguments");
+        let before = type_arguments.or_else(|| self.child(call, "callee"))?;
+        let mut optional = type_arguments.is_none() && self.flag(call, "optional");
         let end = self.span(call).end;
         let mut gap = source.get(self.span(before).end as usize..end as usize)?;
         loop {
@@ -401,6 +404,9 @@ impl Tree {
                 gap = &comment[comment.find(['\n', '\r', '\u{2028}', '\u{2029}'])?..];
             } else if let Some(comment) = gap.strip_prefix("/*") {
                 gap = &comment[comment.find("*/")? + 2..];
+            } else if optional {
+                gap = gap.strip_prefix("?.")?;
+                optional = false;
             } else {
                 return gap.starts_with('(').then_some(end - gap.len() as u32);
             }
