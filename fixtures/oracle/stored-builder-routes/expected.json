@@ -1,17 +1,7 @@
 {
   "blindUnderCurrent": [
     "plain--spy-on.test.ts",
-    "sequence--builtin-import.test.ts",
-    "sequence--control.test.ts",
-    "sequence--framework-barrel.test.ts",
-    "sequence--inline-type-import.test.ts",
-    "sequence--mock-helpers.test.ts",
-    "sequence--neutral-import.test.ts",
-    "sequence--neutral-namespace.test.ts",
-    "sequence--object-spy.test.ts",
-    "sequence--spy-on.test.ts",
-    "sequence--type-only-globals.test.ts",
-    "sequence--unrelated-object.test.ts"
+    "sequence--spy-on.test.ts"
   ],
   "files": {
     "plain--after-call.test.ts": {
@@ -466,18 +456,7 @@
     "sequence--builtin-import.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@8"
-      ]
+      "next": {}
     },
     "sequence--called-patch.test.ts": {
       "tasks": 2,
@@ -522,50 +501,17 @@
     "sequence--control.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@5"
-      ]
+      "next": {}
     },
     "sequence--mock-helpers.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@11"
-      ]
+      "next": {}
     },
     "sequence--object-spy.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@9"
-      ]
+      "next": {}
     },
     "sequence--dead-branch.test.ts": {
       "tasks": 3,
@@ -607,18 +553,7 @@
     "sequence--framework-barrel.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@8"
-      ]
+      "next": {}
     },
     "sequence--import-actual.test.ts": {
       "tasks": 2,
@@ -648,50 +583,17 @@
     "sequence--inline-type-import.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@6"
-      ]
+      "next": {}
     },
     "sequence--neutral-import.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@6"
-      ]
+      "next": {}
     },
     "sequence--neutral-namespace.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@8"
-      ]
+      "next": {}
     },
     "sequence--object-assign.test.ts": {
       "tasks": 2,
@@ -784,18 +686,7 @@
     "sequence--type-only-globals.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@9"
-      ]
+      "next": {}
     },
     "sequence--type-query-read.test.ts": {
       "tasks": 2,
@@ -817,18 +708,7 @@
     "sequence--unrelated-object.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
-      "next": {},
-      "nextToday": {
-        "reasons": [
-          "registered-elsewhere",
-          "helper-effects-unproved"
-        ],
-        "testsExcluded": 3
-      },
-      "waitsOn": "the stored fixture builder admission keeping the file's independent tests comparable",
-      "wrapperSitesToday": [
-        "wrapper@8"
-      ]
+      "next": {}
     }
   },
   "knownSites": [

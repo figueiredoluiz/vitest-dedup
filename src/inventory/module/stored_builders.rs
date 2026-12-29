@@ -12,7 +12,7 @@ impl<'s> Module<'s> {
         let tree = self.tree;
         let mut registers_on_load = false;
         for declarator in tree.nodes() {
-            let Some(symbol) = self.stored_sequence_builder_binding(declarator) else {
+            let Some((symbol, result)) = self.stored_sequence_builder_binding(declarator) else {
                 continue;
             };
             let opaque = !self.receivers_tracked();
@@ -30,33 +30,70 @@ impl<'s> Module<'s> {
             if binding.top_level && !opaque {
                 builders.insert(symbol);
             }
-            registers_on_load |= self.record_stored_builder_calls(declarator, symbol);
+            let ordinary = depth == 0 && binding.top_level && self.empty_fixture_argument(result);
+            registers_on_load |= self.record_stored_builder_calls(declarator, symbol, ordinary);
         }
         registers_on_load
     }
 
     /// Record the initialized reads that directly call this builder.
-    fn record_stored_builder_calls(&mut self, declarator: NodeId, symbol: SymbolId) -> bool {
+    fn record_stored_builder_calls(
+        &mut self,
+        declarator: NodeId,
+        symbol: SymbolId,
+        ordinary: bool,
+    ) -> bool {
         let tree = self.tree;
         let inline_export = self.inline_builder_export(declarator);
-        let mut calls = self
+        let calls = self
             .parsed
             .scopes
             .symbol(symbol)
             .references
             .iter()
-            .filter_map(|reference| {
+            .map(|reference| {
                 let read = reference.node?;
                 let call = direct_call(tree, read)?;
                 crate::lang::proof::initialized(tree, declarator, read)?;
                 Some(call)
             });
         if inline_export {
-            calls.any(|call| self.top_level_statement(call).is_some() && !self.unreachable(call))
-        } else {
-            self.direct_task_calls.extend(calls);
-            false
+            return calls
+                .flatten()
+                .any(|call| self.top_level_statement(call).is_some() && !self.unreachable(call));
         }
+        if !ordinary {
+            self.direct_task_calls.extend(calls.flatten());
+            return false;
+        }
+        let mut closed = true;
+        let mut invocations = Vec::new();
+        for call in calls {
+            closed = closed
+                && call.is_some_and(|call| {
+                    self.top_level_statement(call).is_some() && self.inline_test_arguments(call)
+                });
+            invocations.extend(call);
+        }
+        if closed {
+            self.stored_test_calls.extend(invocations);
+        } else {
+            self.direct_task_calls.extend(invocations);
+        }
+        false
+    }
+
+    /// An extension with no fixture definitions adds no user fixture behavior.
+    fn empty_fixture_argument(&self, result: NodeId) -> bool {
+        let tree = self.tree;
+        let mut arguments = tree.list_entries(result, "arguments");
+        let Some(fixtures) = arguments.next().flatten() else {
+            return false;
+        };
+        let fixtures = tree.inner(fixtures);
+        arguments.next().is_none()
+            && tree.kind(fixtures) == "ObjectExpression"
+            && tree.list_entries(fixtures, "properties").next().is_none()
     }
 
     /// The builder declaration's existing named-export wrapper.
@@ -151,7 +188,7 @@ impl<'s> Module<'s> {
     }
 
     /// A local const whose sequence initializer selects the framework's fixture builder.
-    fn stored_sequence_builder_binding(&self, declarator: NodeId) -> Option<SymbolId> {
+    fn stored_sequence_builder_binding(&self, declarator: NodeId) -> Option<(SymbolId, NodeId)> {
         let tree = self.tree;
         self.stored_builder_declaration(declarator)?;
         let binding = tree.child(declarator, "id")?;
@@ -166,7 +203,7 @@ impl<'s> Module<'s> {
             return None;
         }
         self.sequence_selects_fixture_builder(initializer, result)
-            .then_some(symbol)
+            .then_some((symbol, result))
     }
 
     /// Require the selected extension and preserve its receiver through every prefix operand.

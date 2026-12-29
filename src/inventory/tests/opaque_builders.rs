@@ -28,10 +28,7 @@ fn exported_mocking_alias_escapes_receiver_proof() {
         &[],
         false,
     );
-    assert!(
-        control.iter().any(|site| site.starts_with("wrapper@3:")),
-        "{control:?}"
-    );
+    assert_eq!(control, ["test@3:1 "]);
     for escaped in [
         "import { test, vi } from 'vitest'\n\
          export const mocks = vi\n\

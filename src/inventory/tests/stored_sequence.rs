@@ -2,19 +2,23 @@
 
 use super::*;
 
-/// Count the task wrappers while protecting the independently registered control.
-fn wrappers(expression: &str) -> usize {
-    wrappers_with_globals(expression, false)
+/// Count builder registrations while protecting the independently registered control.
+fn stored_calls(expression: &str) -> usize {
+    stored_calls_with_globals(expression, false)
 }
 
-/// Count task wrappers using the selected framework globals configuration.
-fn wrappers_with_globals(expression: &str, globals: bool) -> usize {
+/// Count opaque sites and direct invocations of the local `held` binding.
+fn stored_calls_with_globals(expression: &str, globals: bool) -> usize {
     let source = format!(
         "import {{test as api, test as control, vi}} from 'vitest'; import * as v from 'vitest'; {expression}; control('retained', () => {{}});"
     );
     sites_with_retained_control(&source, &[], globals)
         .iter()
-        .filter(|site| site.kind == SiteKind::Wrapper(Reach::Tasks))
+        .filter(|site| {
+            site.kind == SiteKind::Wrapper(Reach::Tasks)
+                || (site.kind == SiteKind::Registers(Registers::Test)
+                    && source[site.span.start as usize..].starts_with("held("))
+        })
         .count()
 }
 
@@ -30,14 +34,42 @@ fn stable_sequence_builder_binding_accounts_for_its_call() {
             ] {
                 let expression =
                     format!("const held = ({prefix}, {value}); held('selected', () => {{}})");
-                assert_eq!(wrappers(&expression), 1, "{expression}");
+                assert_eq!(stored_calls(&expression), 1, "{expression}");
             }
         }
     }
     assert_eq!(
-        wrappers("switch (key) { case 0: const held = (0, api.extend({})); held('same case', () => {}) }"),
+        stored_calls("switch (key) { case 0: const held = (0, api.extend({})); held('same case', () => {}) }"),
         1
     );
+}
+
+/// Extra argument effects or another unproved read retain the wrapper for a known call.
+#[test]
+fn ordinary_stored_test_requires_closed_invocations() {
+    let source = "import { test } from 'vitest'\n\
+                  const held = (0, test.extend({}))\n\
+                  held('direct', () => {})";
+    assert_eq!(sites(source, &[], false), ["test@3:1 "]);
+    assert_eq!(
+        sites(&format!("{source}\nheld('second', () => {{}})"), &[], false),
+        ["test@3:1 ", "test@4:1 "]
+    );
+    for other in [
+        "export { held }",
+        "const alias = held; alias('aliased', () => {})",
+        "held.skip('chained', () => {})",
+        "held?.('optional', () => {})",
+        "held('options', { retry: 1 }, () => {})",
+        "if (flag) held('conditional', () => {})",
+    ] {
+        let found = sites(&format!("{source}\n{other}"), &[], false);
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some("wrapper@3:1  via-wrapper"),
+            "{other}: {found:?}"
+        );
+    }
 }
 
 /// Unproved initializers and reads do not acquire the selected registration capability.
@@ -60,7 +92,7 @@ fn sequence_binding_requires_a_proved_local_read() {
         "const held = (0, api.extend({})); held.unknown('member', () => {})",
         "const held = (0, api.extend({})); void held",
     ] {
-        assert_eq!(wrappers(expression), 0, "{expression}");
+        assert_eq!(stored_calls(expression), 0, "{expression}");
     }
 }
 
@@ -83,7 +115,7 @@ fn sequence_prefix_must_preserve_the_fixture_extension() {
             let expression = format!(
                 "const alias = api; const held = ({operands}); held('unproved', () => {{}})"
             );
-            assert_eq!(wrappers(&expression), 0, "{expression}");
+            assert_eq!(stored_calls(&expression), 0, "{expression}");
         }
     }
 }
@@ -105,7 +137,7 @@ fn stored_builders_require_tracked_registration_uses() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('unproved', () => {{}})");
-        assert_eq!(wrappers(&expression), 0, "{expression}");
+        assert_eq!(stored_calls(&expression), 0, "{expression}");
     }
     for before in [
         "const unrelated = {extend: 1}; unrelated.extend = 2",
@@ -115,7 +147,7 @@ fn stored_builders_require_tracked_registration_uses() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('selected', () => {{}})");
-        assert_eq!(wrappers(&expression), 1, "{expression}");
+        assert_eq!(stored_calls(&expression), 1, "{expression}");
     }
 }
 
@@ -134,17 +166,17 @@ fn stored_builder_receivers_track_member_calls_and_in_source_uses() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('unproved', () => {{}})");
-        assert_eq!(wrappers(&expression), 0, "{expression}");
+        assert_eq!(stored_calls(&expression), 0, "{expression}");
     }
 
     assert_eq!(
-        wrappers(
+        stored_calls(
             "if (import.meta.vitest) { const held = (0, import.meta.vitest.test.extend({})); held('selected', () => {}) }"
         ),
         1
     );
     assert_eq!(
-        wrappers(
+        stored_calls(
             "api.skip('tracked', () => {}); v.test('independent', () => {}); const held = (0, api.extend({})); held('selected', () => {})"
         ),
         1
@@ -165,7 +197,7 @@ fn stored_builders_require_closed_framework_receiver_access() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('unproved', () => {{}})");
-        assert_eq!(wrappers(&expression), 0, "{expression}");
+        assert_eq!(stored_calls(&expression), 0, "{expression}");
     }
     for (before, expected) in [
         (
@@ -205,7 +237,7 @@ fn stored_builders_require_closed_framework_receiver_access() {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('global', () => {{}})");
         assert_eq!(
-            wrappers_with_globals(&expression, true),
+            stored_calls_with_globals(&expression, true),
             expected,
             "{expression}"
         );
@@ -223,12 +255,12 @@ fn namespace_assertions_keep_stored_builders_visible() {
         let expression = format!(
             "await import('vitest'); const held = (0, v.test.extend({{}})); held('assertion', () => {assertion})"
         );
-        assert_eq!(wrappers(&expression), 1, "{expression}");
+        assert_eq!(stored_calls(&expression), 1, "{expression}");
     }
     for call in ["v.test.expect(1)", "v.unknown(1)"] {
         let expression =
             format!("const held = (0, v.test.extend({{}})); held('uncertain', () => {call})");
-        assert_eq!(wrappers(&expression), 0, "{expression}");
+        assert_eq!(stored_calls(&expression), 0, "{expression}");
     }
 }
 
@@ -242,7 +274,7 @@ fn unused_loader_results_keep_stored_builders_visible() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('discarded', () => {{}})");
-        assert_eq!(wrappers(&expression), 1, "{expression}");
+        assert_eq!(stored_calls(&expression), 1, "{expression}");
     }
 }
 
@@ -278,7 +310,10 @@ fn project_imports_withhold_stored_builders() {
             found
                 .sites
                 .iter()
-                .filter(|site| site.kind == SiteKind::Wrapper(Reach::Tasks))
+                .filter(|site| {
+                    site.kind == SiteKind::Wrapper(Reach::Tasks)
+                        || site.title.as_deref() == Some("selected")
+                })
                 .count(),
             0,
             "{source}",
@@ -309,7 +344,7 @@ fn stored_builders_require_known_module_links() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('selected', () => {{}})");
-        assert_eq!(wrappers(&expression), expected, "{expression}");
+        assert_eq!(stored_calls(&expression), expected, "{expression}");
     }
 }
 
@@ -333,7 +368,7 @@ fn mocking_namespace_reads_require_tracked_uses() {
     ] {
         let expression =
             format!("{before}; const held = (0, api.extend({{}})); held('selected', () => {{}})");
-        assert_eq!(wrappers(&expression), expected, "{expression}");
+        assert_eq!(stored_calls(&expression), expected, "{expression}");
     }
 }
 
@@ -354,7 +389,7 @@ fn global_stubs_can_replace_stored_builder_receivers() {
         let expression =
             format!("{before}; const held = (0, test.extend({{}})); held('global', () => {{}})");
         assert_eq!(
-            wrappers_with_globals(&expression, true),
+            stored_calls_with_globals(&expression, true),
             expected,
             "{expression}"
         );

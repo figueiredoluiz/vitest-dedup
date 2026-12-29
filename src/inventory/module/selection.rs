@@ -43,14 +43,7 @@ impl<'s> Module<'s> {
             return false;
         }
         let callee = tree.inner(self.callee(call));
-        let arguments = tree.list(call, "arguments");
-        let [Some(title), Some(body)] = arguments.as_slice() else {
-            return false;
-        };
-        let title = tree.inner(*title);
-        tree.kind(title) == "Literal"
-            && tree.text(title, "value").is_some()
-            && tree.is_function(tree.inner(*body))
+        self.inline_test_arguments(call)
             && matches!(
                 self.proved_registration_binding(callee),
                 Some(RegistrationBinding::FrameworkImport)
@@ -59,6 +52,19 @@ impl<'s> Module<'s> {
                 self.root_origin(callee),
                 Some((Origin::Api(Registers::Test), _))
             )
+    }
+
+    /// A literal string title and inline callback with no other argument expressions.
+    pub(super) fn inline_test_arguments(&self, call: NodeId) -> bool {
+        let tree = self.tree;
+        let arguments = tree.list(call, "arguments");
+        let [Some(title), Some(body)] = arguments.as_slice() else {
+            return false;
+        };
+        let title = tree.inner(*title);
+        tree.kind(title) == "Literal"
+            && tree.text(title, "value").is_some()
+            && tree.is_function(tree.inner(*body))
     }
 
     /// Prove evaluation of a module with admitted framework and safe static project links.
