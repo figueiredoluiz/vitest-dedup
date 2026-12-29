@@ -1,5 +1,5 @@
 {
-  "blindUnderCurrent": ["namespace-expect.test.ts", "prefix.test.ts", "replaced.test.ts", "stored.test.ts"],
+  "blindUnderCurrent": ["nonempty.test.ts"],
   "files": {
     "control.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} },
     "mutated-getter.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} },
@@ -18,26 +18,20 @@
       "wrapperSites": [],
       "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 3 }
     },
-    "namespace-expect.test.ts": {
-      "tasks": 1,
+    "namespace-expect.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
+    "nonempty.test.ts": {
+      "tasks": 3,
       "wrapperSites": ["wrapper@4"],
-      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+      "next": { "reasons": ["registered-elsewhere", "helper-effects-unproved"], "testsExcluded": 3 }
     },
-    "prefix.test.ts": {
-      "tasks": 2,
-      "wrapperSites": ["wrapper@5"],
-      "next": { "reasons": ["registered-elsewhere", "helper-effects-unproved"], "testsExcluded": 2 }
+    "prefix.test.ts": { "tasks": 2, "wrapperSites": [], "next": {} },
+    "replaced.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
+    "shared-state.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": { "reasons": ["order-dependent-state"], "testsExcluded": 2 }
     },
-    "replaced.test.ts": {
-      "tasks": 1,
-      "wrapperSites": ["wrapper@13"],
-      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
-    },
-    "stored.test.ts": {
-      "tasks": 1,
-      "wrapperSites": ["wrapper@4"],
-      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
-    }
+    "stored.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} }
   },
   "knownTitles": [
     {

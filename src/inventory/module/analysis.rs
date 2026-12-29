@@ -113,6 +113,7 @@ impl<'s> Module<'s> {
             returners: HashSet::new(),
             registration_bindings: HashMap::new(),
             direct_task_calls: HashSet::new(),
+            stored_test_calls: HashSet::new(),
             builder_provider: std::cell::OnceCell::new(),
             import_emission: std::cell::OnceCell::new(),
             loads: Vec::new(),

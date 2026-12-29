@@ -267,6 +267,8 @@ struct Module<'s> {
     registration_bindings: HashMap<SymbolId, RegistrationBinding>,
     /// Direct invocations whose selected value may register tasks.
     direct_task_calls: HashSet<NodeId>,
+    /// Direct invocations that register one ordinary test through an empty stored builder.
+    stored_test_calls: HashSet<NodeId>,
     /// The sole dependency allowed by the named builder's receiver proof.
     builder_provider: std::cell::OnceCell<Option<NodeId>>,
     /// Import preservation and emitted decorator references for the selected TypeScript config.

@@ -374,13 +374,6 @@
       "otherReasons": [],
       "testsExcluded": 1
     },
-    "oracle/stored-builder-routes/sequence--builtin-import.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
     "oracle/stored-builder-routes/sequence--called-patch.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
@@ -396,27 +389,6 @@
       "otherReasons": [],
       "testsExcluded": 1
     },
-    "oracle/stored-builder-routes/sequence--control.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
-    "oracle/stored-builder-routes/sequence--mock-helpers.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
-    "oracle/stored-builder-routes/sequence--object-spy.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
     "oracle/stored-builder-routes/sequence--dead-branch.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
@@ -427,38 +399,10 @@
       "otherReasons": [],
       "testsExcluded": 1
     },
-    "oracle/stored-builder-routes/sequence--framework-barrel.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
     "oracle/stored-builder-routes/sequence--namespace.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
-    },
-    "oracle/stored-builder-routes/sequence--inline-type-import.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
-    "oracle/stored-builder-routes/sequence--neutral-import.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
-    "oracle/stored-builder-routes/sequence--neutral-namespace.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
     },
     "oracle/stored-builder-routes/sequence--object-assign.test.ts": {
       "reason": "registered-elsewhere",
@@ -482,24 +426,10 @@
       ],
       "testsExcluded": 4
     },
-    "oracle/stored-builder-routes/sequence--type-only-globals.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
-    },
     "oracle/stored-builder-routes/sequence--uncalled-patch.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 1
-    },
-    "oracle/stored-builder-routes/sequence--unrelated-object.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
-      "testsExcluded": 3
     },
     "oracle/stored-builder-producer-load/load.test.ts": {
       "reason": "registered-elsewhere",
@@ -654,27 +584,15 @@
       "otherReasons": [],
       "testsExcluded": 3
     },
-    "oracle/stored-sequence-registration/namespace-expect.test.ts": {
+    "oracle/stored-sequence-registration/nonempty.test.ts": {
       "reason": "registered-elsewhere",
-      "otherReasons": [],
-      "testsExcluded": 1
+      "otherReasons": ["helper-effects-unproved"],
+      "testsExcluded": 3
     },
-    "oracle/stored-sequence-registration/prefix.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [
-        "helper-effects-unproved"
-      ],
+    "oracle/stored-sequence-registration/shared-state.test.ts": {
+      "reason": "order-dependent-state",
+      "otherReasons": [],
       "testsExcluded": 2
-    },
-    "oracle/stored-sequence-registration/replaced.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [],
-      "testsExcluded": 1
-    },
-    "oracle/stored-sequence-registration/stored.test.ts": {
-      "reason": "registered-elsewhere",
-      "otherReasons": [],
-      "testsExcluded": 1
     },
     "oracle/logical-registration/case.test.ts": {
       "reason": "registered-elsewhere",

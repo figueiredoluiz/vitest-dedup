@@ -220,6 +220,13 @@ impl<'s> Module<'s> {
     /// What this call registers, reading a recorded invocation or resolving its callee.
     pub(super) fn registration(&self, call: NodeId) -> Option<(SiteKind, Vec<String>, Provenance)> {
         let link = callee_link(self.tree, call)?;
+        if self.stored_test_calls.contains(&call) {
+            return Some((
+                SiteKind::Registers(Registers::Test),
+                Vec::new(),
+                Provenance::Direct,
+            ));
+        }
         if self.direct_task_calls.contains(&call)
             || (link.kind == CalleeLinkKind::Call && self.literal_fixture(link.input))
         {

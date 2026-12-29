@@ -239,10 +239,12 @@ function measureNk2(binary, pinned, timing) {
   const timingVitest = collectNk2(timing, timingFiles)
   const { judged, titles } = measureCase(binary, oracleCase, vitest)
   const failures = judged.failures.map(failure => failure.replace(pinned, 'stored-builder-routes'))
-  for (const route of PRESERVING_ROUTES) {
-    const path = `plain--${route}.test.ts`
-    if (!isDeepStrictEqual(titles.tests.get(path), vitest.get(path).tests)) {
-      failures.push(`${path}: the analyzer did not retain all three proved titles`)
+  for (const form of CAPTURES) {
+    for (const route of PRESERVING_ROUTES) {
+      const path = `${form}--${route}.test.ts`
+      if (!isDeepStrictEqual(titles.tests.get(path), vitest.get(path).tests)) {
+        failures.push(`${path}: the analyzer did not retain all three proved titles`)
+      }
     }
   }
   const duplicates = new Set([...nk2Duplicates(binary, pinned), ...nk2Duplicates(binary, timing)])

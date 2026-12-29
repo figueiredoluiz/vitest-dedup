@@ -2,6 +2,67 @@
 
 use super::*;
 
+/// An empty stored builder has an ordinary callback, including its effects on sibling tests.
+#[test]
+fn stored_sequence_empty_builder_preserves_independent_duplicates() {
+    for (name, source, count, order_dependent, pair) in [
+        (
+            "sequence--control.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--control.test.ts"
+            ),
+            3,
+            0,
+            ["direct left", "direct right"],
+        ),
+        (
+            "shared-state.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-sequence-registration/shared-state.test.ts"
+            ),
+            5,
+            2,
+            ["independent left", "independent right"],
+        ),
+    ] {
+        let corpus = corpora(&[(name, source)], &[name]).remove(0);
+        assert_eq!(corpus.tests.len(), count, "{name}");
+        let excluded: Vec<_> = corpus
+            .tests
+            .iter()
+            .filter_map(|case| case.exclusion)
+            .collect();
+        assert_eq!(
+            excluded,
+            vec![Exclusion::OrderDependentState; order_dependent],
+            "{name}"
+        );
+        let findings = findings_in(corpus, name);
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        assert_eq!(findings[0].rule, Rule::DuplicateTest);
+        assert_eq!(findings[0].titles, pair);
+    }
+}
+
+/// A configured fixture retains the opaque scope effect of its selected builder.
+#[test]
+fn stored_sequence_nonempty_fixture_remains_unproved() {
+    let name = "nonempty.test.ts";
+    let source =
+        include_str!("../../../../fixtures/oracle/stored-sequence-registration/nonempty.test.ts");
+    let corpus = corpora(&[(name, source)], &[name]).remove(0);
+    assert_eq!(corpus.tests.len(), 3);
+    assert_eq!(
+        corpus
+            .tests
+            .iter()
+            .filter(|case| case.exclusion == Some(Exclusion::UnprovedRunner))
+            .count(),
+        2
+    );
+    assert!(findings_in(corpus, name).is_empty());
+}
+
 /// A refused root runner cannot yield a false duplicate while an independent file still can.
 #[test]
 fn permanent_refusal_control_withholds_the_scope_and_retains_independent_work() {
