@@ -528,7 +528,8 @@ impl Dialect {
         self.api_modules.contains(&module)
     }
 
-    /// Every name this dialect declares.
+    /// Declared API spellings for framework-neutral boundary checks.
+    /// Assertion metadata and mock-history paths do not contribute names.
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
         let registrations: &'static [Registration] = self.registrations;
         let namespaces: &'static [Namespace] = self.namespaces;
@@ -544,6 +545,7 @@ impl Dialect {
             .chain(self.global_stub)
             .chain(self.inert_mocking_members.iter().copied())
             .chain(self.chaining_mocking_members.iter().copied())
+            .chain(self.mock_lifecycle.iter().map(|(name, _)| *name))
             .chain(self.api_global)
             .chain(self.hoisting_objects.iter().copied())
             .chain(self.hoisted_helpers.iter().copied())
