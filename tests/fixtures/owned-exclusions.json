@@ -1,5 +1,6 @@
 {
   "files": {
+    "oracle/tagged-fixture-builders/replaced.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/stored-builder-routes/inline-loops--replacing-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 2 },
     "oracle/stored-builder-routes/inline--neutral-dynamic-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/stored-builder-routes/inline--replacing-dynamic-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },

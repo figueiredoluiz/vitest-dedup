@@ -156,37 +156,33 @@ impl<'s> Module<'s> {
         // Either arm of a conditional may be the one bound. A logical value is never an API
         // origin, so it never reaches here.
         let mut pending = vec![tree.inner(init)];
-        let mut derived = false;
         while let Some(mut value) = pending.pop() {
-            let mut extends = false;
-            let root = loop {
-                match tree.kind(value) {
-                    "CallExpression" => value = tree.inner(self.callee(value)),
-                    "MemberExpression" => {
-                        extends |= member_name(tree, value).is_some_and(|member| {
-                            dialect.chain_member(member) == Some(Chain::FixtureExtension)
-                        });
-                        let Some(object) = tree.child(value, "object") else {
-                            break None;
-                        };
-                        value = tree.inner(object);
-                    }
-                    "ConditionalExpression" => {
-                        pending.extend(
-                            ["consequent", "alternate"]
-                                .into_iter()
-                                .filter_map(|arm| tree.child(value, arm))
-                                .map(|arm| tree.inner(arm)),
-                        );
-                        break None;
-                    }
-                    "Identifier" => break self.read(value),
-                    _ => break None,
+            while let Some(link) = callee_link(tree, value) {
+                if matches!(link.kind, CalleeLinkKind::Member(Some(name))
+                    if dialect.chain_member(name) == Some(Chain::FixtureExtension))
+                {
+                    return true;
                 }
-            };
-            derived |= extends || root.is_some_and(|root| builders.contains(&root));
+                value = tree.inner(link.input);
+            }
+            match tree.kind(value) {
+                "ConditionalExpression" => pending.extend(
+                    ["consequent", "alternate"]
+                        .into_iter()
+                        .filter_map(|arm| tree.child(value, arm))
+                        .map(|arm| tree.inner(arm)),
+                ),
+                "Identifier"
+                    if self
+                        .read(value)
+                        .is_some_and(|root| builders.contains(&root)) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
         }
-        derived
+        false
     }
 
     /// A local const whose sequence initializer selects the framework's fixture builder.

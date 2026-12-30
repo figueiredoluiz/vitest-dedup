@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// A stored tagged fixture builder requires receiver proof. Ordinary tagged builders still work.
+#[test]
+fn tagged_fixture_builder_requires_a_tracked_receiver() {
+    let replace =
+        include_str!("../../../../fixtures/oracle/tagged-fixture-builders/replace-extend.ts");
+    let neutral = include_str!("../../../../fixtures/oracle/tagged-fixture-builders/neutral.ts");
+    for (name, source, excluded) in [
+        (
+            "replaced.test.ts",
+            include_str!("../../../../fixtures/oracle/tagged-fixture-builders/replaced.test.ts"),
+            &[Exclusion::RegisteredElsewhere][..],
+        ),
+        (
+            "neutral.test.ts",
+            include_str!("../../../../fixtures/oracle/tagged-fixture-builders/neutral.test.ts"),
+            &[][..],
+        ),
+        (
+            "ordinary.test.ts",
+            include_str!("../../../../fixtures/oracle/tagged-fixture-builders/ordinary.test.ts"),
+            &[][..],
+        ),
+    ] {
+        let corpus = corpora(
+            &[
+                ("replace-extend.ts", replace),
+                ("neutral.ts", neutral),
+                (name, source),
+            ],
+            &[name],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 3, "{name}");
+        assert_fixture_builder_outcome(corpus, name, excluded, ["direct left", "direct right"]);
+    }
+}
+
 /// Inline fixture calls refuse unproved receivers while preserving the direct duplicate pair.
 #[test]
 fn inline_fixture_registration_requires_a_tracked_receiver() {
