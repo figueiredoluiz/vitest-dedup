@@ -166,6 +166,7 @@ impl<'s> Module<'s> {
             names,
             conditional: proof.conditional,
             load_events: proof.load_events,
+            receivers_tracked: proof.receivers_tracked,
             admitted,
         }
     }

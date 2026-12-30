@@ -30,13 +30,15 @@ pub enum Export {
     EagerLoad,
 }
 
-/// A module's named exports and its separate conditional load proof.
+/// A module's named exports and separate proofs about its evaluation.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ModuleExports {
     /// Immutable after collection so each lookup can borrow the retained name table.
     pub(super) names: Arc<HashMap<String, Export>>,
     pub(super) conditional: ConditionalLoad,
     pub(super) load_events: LoadEvents,
+    /// The module and its runtime loads keep framework receiver uses tracked.
+    pub(super) receivers_tracked: bool,
     /// This module and its static runtime dependencies are proved safe to evaluate.
     pub(super) safe_dependency: bool,
 }
