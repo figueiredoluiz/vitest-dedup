@@ -1,0 +1,11 @@
+{
+  "files": {
+    "neutral.test.ts": { "tasks": 3, "wrapperSites": [], "next": {} },
+    "ordinary.test.ts": { "tasks": 3, "wrapperSites": [], "next": {} },
+    "replaced.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    }
+  }
+}
