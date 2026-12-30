@@ -121,6 +121,7 @@ export const RUST_MODULES = {
   // The framework seam and the Vitest adapter's dialect: every runtime line is exercised by the
   // dialect's own tests and by the extractor reading it.
   'src/framework.rs': 100,
+  'src/framework/presence.rs': 100,
   'src/framework/vitest.rs': 100,
   'src/framework/lifecycle.rs': 100, // Intrinsic meanings: 6/6 lines.
   'src/framework/vitest/titles.rs': 87,
