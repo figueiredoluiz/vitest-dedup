@@ -223,7 +223,7 @@ impl<'s> Module<'s> {
                 ) {
                     return None;
                 }
-                let (mut kind, chain, provenance) = self.registration(node)?;
+                let (mut kind, chain, provenance, inline_fixture) = self.registration(node)?;
                 if self.unreachable(node) {
                     return None;
                 }
@@ -236,7 +236,14 @@ impl<'s> Module<'s> {
                 if !inert {
                     kind = SiteKind::Wrapper(Reach::Tasks);
                 }
-                Some((node, tree.span(node), kind, chain, provenance))
+                Some((
+                    node,
+                    tree.span(node),
+                    kind,
+                    chain,
+                    provenance,
+                    inline_fixture,
+                ))
             })
             .collect()
     }

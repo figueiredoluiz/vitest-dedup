@@ -1,0 +1,136 @@
+//! Outcomes for ordinary and unresolved fixture-builder registrations.
+
+use super::*;
+
+/// Inline fixture calls refuse unproved receivers while preserving the direct duplicate pair.
+#[test]
+fn inline_fixture_registration_requires_a_tracked_receiver() {
+    let uncertain = &[Exclusion::RegisteredElsewhere][..];
+    assert_fixture_receiver_outcomes(&[
+        (
+            "inline--neutral-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/inline--neutral-import.test.ts"
+            ),
+            &[][..],
+        ),
+        (
+            "inline--replacing-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/inline--replacing-import.test.ts"
+            ),
+            uncertain,
+        ),
+        (
+            "inline--neutral-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/inline--neutral-dynamic-import.test.ts"
+            ),
+            uncertain,
+        ),
+        (
+            "inline--replacing-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/inline--replacing-dynamic-import.test.ts"
+            ),
+            uncertain,
+        ),
+    ]);
+}
+
+/// A dynamic import leaves a stored builder unresolved while the static control stays comparable.
+#[test]
+fn stored_sequence_unknown_receiver_reports_incomplete_analysis() {
+    assert_fixture_receiver_outcomes(&[
+        (
+            "sequence--neutral-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--neutral-dynamic-import.test.ts"
+            ),
+            &[Exclusion::RegisteredElsewhere][..],
+        ),
+        (
+            "sequence--neutral-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--neutral-import.test.ts"
+            ),
+            &[][..],
+        ),
+        (
+            "sequence--replacing-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--replacing-dynamic-import.test.ts"
+            ),
+            &[Exclusion::RegisteredElsewhere][..],
+        ),
+    ]);
+}
+
+/// Each owned fixture runs with the same project companions as the collection oracle.
+fn assert_fixture_receiver_outcomes(cases: &[(&str, &str, &[Exclusion])]) {
+    let neutral = include_str!("../../../../fixtures/oracle/stored-builder-routes/neutral.ts");
+    let replace =
+        include_str!("../../../../fixtures/oracle/stored-builder-routes/replace-extend.ts");
+    for &(name, source, expected) in cases {
+        let corpus = corpora(
+            &[
+                ("neutral.ts", neutral),
+                ("replace-extend.ts", replace),
+                (name, source),
+            ],
+            &[name],
+        )
+        .remove(0);
+        assert_eq!(corpus.tests.len(), 3, "{name}");
+        assert_fixture_builder_outcome(corpus, name, expected, ["direct left", "direct right"]);
+    }
+}
+
+/// An empty stored builder has an ordinary callback, including its effects on sibling tests.
+#[test]
+fn stored_sequence_empty_builder_preserves_independent_duplicates() {
+    for (name, source, count, order_dependent, pair) in [
+        (
+            "sequence--control.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--control.test.ts"
+            ),
+            3,
+            0,
+            ["direct left", "direct right"],
+        ),
+        (
+            "shared-state.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-sequence-registration/shared-state.test.ts"
+            ),
+            5,
+            2,
+            ["independent left", "independent right"],
+        ),
+    ] {
+        let corpus = corpora(&[(name, source)], &[name]).remove(0);
+        let excluded = vec![Exclusion::OrderDependentState; order_dependent];
+        assert_eq!(corpus.tests.len(), count, "{name}");
+        assert_fixture_builder_outcome(corpus, name, &excluded, pair);
+    }
+}
+
+/// Pin the fixture-builder exclusions and exact independent duplicate.
+fn assert_fixture_builder_outcome(
+    corpus: FileCorpus,
+    name: &str,
+    expected: &[Exclusion],
+    pair: [&str; 2],
+) {
+    let excluded: Vec<_> = corpus
+        .tests
+        .iter()
+        .filter_map(|case| case.exclusion)
+        .collect();
+    assert_eq!(excluded, expected, "{name}");
+    let findings = findings_in(corpus, name);
+    assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+    assert_eq!(findings[0].rule, Rule::DuplicateTest);
+    assert_eq!(findings[0].titles, pair);
+}

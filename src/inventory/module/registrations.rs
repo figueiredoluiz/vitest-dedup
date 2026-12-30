@@ -180,7 +180,7 @@ impl<'s> Module<'s> {
         let tree = self.tree;
         found
             .iter()
-            .filter(|(_, _, kind, chain, _)| {
+            .filter(|(_, _, kind, chain, ..)| {
                 *kind == SiteKind::Registers(Registers::Suite)
                     && !chain.iter().any(|step| {
                         matches!(
