@@ -2,6 +2,48 @@
 
 use super::*;
 
+/// A dynamic import leaves a stored builder unresolved while the static control stays comparable.
+#[test]
+fn stored_sequence_unknown_receiver_reports_incomplete_analysis() {
+    let neutral = include_str!("../../../../fixtures/oracle/stored-builder-routes/neutral.ts");
+    let replace =
+        include_str!("../../../../fixtures/oracle/stored-builder-routes/replace-extend.ts");
+    for (name, source, expected) in [
+        (
+            "sequence--neutral-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--neutral-dynamic-import.test.ts"
+            ),
+            &[Exclusion::RegisteredElsewhere][..],
+        ),
+        (
+            "sequence--neutral-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--neutral-import.test.ts"
+            ),
+            &[][..],
+        ),
+        (
+            "sequence--replacing-dynamic-import.test.ts",
+            include_str!(
+                "../../../../fixtures/oracle/stored-builder-routes/sequence--replacing-dynamic-import.test.ts"
+            ),
+            &[Exclusion::RegisteredElsewhere][..],
+        ),
+    ] {
+        let corpus = corpora(
+            &[
+                ("neutral.ts", neutral),
+                ("replace-extend.ts", replace),
+                (name, source),
+            ],
+            &[name],
+        )
+        .remove(0);
+        assert_stored_sequence_outcome(corpus, name, 3, expected, ["direct left", "direct right"]);
+    }
+}
+
 /// An empty stored builder has an ordinary callback, including its effects on sibling tests.
 #[test]
 fn stored_sequence_empty_builder_preserves_independent_duplicates() {
@@ -26,22 +68,30 @@ fn stored_sequence_empty_builder_preserves_independent_duplicates() {
         ),
     ] {
         let corpus = corpora(&[(name, source)], &[name]).remove(0);
-        assert_eq!(corpus.tests.len(), count, "{name}");
-        let excluded: Vec<_> = corpus
-            .tests
-            .iter()
-            .filter_map(|case| case.exclusion)
-            .collect();
-        assert_eq!(
-            excluded,
-            vec![Exclusion::OrderDependentState; order_dependent],
-            "{name}"
-        );
-        let findings = findings_in(corpus, name);
-        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
-        assert_eq!(findings[0].rule, Rule::DuplicateTest);
-        assert_eq!(findings[0].titles, pair);
+        let excluded = vec![Exclusion::OrderDependentState; order_dependent];
+        assert_stored_sequence_outcome(corpus, name, count, &excluded, pair);
     }
+}
+
+/// A stored-builder outcome pins the inventory, exact exclusions and independent duplicate.
+fn assert_stored_sequence_outcome(
+    corpus: FileCorpus,
+    name: &str,
+    count: usize,
+    expected: &[Exclusion],
+    pair: [&str; 2],
+) {
+    assert_eq!(corpus.tests.len(), count, "{name}");
+    let excluded: Vec<_> = corpus
+        .tests
+        .iter()
+        .filter_map(|case| case.exclusion)
+        .collect();
+    assert_eq!(excluded, expected, "{name}");
+    let findings = findings_in(corpus, name);
+    assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+    assert_eq!(findings[0].rule, Rule::DuplicateTest);
+    assert_eq!(findings[0].titles, pair);
 }
 
 /// A configured fixture retains the opaque scope effect of its selected builder.

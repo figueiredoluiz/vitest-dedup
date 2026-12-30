@@ -43,22 +43,22 @@
     "stored-builder-global-alias.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "stored-builder-global-getter.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "stored-builder-global-stub.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "stored-builder-mock-method.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "stored-builder-stub-alias-export.test.ts": {
       "tasks": 2,
@@ -83,12 +83,12 @@
     "stored-builder-stub-reexport.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     },
     "stored-builder-stub-star-reexport.test.ts": {
       "tasks": 2,
       "wrapperSites": [],
-      "next": {}
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
     }
   },
   "knownTitles": [

@@ -18,7 +18,9 @@ impl<'s> Module<'s> {
             let opaque = !self.receivers_tracked();
             if opaque {
                 if depth == 0 {
-                    break;
+                    // Root reads may still register tests during collection.
+                    self.demoted.insert(symbol);
+                    continue;
                 }
                 // A loaded module's builder whose receiver may be replaced is opaque: each call,
                 // on load or by an importer, may register tests. Its calls are still scanned, so

@@ -2,6 +2,48 @@
 
 use super::*;
 
+/// Each unknown stored builder reports its collection-time reads through the existing escape path.
+#[test]
+fn opaque_stored_sequence_builders_report_collection_reads() {
+    for (use_held, expected) in [
+        ("typeof held;", &["held", "other"][..]),
+        ("type Held = typeof held;", &["other"][..]),
+        (
+            "test('deferred', () => held('inner', () => {}));",
+            &["other"][..],
+        ),
+        (
+            "unknown(() => held('inner', () => {}));",
+            &["held", "other"][..],
+        ),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'vitest'; await import('./neutral'); \
+             const held = (0, test.extend({{}})); const other = (null, test.extend({{}})); \
+             {use_held} other('second builder', () => {{}}); test('retained', () => {{}});"
+        );
+        let (found, parsed) = inventory_with_tree(
+            &source,
+            &[("neutral.ts", "export const neutral = 1")],
+            false,
+        );
+        assert_eq!(parsed.parse_errors, 0, "{use_held}");
+        let escaped: Vec<_> = found
+            .escapes
+            .iter()
+            .map(|escape| escape.text.as_str())
+            .collect();
+        assert_eq!(escaped, expected, "{use_held}");
+        assert!(
+            found
+                .sites
+                .iter()
+                .any(|site| site.title.as_deref() == Some("retained")),
+            "{use_held}"
+        );
+    }
+}
+
 /// Count builder registrations while protecting the independently registered control.
 fn stored_calls(expression: &str) -> usize {
     stored_calls_with_globals(expression, false)
