@@ -12,7 +12,7 @@ impl<'s> Module<'s> {
         {
             found.retain(|(node, _, _, _, _, inline_fixture)| {
                 if *inline_fixture {
-                    escapes.push(self.escape(*node));
+                    escapes.push(self.escape(*node, true));
                 }
                 !inline_fixture
             });
@@ -226,7 +226,7 @@ impl<'s> Module<'s> {
                     | ValueRole::UnaryOperand
             );
             if escaped && !self.accounted_sequence_read(read, calls, default_wrapper) {
-                escapes.push(self.escape(current));
+                escapes.push(self.escape(current, false));
             }
         }
         self.collect_demoted_escapes(calls, &mut escapes);
@@ -286,20 +286,19 @@ impl<'s> Module<'s> {
                 && !matches!(self.registration_read_use(read).1, ValueRole::Exported)
                 && !self.runs_at_runtime(read, &tasks, &functions)
             {
-                escapes.push(self.escape(read));
+                escapes.push(self.escape(read, false));
             }
         }
     }
 
-    /// The read at `node`, as an escape: where it is and its text, cut to 80 characters.
-    fn escape(&self, node: NodeId) -> Escape {
+    /// Record the location and text of an escape, preserving the node of a call site.
+    fn escape(&self, node: NodeId, is_registration: bool) -> Escape {
         let span = self.tree.span(node);
+        let text = &self.source[span.start as usize..span.end as usize];
         Escape {
             offset: span.start,
-            text: self.source[span.start as usize..span.end as usize]
-                .chars()
-                .take(80)
-                .collect(),
+            text: text.chars().take(80).collect(),
+            registration: is_registration.then_some(node),
         }
     }
 

@@ -130,6 +130,18 @@ const INLINE_BUILDER_ROUTES = new Set([
   'neutral-import', 'neutral-dynamic-import', 'replacing-import', 'replacing-dynamic-import',
 ])
 
+const INLINE_LOOP_REGISTRATIONS = `for (let i = 0; i < 0; i++) {
+  test.extend({})('empty loop', () => expect(1).toBe(1))
+}
+
+for (let i = 0; i < 1; i++) {
+  test.extend({})('positive loop', () => expect(1).toBe(1))
+}
+
+for (let i = 0; i < Math.max(1, 2); i++) {
+  test.extend({})('unproved loop', () => expect(1).toBe(1))
+}`
+
 /** Builder statements for the stored forms and the inline form on project import routes. */
 function builderForms(route) {
   const stored = Object.entries(CAPTURES).map(([form, capture]) =>
@@ -137,6 +149,7 @@ function builderForms(route) {
   if (INLINE_BUILDER_ROUTES.has(route)) {
     stored.push(['inline', "test.extend({})('inline', () => expect(1).toBe(1))"])
   }
+  if (route === 'replacing-import') stored.push(['inline-loops', INLINE_LOOP_REGISTRATIONS])
   return stored
 }
 

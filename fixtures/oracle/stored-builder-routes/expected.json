@@ -4,6 +4,11 @@
     "sequence--spy-on.test.ts"
   ],
   "files": {
+    "inline-loops--replacing-import.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
     "inline--neutral-import.test.ts": {
       "tasks": 3,
       "wrapperSites": [],

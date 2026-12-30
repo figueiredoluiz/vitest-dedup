@@ -38,6 +38,44 @@ fn inline_fixture_registration_requires_a_tracked_receiver() {
     ]);
 }
 
+/// Only the inline calls with a positive or unproved loop population are unresolved.
+#[test]
+fn inline_fixture_escapes_keep_registration_population() {
+    let name = "inline-loops--replacing-import.test.ts";
+    let source = include_str!(
+        "../../../../fixtures/oracle/stored-builder-routes/inline-loops--replacing-import.test.ts"
+    );
+    let replace =
+        include_str!("../../../../fixtures/oracle/stored-builder-routes/replace-extend.ts");
+    let corpus = corpora(&[("replace-extend.ts", replace), (name, source)], &[name]).remove(0);
+    let unresolved: Vec<_> = corpus
+        .tests
+        .iter()
+        .filter(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere))
+        .map(|case| case.span.start_byte as usize)
+        .collect();
+    let expected = [
+        "test.extend({})('positive loop'",
+        "test.extend({})('unproved loop'",
+    ]
+    .map(|anchor| {
+        source
+            .find(anchor)
+            .expect("fixture has both inline controls")
+    });
+    assert_eq!(
+        unresolved, expected,
+        "only nonempty or unproved calls remain"
+    );
+    assert_eq!(corpus.tests.len(), 4);
+    assert_fixture_builder_outcome(
+        corpus,
+        name,
+        &[Exclusion::RegisteredElsewhere; 2],
+        ["direct left", "direct right"],
+    );
+}
+
 /// A dynamic import leaves a stored builder unresolved while the static control stays comparable.
 #[test]
 fn stored_sequence_unknown_receiver_reports_incomplete_analysis() {

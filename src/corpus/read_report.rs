@@ -32,31 +32,29 @@ fn append_placeholders(
     cases: &mut case_reader::Cases,
 ) {
     let found = &reader.file.found;
-    let admitted = &reader.file.admitted;
-    let expanded = &reader.file.expanded;
     let case_reader::Cases {
         tests, benchmarks, ..
     } = cases;
-    let benchmarks = *benchmarks;
-    // What a wrapper call, a module load or an escaped registration function registers is spelled
-    // in another module: one excluded case per site, since how many tests it is is not known.
-    let wrappers: Vec<_> = found
-        .sites
+    let mut may_register = |node| {
+        populations.registration(&reader.file.structure, normalizer, node)
+            != normal::Population::Known(0)
+    };
+    // An opaque registration contributes one placeholder unless its site is proved empty.
+    let wrappers = found.sites.iter().filter(|site| {
+        site.kind == SiteKind::Wrapper(Reach::Tasks)
+            && !reader.file.admitted.contains(&site.node)
+            && !reader.file.expanded.templates.contains(&site.node)
+    });
+    let escapes = found
+        .escapes
         .iter()
-        .filter(|site| {
-            site.kind == SiteKind::Wrapper(Reach::Tasks)
-                && !admitted.contains(&site.node)
-                && !expanded.templates.contains(&site.node)
-                && populations.registration(&reader.file.structure, normalizer, site.node)
-                    != normal::Population::Known(0)
-        })
-        .map(|site| site.position)
-        .collect();
+        .map(|escape| (escape.offset, escape.registration));
     let elsewhere = wrappers
-        .into_iter()
-        .chain(found.loads.iter().copied())
-        .chain(found.escapes.iter().map(|escape| escape.offset));
-    for start in elsewhere {
+        .map(|site| (site.position, Some(site.node)))
+        .chain(found.loads.iter().map(|&offset| (offset, None)))
+        .chain(escapes)
+        .filter(|&(_, node)| node.is_none_or(&mut may_register));
+    for (start, _) in elsewhere {
         tests.push(unkeyed_case(
             super::at_span(reader.lines, reader.module.source, start, start),
             None,
@@ -67,11 +65,9 @@ fn append_placeholders(
     for site in found
         .sites
         .iter()
-        .filter(|site| !benchmarks && site.kind == SiteKind::Registers(Registers::Bench))
+        .filter(|site| !*benchmarks && site.kind == SiteKind::Registers(Registers::Bench))
     {
-        if populations.registration(&reader.file.structure, normalizer, site.node)
-            == normal::Population::Known(0)
-        {
+        if !may_register(site.node) {
             continue;
         }
         tests.push(reader.unkeyed(site, Some(Exclusion::Benchmark)));
