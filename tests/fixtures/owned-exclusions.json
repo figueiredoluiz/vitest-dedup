@@ -1,5 +1,9 @@
 {
   "files": {
+    "oracle/stored-builder-routes/inline-loops--replacing-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 2 },
+    "oracle/stored-builder-routes/inline--neutral-dynamic-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/stored-builder-routes/inline--replacing-dynamic-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/stored-builder-routes/inline--replacing-import.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/caller-lifecycle-complete/mock-sibling-first.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 4 },
     "oracle/caller-lifecycle-complete/test-local-mock-unknown-hook.test.ts": { "reason": "registered-elsewhere", "otherReasons": ["helper-effects-unproved"], "testsExcluded": 2 },
     "oracle/caller-lifecycle-complete/named-helper-hook.test.ts": { "reason": "registered-inside-function", "otherReasons": ["helper-effects-unproved", "registered-elsewhere"], "testsExcluded": 4 },

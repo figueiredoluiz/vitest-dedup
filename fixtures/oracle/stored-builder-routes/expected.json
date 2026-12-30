@@ -4,6 +4,33 @@
     "sequence--spy-on.test.ts"
   ],
   "files": {
+    "inline-loops--replacing-import.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
+    "inline--neutral-import.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {}
+    },
+    "inline--replacing-import.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "inline--neutral-dynamic-import.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": {},
+      "nextToday": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 },
+      "waitsOn": "proving dynamic project imports preserve the fixture receiver"
+    },
+    "inline--replacing-dynamic-import.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
     "plain--after-call.test.ts": {
       "tasks": 3,
       "wrapperSites": [],
@@ -716,6 +743,13 @@
     }
   },
   "knownSites": [
+    {
+      "path": "inline--neutral-dynamic-import.test.ts",
+      "kind": "missing-site",
+      "item": "test@6",
+      "reason": "A dynamic import leaves the inline fixture receiver unproved.",
+      "waitsOn": "proving dynamic project imports preserve the fixture receiver"
+    },
     {
       "path": "plain--after-call.test.ts",
       "kind": "missing-site",

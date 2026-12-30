@@ -11,6 +11,7 @@ mod controls;
 mod derived;
 mod eval;
 mod factories;
+mod fixture_builders;
 mod hooks;
 mod nested;
 mod refusals;

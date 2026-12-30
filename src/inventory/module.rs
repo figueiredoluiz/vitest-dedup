@@ -347,8 +347,8 @@ struct InventoryFacts {
     unreadable_fixture: bool,
 }
 
-/// A registering call: node, span, kind, chain and provenance.
-type Found = (NodeId, Span, SiteKind, Vec<String>, Provenance);
+/// A registering call: node, span, kind, chain, provenance, and inline fixture use.
+type Found = (NodeId, Span, SiteKind, Vec<String>, Provenance, bool);
 
 /// A declarator, its binding pattern and its initializer.
 type InitializedDeclarator = (NodeId, NodeId, NodeId);

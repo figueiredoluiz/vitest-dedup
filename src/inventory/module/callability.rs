@@ -217,14 +217,18 @@ impl<'s> Module<'s> {
         self.resolve(callee)?.member
     }
 
-    /// What this call registers, reading a recorded invocation or resolving its callee.
-    pub(super) fn registration(&self, call: NodeId) -> Option<(SiteKind, Vec<String>, Provenance)> {
+    /// The call's registration, including whether it invokes an inline fixture builder.
+    pub(super) fn registration(
+        &self,
+        call: NodeId,
+    ) -> Option<(SiteKind, Vec<String>, Provenance, bool)> {
         let link = callee_link(self.tree, call)?;
         if self.stored_test_calls.contains(&call) {
             return Some((
                 SiteKind::Registers(Registers::Test),
                 Vec::new(),
                 Provenance::Direct,
+                false,
             ));
         }
         if self.direct_task_calls.contains(&call)
@@ -234,10 +238,16 @@ impl<'s> Module<'s> {
                 SiteKind::Wrapper(Reach::Tasks),
                 Vec::new(),
                 Provenance::Wrapper,
+                false,
             ));
         }
         if let Some((_, provenance)) = self.pure_sequence_test(call, link.input) {
-            return Some((SiteKind::Registers(Registers::Test), Vec::new(), provenance));
+            return Some((
+                SiteKind::Registers(Registers::Test),
+                Vec::new(),
+                provenance,
+                false,
+            ));
         }
         let resolved = self.resolve(link.input)?;
         let kind = resolved.registration?;
@@ -248,7 +258,17 @@ impl<'s> Module<'s> {
                 Step::Call => "()".to_owned(),
             })
             .collect();
-        Some((kind, chain, resolved.provenance))
+        let inline_fixture = self.applied_fixture_extension(&resolved);
+        Some((kind, chain, resolved.provenance, inline_fixture))
+    }
+
+    /// A fixture extension already applied in this resolved callee's chain.
+    fn applied_fixture_extension(&self, callee: &ResolvedCallee<'s>) -> bool {
+        callee.registration == Some(SiteKind::Registers(Registers::Test))
+            && callee.steps.windows(2).any(|steps| {
+                matches!(steps, [Step::Member(member), Step::Call]
+                    if self.setting.dialect.chain_member(member) == Some(Chain::FixtureExtension))
+            })
     }
 
     /// A literal prefix preserves the proved bare test binding at an immediate call.

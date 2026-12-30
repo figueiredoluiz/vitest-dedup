@@ -3,12 +3,31 @@
 use super::*;
 
 impl<'s> Module<'s> {
+    /// Record reachable inline builder calls whose receiver can no longer be proved.
+    fn demote_inline_fixture_calls(&mut self, found: &mut Vec<Found>, root: bool) -> Vec<Escape> {
+        let mut escapes = Vec::new();
+        if root
+            && found.iter().any(|(.., inline_fixture)| *inline_fixture)
+            && !self.receivers_tracked()
+        {
+            found.retain(|(node, _, _, _, _, inline_fixture)| {
+                if *inline_fixture {
+                    escapes.push(self.escape(*node, true));
+                }
+                !inline_fixture
+            });
+        }
+        escapes
+    }
+
     /// Carry the same scan to both output readers, retaining their original order.
     pub(super) fn site_outputs(
-        &self,
-        found: Vec<Found>,
+        &mut self,
+        mut found: Vec<Found>,
         exports: &HashMap<String, Export>,
+        root: bool,
     ) -> SiteOutputs {
+        let inline_escapes = self.demote_inline_fixture_calls(&mut found, root);
         let calls: HashMap<NodeId, SiteKind> = found
             .iter()
             .map(|(node, _, kind, ..)| (*node, *kind))
@@ -16,26 +35,13 @@ impl<'s> Module<'s> {
         let escapes = self.escapes(
             &calls,
             matches!(exports.get("default"), Some(Export::Wrapper(_))),
+            inline_escapes,
         );
         let sites = found
             .into_iter()
-            .map(|(node, span, kind, chain, provenance)| {
+            .map(|(node, span, kind, chain, provenance, _)| {
                 let callee = self.callee(node);
-                let selected = (kind == SiteKind::Registers(Registers::Test))
-                    .then(|| self.pure_sequence_test(node, callee))
-                    .flatten()
-                    .map(|(selected, _)| selected);
-                let (position, from) = if let Some(selected) = selected {
-                    let from = self.tree.span(selected).start;
-                    let position = self
-                        .tree
-                        .call_arguments_start(self.source, node)
-                        .unwrap_or(from);
-                    (position, from)
-                } else {
-                    let position = self.v8_position(node, callee);
-                    (position, self.mapped_from(callee).unwrap_or(position))
-                };
+                let (position, from) = self.site_positions(node, callee, kind);
                 Site {
                     node,
                     span,
@@ -51,6 +57,24 @@ impl<'s> Module<'s> {
             })
             .collect();
         SiteOutputs { sites, escapes }
+    }
+
+    /// Return the observed call position and the source anchor reported for this registration.
+    fn site_positions(&self, call: NodeId, callee: NodeId, kind: SiteKind) -> (u32, u32) {
+        if let Some((selected, _)) = (kind == SiteKind::Registers(Registers::Test))
+            .then(|| self.pure_sequence_test(call, callee))
+            .flatten()
+        {
+            let from = self.tree.span(selected).start;
+            let position = self
+                .tree
+                .call_arguments_start(self.source, call)
+                .unwrap_or(from);
+            (position, from)
+        } else {
+            let position = self.v8_position(call, callee);
+            (position, self.mapped_from(callee).unwrap_or(position))
+        }
     }
 
     /// Finish the caller-visible inventory with recorded proof state and rule-facing outputs.
@@ -182,9 +206,13 @@ impl<'s> Module<'s> {
     }
 
     /// Registration functions read as values rather than called.
-    fn escapes(&self, calls: &HashMap<NodeId, SiteKind>, default_wrapper: bool) -> Vec<Escape> {
+    fn escapes(
+        &self,
+        calls: &HashMap<NodeId, SiteKind>,
+        default_wrapper: bool,
+        mut escapes: Vec<Escape>,
+    ) -> Vec<Escape> {
         let sequence_reads = self.sequence_registration_reads(calls);
-        let mut escapes = Vec::new();
         for read in self.registration_reads() {
             if sequence_reads.contains(&read) {
                 continue;
@@ -198,7 +226,7 @@ impl<'s> Module<'s> {
                     | ValueRole::UnaryOperand
             );
             if escaped && !self.accounted_sequence_read(read, calls, default_wrapper) {
-                escapes.push(self.escape(current));
+                escapes.push(self.escape(current, false));
             }
         }
         self.collect_demoted_escapes(calls, &mut escapes);
@@ -258,20 +286,19 @@ impl<'s> Module<'s> {
                 && !matches!(self.registration_read_use(read).1, ValueRole::Exported)
                 && !self.runs_at_runtime(read, &tasks, &functions)
             {
-                escapes.push(self.escape(read));
+                escapes.push(self.escape(read, false));
             }
         }
     }
 
-    /// The read at `node`, as an escape: where it is and its text, cut to 80 characters.
-    fn escape(&self, node: NodeId) -> Escape {
+    /// Record the location and text of an escape, preserving the node of a call site.
+    fn escape(&self, node: NodeId, is_registration: bool) -> Escape {
         let span = self.tree.span(node);
+        let text = &self.source[span.start as usize..span.end as usize];
         Escape {
             offset: span.start,
-            text: self.source[span.start as usize..span.end as usize]
-                .chars()
-                .take(80)
-                .collect(),
+            text: text.chars().take(80).collect(),
+            registration: is_registration.then_some(node),
         }
     }
 

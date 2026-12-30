@@ -36,7 +36,7 @@ pub(in crate::inventory) fn analyse(
     };
     let proof = module.dependency_proof(&lookup, &mut recorded, &mocks);
     let loads = module.collection_loads(&mut lookup, &recorded.load_events, &proof);
-    let outputs = module.site_outputs(found, &recorded.names);
+    let outputs = module.site_outputs(found, &recorded.names, depth == 0);
     let unreadable_fixture_exports = module.unreadable_fixture_exports();
     let direct_unreadable_fixture = module.unreadable_fixture();
     let unreadable_fixture = direct_unreadable_fixture || module.imported_unreadable_fixture;

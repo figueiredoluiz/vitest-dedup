@@ -8,9 +8,9 @@
 // judges each file against `fixtures/oracle/loop-routes/expected.json`: Vitest's count and the
 // analyzer's either agree or the analyzer refuses the file.
 //
-// The stored-builder case holds a fixture builder in a `const` and registers through it beside a
-// direct duplicate pair. Target routes replace `test.extend` before the capture, so Vitest
-// collects only the pair; neighbour routes write nearby and leave the captured builder intact.
+// The stored-builder case registers through a fixture builder beside a direct duplicate pair.
+// Target routes replace `test.extend` before the builder is obtained, so Vitest collects only
+// the pair; neighbour routes leave the builder intact. Project import routes also test inline use.
 //
 // Usage: node scripts/dev/route-variants.mjs [--registration | --stored-builder] [out-dir].
 // Without a flag it rewrites the loop case.
@@ -126,6 +126,33 @@ export const STORED_BUILDER_CASE_DIR = 'fixtures/oracle/stored-builder-routes'
 /** The two capture forms: the sequence admission and the plain fixture-extension origin. */
 const CAPTURES = { sequence: '(0, test.extend({}))', plain: 'test.extend({})' }
 
+const INLINE_BUILDER_ROUTES = new Set([
+  'neutral-import', 'neutral-dynamic-import', 'replacing-import', 'replacing-dynamic-import',
+])
+
+const INLINE_LOOP_REGISTRATIONS = `for (let i = 0; i < 0; i++) {
+  test.extend({})('empty loop', () => expect(1).toBe(1))
+}
+
+for (let i = 0; i < 1; i++) {
+  test.extend({})('positive loop', () => expect(1).toBe(1))
+}
+
+for (let i = 0; i < Math.max(1, 2); i++) {
+  test.extend({})('unproved loop', () => expect(1).toBe(1))
+}`
+
+/** Builder statements for the stored forms and the inline form on project import routes. */
+function builderForms(route) {
+  const stored = Object.entries(CAPTURES).map(([form, capture]) =>
+    [form, `const run = ${capture}\nrun('stored', () => expect(1).toBe(1))`])
+  if (INLINE_BUILDER_ROUTES.has(route)) {
+    stored.push(['inline', "test.extend({})('inline', () => expect(1).toBe(1))"])
+  }
+  if (route === 'replacing-import') stored.push(['inline-loops', INLINE_LOOP_REGISTRATIONS])
+  return stored
+}
+
 const NOOP_BUILDER = '() => () => {}'
 
 /**
@@ -191,14 +218,14 @@ const BUILDER_ROUTES = {
   'object-spy': { kind: 'neighbour', imports: "import { vi } from 'vitest'", before: "const other = { run() {} }\nvi.spyOn(other, 'run')" },
 }
 
-/** Each builder route through each capture form, with a direct duplicate pair in every file. */
+/** Each builder route through its applicable forms, with a direct duplicate pair in every file. */
 export function storedBuilderVariants() {
   const files = {}
   for (const [route, { kind, imports, before, after }] of Object.entries(BUILDER_ROUTES)) {
-    for (const [form, capture] of Object.entries(CAPTURES)) {
+    for (const [form, registration] of builderForms(route)) {
       const statements = [
         before,
-        `const run = ${capture}\nrun('stored', () => expect(1).toBe(1))`,
+        registration,
         after,
         "test('direct left', () => expect(2).toBe(2))\ntest('direct right', () => expect(2).toBe(2))",
       ].filter(Boolean)
@@ -213,7 +240,7 @@ export function storedBuilderVariants() {
 /** The route kind of each stored-builder variant file. */
 export function storedBuilderKinds() {
   return Object.fromEntries(Object.entries(BUILDER_ROUTES).flatMap(([route, { kind }]) =>
-    Object.keys(CAPTURES).map((form) => [`${form}--${route}.test.ts`, kind])))
+    builderForms(route).map(([form]) => [`${form}--${route}.test.ts`, kind])))
 }
 
 /** Rewrites the variant files under `out`, leaving `expected.json` and any other file alone. */

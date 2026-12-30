@@ -111,13 +111,15 @@ pub struct Site {
     pub labels: Vec<Label>,
 }
 
-/// A registration function read as a value rather than called.
+/// A registration value or call whose behavior cannot be proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Escape {
     /// Where the value is read.
     pub offset: u32,
     /// The expression reading it, cut to 80 characters.
     pub text: String,
+    /// The call node when the escape represents a registration site.
+    pub registration: Option<NodeId>,
 }
 
 /// A module-top-level statement calling a mock member the framework does not hoist
@@ -170,7 +172,7 @@ pub struct Inventory {
     pub sites: Vec<Site>,
     /// Imports of project modules that may register while they load, by where the import starts.
     pub loads: Vec<u32>,
-    /// Registration functions read as values.
+    /// Registration values and calls whose behavior cannot be proved.
     pub escapes: Vec<Escape>,
     /// Nodes whose value is a registration function (`test.extend({...})`, `describe`), so the
     /// normal form can tell building one from creating an object.
