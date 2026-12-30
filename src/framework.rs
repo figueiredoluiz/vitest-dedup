@@ -192,11 +192,14 @@ impl Formatting {
     }
 }
 
+/// Typed named fields available to row-title rendering.
+pub type TitleFields = std::collections::HashMap<String, TitleValue>;
+
 /// Typed row-title rendering, with unknown cells retained independently of undefined.
 pub type RenderValues = fn(
     &str,
     &[Option<TitleValue>],
-    Option<&std::collections::HashMap<String, TitleValue>>,
+    Option<&TitleFields>,
     usize,
     TitleMode,
     Formatting,
