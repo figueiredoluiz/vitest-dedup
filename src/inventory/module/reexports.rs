@@ -97,7 +97,7 @@ struct NamedReexports<'s, 'names> {
 impl<'s> Module<'s> {
     /// Forward named exports after existing type erasure and runtime link decisions.
     pub(super) fn collect_named_reexports(
-        &self,
+        &mut self,
         statement: NodeId,
         source: &str,
         state: &mut ExportTable,
@@ -125,7 +125,7 @@ impl<'s> Module<'s> {
             }
             return;
         }
-        let Some(theirs) = self.linked.get(&statement).cloned().flatten() else {
+        let Some(theirs) = self.linked.remove(&statement).flatten() else {
             return;
         };
         if theirs.admitted {
@@ -171,7 +171,7 @@ impl<'s> Module<'s> {
 
     /// Resolve a namespace re-export or add the recorded stars in declaration order.
     pub(super) fn collect_star_export(
-        &self,
+        &mut self,
         statement: NodeId,
         lookup: &mut ExportLookup<'_>,
         state: &mut ExportTable,
@@ -195,8 +195,8 @@ impl<'s> Module<'s> {
         self.merge_star_names(statement, source, state);
     }
 
-    /// The registering names of an ordinary star; only admitted edges contribute load facts.
-    fn merge_star_names(&self, statement: NodeId, source: &str, state: &mut ExportTable) {
+    /// Consume the registering names of an ordinary star. Only admitted edges contribute load facts.
+    fn merge_star_names(&mut self, statement: NodeId, source: &str, state: &mut ExportTable) {
         let dialect = self.setting.dialect;
         if let Some(module) = dialect.api_modules.iter().copied().find(|m| *m == source) {
             // Preserve last-write precedence if a custom dialect repeats a registration name.
@@ -218,14 +218,14 @@ impl<'s> Module<'s> {
             return;
         }
 
-        let link = self.linked.get(&statement).and_then(Option::as_ref);
-        if let Some(proof) = link.filter(|proof| proof.admitted) {
+        let link = self.linked.remove(&statement).flatten();
+        if let Some(proof) = link.as_ref().filter(|proof| proof.admitted) {
             state.record_load(statement, &proof.load_events);
             // Providers behind an unproved star edge stay uncounted.
             state.conditional.absorb(&proof.conditional);
         }
         // An unresolved ordinary star still occupies its position in the merge order.
-        state.add_star(link.into_iter().flat_map(|proof| {
+        state.add_star(link.iter().flat_map(|proof| {
             proof
                 .names
                 .iter()

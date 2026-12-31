@@ -114,7 +114,6 @@ enum RegistrationBinding {
 }
 
 /// A followed static link's export summary and what its resolution proved about the edge.
-#[derive(Clone)]
 struct Linked {
     /// Shared with the export summary and repeated links to the same module.
     names: Arc<HashMap<String, Export>>,
