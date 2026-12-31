@@ -190,7 +190,8 @@ pass, three passes (192 attempts total), and 8 MiB of imported source per root i
 retried only when it stopped at the attempt limit, added a fully proved module to the cache, and
 encountered no unreadable import, path-confinement refusal or refused package manifest. Completed
 cached proofs can be reused without spending that work again; incomplete ancestor proofs are never
-reused. The source-byte budget is shared by every pass rather than reset by a retry. Reaching a
+reused. The source-byte budget is shared by every pass rather than reset by a retry. The active
+module analyses share a separate 8 MiB estimate for retained static-link summaries. Reaching a
 final limit stops further import analysis for that inventory, excludes the affected file's tests
 from comparison, and marks the run incomplete, including when the file has no visible local tests.
 Independent files remain analyzable. These limits produce `helper-export-unreadable` diagnostics

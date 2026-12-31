@@ -2,8 +2,9 @@
 
 use super::{ExportAnalysis, RefusalSnapshot, ResolvedImport};
 use crate::inventory::{
-    CycleContext, CyclicExports, Formatting, ImportLimit, ImportLimitKind, ModuleExports, Modules,
-    Setting, MAX_DEPTH, MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, UNREAD_IMPORTS,
+    CycleContext, CyclicExports, Formatting, ImportLimit, ImportLimitKind, ImportWork,
+    ModuleExports, Modules, ProjectImports, Setting, SourceLimitEdge, MAX_DEPTH,
+    MAX_IMPORT_ANALYSES, MAX_IMPORT_RETAINED_BYTES, MAX_LINKED_SUMMARY_BYTES, UNREAD_IMPORTS,
 };
 use crate::memory::HeapBytes;
 use std::collections::HashSet;
@@ -23,6 +24,30 @@ struct ExportAttempt<'a> {
 enum ImportStop {
     ActiveCycle,
     Refused,
+}
+
+impl ProjectImports {
+    /// Remember the resolution and any source-limit cut on a sole project lookup.
+    pub(super) fn record_resolution(
+        &mut self,
+        resolved: Option<PathBuf>,
+        specifier: &str,
+        work: &ImportWork,
+    ) {
+        self.sole_source_limit = if self.seen {
+            None
+        } else {
+            resolved
+                .as_ref()
+                .filter(|path| work.source_limit_refusals.contains(*path))
+                .map(|dependency| SourceLimitEdge {
+                    specifier: specifier.to_owned(),
+                    dependency: dependency.clone(),
+                })
+        };
+        self.last_resolved = resolved;
+        self.seen = true;
+    }
 }
 
 impl CycleContext {
@@ -66,6 +91,20 @@ impl CyclicExports {
 }
 
 impl Modules {
+    /// Charge a resolved link against the allowance shared by active analysis frames.
+    pub(in crate::inventory) fn reserve_linked_summary(
+        &mut self,
+        import: ResolvedImport<'_>,
+        bytes: usize,
+    ) -> bool {
+        if bytes > MAX_LINKED_SUMMARY_BYTES - self.work.linked_summary_bytes {
+            self.refuse(ImportLimitKind::LinkedSummaryBytes, import);
+            return false;
+        }
+        self.work.linked_summary_bytes += bytes;
+        true
+    }
+
     /// Registering exports, or a direct active-cycle cut before this request read any source.
     pub(in crate::inventory) fn exports(
         &mut self,

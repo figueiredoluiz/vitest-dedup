@@ -2,6 +2,7 @@
 
 use super::{ConditionalLoad, Reach};
 use crate::framework::Registers;
+use crate::memory::HeapBytes;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,12 +36,40 @@ pub enum Export {
 pub(super) struct ModuleExports {
     /// Immutable after collection so each lookup can borrow the retained name table.
     pub(super) names: Arc<HashMap<String, Export>>,
+    names_bytes: usize,
     pub(super) conditional: ConditionalLoad,
     pub(super) load_events: LoadEvents,
     /// The module and its runtime loads keep framework receiver uses tracked.
     pub(super) receivers_tracked: bool,
     /// This module and its static runtime dependencies are proved safe to evaluate.
     pub(super) safe_dependency: bool,
+}
+
+impl ModuleExports {
+    /// Settle the name-table estimate before sharing the immutable names with importers.
+    pub(super) fn new(
+        names: HashMap<String, Export>,
+        conditional: ConditionalLoad,
+        load_events: LoadEvents,
+        safe_dependency: bool,
+    ) -> Self {
+        let names_bytes = names.heap_bytes();
+        Self {
+            names: Arc::new(names),
+            names_bytes,
+            conditional,
+            load_events,
+            receivers_tracked: false,
+            safe_dependency,
+        }
+    }
+
+    /// Estimate the name table and its shared allocation without walking its names again.
+    pub(super) fn names_heap_bytes(&self) -> usize {
+        self.names_bytes
+            .saturating_add(std::mem::size_of_val(self.names.as_ref()))
+            .saturating_add(2 * std::mem::size_of::<usize>())
+    }
 }
 
 /// The complete producers evaluated by an admitted load, when the proof can retain them all.
@@ -101,22 +130,25 @@ impl crate::memory::HeapBytes for Export {
     }
 }
 
-impl crate::memory::HeapBytes for ModuleExports {
-    /// Charge the export table, providers, and shared allocations in full per retained summary.
+impl HeapBytes for LoadEvents {
+    /// Charge the bounded path list and its shared allocation.
     fn heap_bytes(&self) -> usize {
-        let load_bytes = match &self.load_events {
+        match self {
             LoadEvents::Known(events) => events.iter().fold(
                 std::mem::size_of_val(events.as_ref())
                     .saturating_add(2 * std::mem::size_of::<usize>()),
                 |bytes, path| bytes.saturating_add(path.heap_bytes()),
             ),
             LoadEvents::Empty | LoadEvents::Opaque => 0,
-        };
-        self.names
-            .heap_bytes()
-            .saturating_add(std::mem::size_of_val(self.names.as_ref()))
-            .saturating_add(2 * std::mem::size_of::<usize>())
+        }
+    }
+}
+
+impl HeapBytes for ModuleExports {
+    /// Charge the export table, providers, and shared allocations in full per retained summary.
+    fn heap_bytes(&self) -> usize {
+        self.names_heap_bytes()
             .saturating_add(self.conditional.heap_bytes())
-            .saturating_add(load_bytes)
+            .saturating_add(self.load_events.heap_bytes())
     }
 }

@@ -20,6 +20,7 @@ pub(in crate::inventory) fn analyse(
     depth: usize,
     imports: &mut ProjectImports,
 ) -> (Inventory, ModuleExports) {
+    let parent_link_bytes = modules.work.linked_summary_bytes;
     let mut module = Module::new(input);
     let mut lookup = ExportLookup {
         modules,
@@ -36,6 +37,7 @@ pub(in crate::inventory) fn analyse(
     };
     let proof = module.dependency_proof(&lookup, &mut recorded, &mocks);
     let loads = module.collection_loads(&mut lookup, &recorded.load_events, &proof);
+    lookup.modules.work.linked_summary_bytes = parent_link_bytes;
     let outputs = module.site_outputs(found, &recorded.names, depth == 0);
     let unreadable_fixture_exports = module.unreadable_fixture_exports();
     let direct_unreadable_fixture = module.unreadable_fixture();
@@ -53,16 +55,14 @@ pub(in crate::inventory) fn analyse(
     if direct_unreadable_fixture {
         annotate_fixture_exports(&mut recorded.names, fixture_export_names);
     }
-    (
-        inventory,
-        ModuleExports {
-            names: Arc::new(recorded.names),
-            conditional: recorded.conditional,
-            load_events: module.exported_load_events(depth, &proof, recorded.load_events),
-            receivers_tracked,
-            safe_dependency: proof.safe,
-        },
-    )
+    let mut exports = ModuleExports::new(
+        recorded.names,
+        recorded.conditional,
+        module.exported_load_events(depth, &proof, recorded.load_events),
+        proof.safe,
+    );
+    exports.receivers_tracked = receivers_tracked;
+    (inventory, exports)
 }
 
 impl<'s> Module<'s> {
@@ -72,7 +72,7 @@ impl<'s> Module<'s> {
         lookup: &mut ExportLookup<'_>,
     ) -> (Vec<Found>, HashSet<SymbolId>, bool) {
         self.initialize_bindings();
-        self.collect_links(lookup.modules, lookup.depth, lookup.imports);
+        self.collect_links(lookup);
         let (mut stored_builders, imported_eager_load) = self.collect_origins(lookup.depth);
         self.alias_phase = AliasPhase::Settled;
         let inline_builder_load =

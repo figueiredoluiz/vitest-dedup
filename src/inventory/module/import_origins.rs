@@ -120,7 +120,7 @@ impl<'s> Module<'s> {
         let proof = if api {
             None
         } else {
-            self.linked.remove(&statement).flatten()
+            self.linked.remove(&statement)
         };
         if let Some(proof) = proof {
             let empty_named =

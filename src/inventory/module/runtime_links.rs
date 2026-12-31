@@ -50,7 +50,7 @@ impl<'s> Module<'s> {
                     && tree.text(specifier, "importKind") != Some("type")
             });
         match self.linked.get(&statement) {
-            Some(Some(linked)) => linked_link(linked, namespace),
+            Some(linked) => linked_link(linked, namespace),
             _ if crate::lang::packages::cannot_reach_framework(spelling) => Link::Trusted,
             _ => Link::Untracked,
         }

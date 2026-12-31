@@ -110,6 +110,7 @@ fn assert_limit(found: &Inventory, expected: ImportLimit) {
         ImportLimitKind::Depth => "depth",
         ImportLimitKind::Analyses => "module-analysis count",
         ImportLimitKind::SourceBytes => "source-byte work",
+        ImportLimitKind::LinkedSummaryBytes => "linked-summary byte",
     };
     assert_eq!(
         expected.detail(),
