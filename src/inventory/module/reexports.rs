@@ -50,19 +50,24 @@ impl ExportTable {
     }
 
     /// Add one star in source order, excluding markers that cannot be forwarded through it.
-    fn add_star(&mut self, theirs: HashMap<String, Export>) {
-        for (name, export) in theirs {
+    fn add_star<'a>(&mut self, names: impl IntoIterator<Item = (&'a str, Export)>) {
+        let unreadable_default = unreadable_fixture_export("default");
+        for (name, export) in names {
             if export != Export::StoredSequenceBuilder
                 && name != "default"
-                && name != unreadable_fixture_export("default")
+                && name != unreadable_default
             {
+                let held = self.starred.get_mut(name);
                 let forwarded = export.through_star(
-                    self.starred.get(&name).copied(),
+                    held.as_deref().copied(),
                     self.stars == 0,
-                    self.spelled.contains(&name),
+                    self.spelled.contains(name),
                 );
-                let held = self.starred.entry(name).or_insert(forwarded);
-                *held = held.widest(forwarded);
+                if let Some(held) = held {
+                    *held = held.widest(forwarded);
+                } else {
+                    self.starred.insert(name.to_owned(), forwarded);
+                }
             }
         }
         self.stars += 1;
@@ -187,25 +192,20 @@ impl<'s> Module<'s> {
             }
             return;
         }
-        let theirs = self.star_names(statement, source, state);
-        state.add_star(theirs);
+        self.merge_star_names(statement, source, state);
     }
 
     /// The registering names of an ordinary star; only admitted edges contribute load facts.
-    fn star_names(
-        &self,
-        statement: NodeId,
-        source: &str,
-        state: &mut ExportTable,
-    ) -> HashMap<String, Export> {
+    fn merge_star_names(&self, statement: NodeId, source: &str, state: &mut ExportTable) {
         let dialect = self.setting.dialect;
         if let Some(module) = dialect.api_modules.iter().copied().find(|m| *m == source) {
-            dialect
+            // Preserve last-write precedence if a custom dialect repeats a registration name.
+            let names: HashMap<_, _> = dialect
                 .registrations
                 .iter()
                 .map(|registration| {
                     (
-                        registration.name.to_owned(),
+                        registration.name,
                         Export::Api {
                             registers: registration.registers,
                             module,
@@ -213,22 +213,24 @@ impl<'s> Module<'s> {
                         },
                     )
                 })
-                .collect()
-        } else {
-            self.linked
-                .get(&statement)
-                .cloned()
-                .flatten()
-                .map(|proof| {
-                    if proof.admitted {
-                        state.record_load(statement, &proof.load_events);
-                        // Providers behind an unproved star edge stay uncounted.
-                        state.conditional.absorb(&proof.conditional);
-                    }
-                    Arc::unwrap_or_clone(proof.names)
-                })
-                .unwrap_or_default()
+                .collect();
+            state.add_star(names);
+            return;
         }
+
+        let link = self.linked.get(&statement).and_then(Option::as_ref);
+        if let Some(proof) = link.filter(|proof| proof.admitted) {
+            state.record_load(statement, &proof.load_events);
+            // Providers behind an unproved star edge stay uncounted.
+            state.conditional.absorb(&proof.conditional);
+        }
+        // An unresolved ordinary star still occupies its position in the merge order.
+        state.add_star(link.into_iter().flat_map(|proof| {
+            proof
+                .names
+                .iter()
+                .map(|(name, &export)| (name.as_str(), export))
+        }));
     }
 
     /// Propagate load effects behind a namespace edge only after its existing admission proof.
