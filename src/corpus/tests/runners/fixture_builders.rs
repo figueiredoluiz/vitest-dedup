@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// A quoted import retains its registration identity and the direct duplicate pair.
+#[test]
+fn receiver_proof_does_not_reserve_an_export_name() {
+    let name = "named.test.ts";
+    let source = include_str!("../../../../fixtures/oracle/receiver-export-names/named.test.ts");
+    let provider = include_str!("../../../../fixtures/oracle/receiver-export-names/provider.ts");
+    let corpus = corpora(&[("provider.ts", provider), (name, source)], &[name]).remove(0);
+    assert_eq!(corpus.tests.len(), 3, "{name}");
+    assert_fixture_builder_outcome(corpus, name, &[], ["direct left", "direct right"]);
+}
+
 /// A stored tagged fixture builder requires receiver proof. Ordinary tagged builders still work.
 #[test]
 fn tagged_fixture_builder_requires_a_tracked_receiver() {

@@ -28,7 +28,7 @@ pub(in crate::inventory) fn analyse(
     };
     let (found, stored_builders, eager) = module.collect_registrations(&mut lookup);
     let mut recorded = module.exports(&mut lookup, &found, &stored_builders);
-    module.record_receiver_export(depth, &mut recorded.names);
+    let receivers_tracked = module.export_receivers_tracked(depth);
     module.record_eager_export(&found, eager, &mut recorded.names);
     let mocks = ModuleMocks {
         non_hoisted: module.non_hoisted_mock(),
@@ -53,13 +53,13 @@ pub(in crate::inventory) fn analyse(
     if direct_unreadable_fixture {
         annotate_fixture_exports(&mut recorded.names, fixture_export_names);
     }
-    let load_events = module.exported_load_events(depth, &proof, recorded.load_events);
     (
         inventory,
         ModuleExports {
             names: Arc::new(recorded.names),
             conditional: recorded.conditional,
-            load_events,
+            load_events: module.exported_load_events(depth, &proof, recorded.load_events),
+            receivers_tracked,
             safe_dependency: proof.safe,
         },
     )

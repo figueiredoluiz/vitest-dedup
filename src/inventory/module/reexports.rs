@@ -54,7 +54,6 @@ impl ExportTable {
         for (name, export) in theirs {
             if export != Export::StoredSequenceBuilder
                 && name != "default"
-                && name != RECEIVER_TRACKED
                 && name != unreadable_fixture_export("default")
             {
                 let forwarded = export.through_star(

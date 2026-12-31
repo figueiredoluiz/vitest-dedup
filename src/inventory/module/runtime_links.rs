@@ -50,7 +50,7 @@ impl<'s> Module<'s> {
                     && tree.text(specifier, "importKind") != Some("type")
             });
         match self.linked.get(&statement) {
-            Some(Some(linked)) => linked_link(&linked.names, namespace),
+            Some(Some(linked)) => linked_link(linked, namespace),
             _ if crate::lang::packages::cannot_reach_framework(spelling) => Link::Trusted,
             _ => Link::Untracked,
         }
@@ -114,9 +114,9 @@ impl<'s> Module<'s> {
 
 /// What a followed module's export summary proves: its receivers are tracked, and, when this
 /// module reads its namespace object, it exports no value that may be the framework's.
-fn linked_link(exports: &HashMap<String, Export>, namespace: bool) -> Link {
-    let exposes = || exports.keys().any(|name| !name.starts_with('\0'));
-    if exports.contains_key(RECEIVER_TRACKED) && !(namespace && exposes()) {
+fn linked_link(link: &Linked, namespace: bool) -> Link {
+    let exposes = || link.names.keys().any(|name| !name.starts_with('\0'));
+    if link.receivers_tracked && !(namespace && exposes()) {
         Link::Trusted
     } else {
         Link::Untracked

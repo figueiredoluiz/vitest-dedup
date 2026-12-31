@@ -200,9 +200,6 @@ pub(crate) fn direct_eval(parsed: &Parsed) -> bool {
 const ON_LOAD: &str = "\0load";
 /// Export-map marker: a derived registration API carries an unreadable fixture context.
 const UNREADABLE_FIXTURE: &str = "\0fixture";
-/// Export-map marker: every holder of the framework receiver this module can run is tracked, and
-/// so is every module it loads. Absent means not proved, never "no receiver".
-const RECEIVER_TRACKED: &str = "\0receiver";
 /// How many imports deep a module's exports are followed. Reaching it refuses the whole root, so
 /// it sits above real import chains; the analysis and byte caps below bound the work.
 const MAX_DEPTH: usize = 32;

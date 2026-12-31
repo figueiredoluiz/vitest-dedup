@@ -4,24 +4,15 @@ use super::reexports::ExportTable;
 use super::*;
 
 impl<'s> Module<'s> {
-    /// Publish receiver tracking only when no source-spelled marker can hide a value.
-    pub(super) fn record_receiver_export(
-        &mut self,
-        depth: usize,
-        exports: &mut HashMap<String, Export>,
-    ) {
-        // String-literal export names may spell a marker; only this module's own proof sets it. A
-        // spelled `\0` name would also hide a value from the importer's namespace check.
-        exports.remove(RECEIVER_TRACKED);
-        if depth > 0
+    /// Retain receiver tracking for importers when no spelled name can hide a namespace value.
+    pub(super) fn export_receivers_tracked(&mut self, depth: usize) -> bool {
+        // The namespace check still hides NUL-prefixed keys used for load and fixture metadata.
+        depth > 0
             && self.receivers_tracked()
             && !self
                 .spelled_exports()
                 .iter()
                 .any(|name| name.starts_with('\0'))
-        {
-            exports.insert(RECEIVER_TRACKED.to_owned(), Export::Wrapper(Reach::Hooks));
-        }
     }
 
     /// Every name this module spells in an export of its own, value or type: whether one replaces

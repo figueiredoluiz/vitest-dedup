@@ -30,7 +30,7 @@ use super::reach::ReachIndex;
 use super::{
     ConditionalLoad, Escape, Export, InPlaceMock, Inventory, Label, LoadEvents, ModuleExports,
     Modules, ProjectImports, Provenance, Reach, Setting, Site, SiteKind, MAX_TRACKED_PROVIDERS,
-    ON_LOAD, RECEIVER_TRACKED, UNREADABLE_FIXTURE,
+    ON_LOAD, UNREADABLE_FIXTURE,
 };
 use crate::framework::{Chain, Formatting, Mocking, Registers};
 use crate::lang::{
@@ -120,6 +120,8 @@ struct Linked {
     names: Arc<HashMap<String, Export>>,
     conditional: ConditionalLoad,
     load_events: LoadEvents,
+    /// Receiver tracking from this link's own summary, independent of shared names.
+    receivers_tracked: bool,
     /// A unique relative import of a safe dependency whose transform config is known.
     admitted: bool,
 }
