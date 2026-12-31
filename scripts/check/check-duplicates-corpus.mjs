@@ -214,23 +214,8 @@ function registrationPath(record) {
   return record.registrationFile ?? record.path
 }
 
-/**
- * Compare whole-corpus non-comparable test records with the pinned blind-file inventory,
- * appending any failures.
- */
-function checkBlindFiles(binary, failures) {
-  const { records } = runAnalyzerJsonl(binary, [
-    'fixtures',
-    '--emit-test-fingerprints',
-  ])
-  const summary = records.find((record) => record.type === 'summary')
-  if (summary === undefined) {
-    failures.push(
-      'FAIL blind files: the whole-tree run produced no summary record, so blindness over the ' +
-        'fixture corpus was not measured at all',
-    )
-    return
-  }
+/** Derive paths whose executable test records are all non-comparable. */
+function deriveBlindPaths(records) {
   // Derive the blind set from the per-test stream: a file is blind when it emitted at least one
   // executable-test record and every one of them says not comparable.
   // Derive the blind set from the per-test stream. The accumulator tracks `anyComparable`
@@ -248,11 +233,31 @@ function checkBlindFiles(binary, failures) {
     if (record.comparable === true) entry.anyComparable = true
     comparableByPath.set(registrationPath(record), entry)
   }
-  const blind = new Set(
+  return new Set(
     [...comparableByPath.entries()]
       .filter(([, { any, anyComparable }]) => any && !anyComparable)
       .map(([path]) => path),
   )
+}
+
+/**
+ * Compare whole-corpus non-comparable test records with the pinned blind-file inventory,
+ * appending any failures.
+ */
+function checkBlindFiles(binary, failures) {
+  const { records } = runAnalyzerJsonl(binary, [
+    'fixtures',
+    '--emit-test-fingerprints',
+  ])
+  const summary = records.find((record) => record.type === 'summary')
+  if (summary === undefined) {
+    failures.push(
+      'FAIL blind files: the whole-tree run produced no summary record, so blindness over the ' +
+        'fixture corpus was not measured at all',
+    )
+    return
+  }
+  const blind = deriveBlindPaths(records)
 
   // Free consistency check: the analyzer's own aggregate must equal the set its stream implies.
   const reported = summary.blindFiles
