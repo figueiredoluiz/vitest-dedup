@@ -57,19 +57,10 @@ impl Planner<'_> {
         relative: &Path,
         run: &mut Run,
     ) -> Option<LiveFrame> {
-        let Execution {
-            module,
-            function,
-            parameters,
-            steps,
-            actual,
-            parent,
-            ..
-        } = request;
-        let (module, function, parent) = (*module, *function, *parent);
+        let module = request.module;
         let parsed = module.parsed;
-        self.left = self.left.checked_sub(steps.len().max(1))?;
-        let mut found = self.invocation_inventory(module, parent, run)?;
+        self.left = self.left.checked_sub(request.steps.len().max(1))?;
+        let mut found = self.invocation_inventory(module, request.parent, run)?;
         if let Some(known) = self.sources.get(relative) {
             if known.text != module.source {
                 return None;
@@ -86,10 +77,10 @@ impl Planner<'_> {
         let mut frame = self.frame(
             module,
             FrameRequest {
-                function,
-                parameters,
-                actual,
-                parent,
+                function: request.function,
+                parameters: request.parameters,
+                actual: &request.actual,
+                parent: request.parent,
             },
         )?;
         frame.promote_inventory(parsed, &mut found);
@@ -101,7 +92,7 @@ impl Planner<'_> {
             HashSet::new()
         };
 
-        Self::select_frame_tests(parsed, steps, &mut frame)?;
+        Self::select_frame_tests(parsed, request.steps, &mut frame)?;
         Some(LiveFrame { frame, found })
     }
 
