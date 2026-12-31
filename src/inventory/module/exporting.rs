@@ -85,6 +85,10 @@ impl<'s> Module<'s> {
                 _ => {}
             }
         }
+        debug_assert!(
+            self.linked.is_empty(),
+            "linked summaries remain after exports"
+        );
         let safe_links = std::mem::take(&mut state.safe_links);
         let recorded = state.finish();
         self.safe_links.extend(safe_links);
@@ -93,7 +97,7 @@ impl<'s> Module<'s> {
 
     /// Collect a named local export or re-export from the recorded link proof.
     fn collect_named_exports(
-        &self,
+        &mut self,
         statement: NodeId,
         stored_builders: &HashSet<SymbolId>,
         state: &mut ExportTable,

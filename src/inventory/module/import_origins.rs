@@ -106,7 +106,7 @@ impl<'s> Module<'s> {
         load == Some(Export::EagerLoad)
     }
 
-    /// Reuse the linked summary, preserving the import's distinction between opaque and empty loads.
+    /// Consume the linked summary after runtime-link classification, preserving opaque and empty loads.
     fn import_effects(
         &mut self,
         statement: NodeId,
@@ -120,7 +120,7 @@ impl<'s> Module<'s> {
         let proof = if api {
             None
         } else {
-            self.linked.get(&statement).cloned().flatten()
+            self.linked.remove(&statement).flatten()
         };
         if let Some(proof) = proof {
             let empty_named =
