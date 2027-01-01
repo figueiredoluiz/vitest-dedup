@@ -6,11 +6,12 @@ import { basename, dirname, join, sep } from "node:path"
 import { test } from 'node:test'
 import { main, repositoryKey, withNodeModules, withTargetCache } from "./verify.mjs"
 
-import { zero, git, fixture, withGitleaks, repoPath } from "../../npm/test/support/verify.mjs"
+import { zero, git, fixture, stageLink, withGitleaks, repoPath } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
 
 test('one repository exports every hook snapshot to one cleared directory and one cache; another repository gets its own', () => fixture(root => fixture(other => {
   const seen = []; const caches = []
-  const run = (where) => main(['pre-push'], { root: where, input: `ref ${git(where, 'rev-parse', 'HEAD')} remote ${zero}`, env: { ...process.env, CARGO_TARGET_DIR: join(root, 'external') }, print: () => {}, check: (snapshot, _steps, options) => {
+  const run = (where) => main(['pre-push'], { root: where, input: `ref ${git(where, 'rev-parse', 'HEAD')} remote ${zero}`, env: { ...gitEnvironment(), CARGO_TARGET_DIR: join(root, 'external') }, print: () => {}, check: (snapshot, _steps, options) => {
     seen.push(snapshot); caches.push(options.env.CARGO_TARGET_DIR)
     assert.equal(existsSync(join(snapshot, 'leftover')), false, 'an interrupted run leaves nothing behind for the next export')
   } })
@@ -33,7 +34,7 @@ test('one repository exports every hook snapshot to one cleared directory and on
 test('hook exports prefer the private runtime directory and fail clearly when the fixed directory is not ours', { skip: process.platform === 'win32' && 'POSIX permissions' }, (t) => fixture(root => {
   const runtime = join(root, 'runtime')
   mkdirSync(runtime)
-  const env = { ...process.env, XDG_RUNTIME_DIR: runtime }
+  const env = { ...gitEnvironment(), XDG_RUNTIME_DIR: runtime }
   const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
   let snapshot
   main(['pre-push'], { root, env, input, print: () => {}, check: s => { snapshot = s } })
@@ -50,12 +51,12 @@ test('hook exports prefer the private runtime directory and fail clearly when th
 }))
 
 test('manual profiles preserve configured caches; invalid usage fails', () => fixture(root => {
-  main(['fast'], { root, env: { ...process.env, CARGO_TARGET_DIR: 'cache', CARGO_LLVM_COV_TARGET_DIR: 'coverage' }, print: () => {}, check: (cwd, _steps, options) => {
+  main(['fast'], { root, env: { ...gitEnvironment(), CARGO_TARGET_DIR: 'cache', CARGO_LLVM_COV_TARGET_DIR: 'coverage' }, print: () => {}, check: (cwd, _steps, options) => {
     assert.equal(cwd, root)
     assert.equal(options.env.CARGO_TARGET_DIR, join(root, 'cache'))
     assert.equal(options.env.CARGO_LLVM_COV_TARGET_DIR, join(root, 'coverage'))
   } })
-  for (const args of [[], ['nope'], ['fast', 'extra']]) assert.throws(() => main(args, { root }), /Usage/)
+  for (const args of [[], ['nope'], ['fast', 'extra']]) assert.throws(() => main(args, { root, env: gitEnvironment() }), /Usage/)
 }))
 
 test('CLI reports invalid usage and exits nonzero', () => {
@@ -69,7 +70,7 @@ test('deleting staged Rust still counts as a Rust change', () => fixture(root =>
   git(root, 'add', 'removed.rs')
   git(root, '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'Rust fixture')
   git(root, 'rm', 'removed.rs')
-  main(['pre-commit'], { root, print: () => {}, check: (snapshot, steps) => {
+  main(['pre-commit'], { root, env: gitEnvironment(), print: () => {}, check: (snapshot, steps) => {
     assert.equal(existsSync(join(snapshot, 'removed.rs')), false)
     // The deletion is a Rust change, so commit-time still formats; Clippy belongs to push.
     assert.ok(steps.some(step => step[1] === 'fmt'))
@@ -79,10 +80,11 @@ test('deleting staged Rust still counts as a Rust change', () => fixture(root =>
 test('main installer routes to worktree configuration', () => fixture(root => {
   mkdirSync(join(root, '.githooks'))
   for (const name of ['pre-commit', 'pre-push']) writeFileSync(join(root, '.githooks', name), '#!/bin/sh\n')
-  const output = []
-  main(['install'], { root, print: line => output.push(line) })
+  const output = execFileSync(process.execPath, [repoPath('scripts/dev/verify.mjs'), 'install'], {
+    cwd: root, env: gitEnvironment(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
   assert.equal(git(root, 'config', '--worktree', '--get', 'core.hooksPath'), join(root, '.githooks'))
-  assert.match(output[0], /Hooks installed/)
+  assert.match(output, /Hooks installed/)
 }))
 
 test('cache alias reaches the built binary, is cleaned after failure, and preserves existing directories', () => fixture(root => {
@@ -109,16 +111,15 @@ for (const typeChange of [false, true]) test(`staged ${typeChange ? 'type change
   git(root, 'add', path)
   if (typeChange) {
     git(root, '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'Rust source')
-    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: 'source.txt', encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
-    git(root, 'update-index', '--cacheinfo', `120000,${blob},${path}`)
+    stageLink(root, path, 'source.txt')
   }
-  main(['pre-commit'], { root, print: () => {}, check: (_snapshot, steps) => assert.ok(steps.some(step => step[0] === 'cargo')) })
+  main(['pre-commit'], { root, env: gitEnvironment(), print: () => {}, check: (_snapshot, steps) => assert.ok(steps.some(step => step[0] === 'cargo')) })
 }))
 
 test('snapshots see the checkout\'s node_modules only when it exists, and the alias never outlives the check', () => fixture(root => {
   // `npm run check` inside a snapshot reaches the title harness, which spawns the pinned Vitest
   // from node_modules; a snapshot of tracked files alone would fail every hook-driven push.
-  const env = { ...process.env }
+  const env = gitEnvironment()
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_LLVM_COV_TARGET_DIR
   const seen = []
@@ -144,7 +145,7 @@ test('nested target caches are refused without creating checkout directories', (
 
 for (const profile of ['fast', 'full']) test(`${profile} uses a fresh default target without a symlink and preserves build output on failure`, () => fixture(root => {
   const target = join(root, 'target')
-  const env = { ...process.env }
+  const env = gitEnvironment()
   delete env.CARGO_TARGET_DIR
   assert.equal(existsSync(target), false)
   let checked = false
@@ -188,7 +189,7 @@ for (const [from, to, rust] of [
   git(root, 'config', 'diff.renames', 'true')
   git(root, 'mv', from, to)
   assert.match(git(root, 'diff', '--cached', '--name-status'), /^R100\s/)
-  main(['pre-commit'], { root, print: () => {}, check: (_snapshot, steps) => {
+  main(['pre-commit'], { root, env: gitEnvironment(), print: () => {}, check: (_snapshot, steps) => {
     assert.equal(steps.some(step => step[0] === 'cargo'), rust)
   } })
 }))

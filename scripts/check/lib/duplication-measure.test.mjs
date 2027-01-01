@@ -21,6 +21,7 @@ function withScanner(body) {
     mkdirSync(out, { recursive: true })
     const mode = JSON.parse(readFileSync(${JSON.stringify(join(root, 'mode.json'))}, 'utf8'))
     if (mode.report !== undefined) writeFileSync(join(out, 'jscpd-report.json'), mode.raw ?? JSON.stringify(mode.report))
+    console.log('owned scanner output')
     console.error('owned scanner diagnostic')
     process.exit(mode.status ?? 0)
   `)
@@ -48,8 +49,8 @@ test('measurement returns actual report statistics, clones and captured process 
     const report = valid()
     assert.deepEqual(run(report), { total: report.statistics.formats.rust.total,
       sources: report.statistics.formats.rust.sources, clones: [] })
-    // Successful scanner diagnostics stay in its bounded captured log, not gate stdout.
-    assert.equal(typeof readFileSync(join(root, 'log'), 'utf8'), 'string')
+    // Successful stdout is captured; the failure control below independently retains stderr.
+    assert.match(readFileSync(join(root, 'log'), 'utf8'), /owned scanner output/)
   })
 })
 

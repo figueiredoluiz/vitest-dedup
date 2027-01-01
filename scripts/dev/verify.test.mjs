@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { LANES, pause, commands, main, pushCommits, rustChanged, withLock, withSnapshot } from "./verify.mjs"
 import { coverage } from '../check/check-docstrings.mjs'
 import { oid, zero, git, fixture, stageLink, repoPath } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
 
 test('CI jobs consuming the docstring parser install locked dependencies before their tests', () => {
   const workflow = readFileSync(repoPath('.github/workflows/ci.yml'), 'utf8')
@@ -98,7 +99,7 @@ test('docstring pre-check uses staged bytes even when the working file has docum
   writeFileSync(join(root, 'case.rs'), 'fn missing() {}\n')
   git(root, 'add', 'case.rs')
   writeFileSync(join(root, 'case.rs'), '/// Perform the operation.\nfn missing() {}\n')
-  assert.throws(() => main(['pre-commit'], { root, print() {}, check(snapshot, steps) {
+  assert.throws(() => main(['pre-commit'], { root, env: gitEnvironment(), print() {}, check(snapshot, steps) {
     assert.equal(steps[0][1], 'scripts/check/check-docstrings.mjs')
     const report = coverage(snapshot, readFileSync(steps[0][3], 'utf8'))
     assert.equal(report.functions.length, 1)
@@ -112,7 +113,7 @@ test('docstring pre-check uses proposed commit bytes despite documented unstaged
   git(root, '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'fixture missing docs')
   const proposed = git(root, 'rev-parse', 'HEAD')
   writeFileSync(join(root, 'case.rs'), '/// Perform the operation.\nfn missing() {}\n')
-  assert.throws(() => main(['pre-push'], { root, input: `refs/heads/topic ${proposed} refs/heads/topic ${zero}`, print() {}, check(snapshot, steps) {
+  assert.throws(() => main(['pre-push'], { root, env: gitEnvironment(), input: `refs/heads/topic ${proposed} refs/heads/topic ${zero}`, print() {}, check(snapshot, steps) {
     assert.equal(steps[0][1], 'scripts/check/check-docstrings.mjs')
     const report = coverage(snapshot, readFileSync(steps[0][3], 'utf8'))
     assert.equal(report.functions.length, 1)
@@ -121,7 +122,7 @@ test('docstring pre-check uses proposed commit bytes despite documented unstaged
 }))
 
 test('docstring scope and exported bytes use the same alternate index', () => fixture(root => {
-  const env = { ...process.env, GIT_INDEX_FILE: join(root, '.git/alternate-index') }
+  const env = { ...gitEnvironment(), GIT_INDEX_FILE: join(root, '.git/alternate-index') }
   execFileSync('git', ['read-tree', 'HEAD'], { cwd: root, env })
   writeFileSync(join(root, 'case.rs'), 'fn missing() {}\n')
   execFileSync('git', ['add', 'case.rs'], { cwd: root, env })
@@ -143,7 +144,7 @@ test('snapshot checks the staged bytes and excludes dirty and untracked inputs',
     assert.equal(readFileSync(join(snapshot, 'source.txt'), 'utf8'), 'staged\n')
     assert.equal(existsSync(join(snapshot, 'private.local.md')), false)
     assert.equal(git(snapshot, 'ls-files'), 'source.txt')
-  })
+  }, gitEnvironment())
   assert.equal(existsSync(saved), false)
   assert.equal(readFileSync(join(root, 'source.txt'), 'utf8'), 'unstaged\n')
   assert.match(git(root, 'diff', '--cached'), /staged/)
@@ -159,12 +160,12 @@ test('the snapshot preserves its launcher directory and refuses an existing expo
   withSnapshot(root, null, snapshot => {
     assert.equal(snapshot, source)
     assert.equal(readFileSync(join(snapshot, 'source.txt'), 'utf8'), 'committed\n')
-  }, process.env, options)
+  }, gitEnvironment(), options)
   assert.equal(existsSync(source), false)
   assert.equal(readFileSync(driver, 'utf8'), 'export {}\n')
   mkdirSync(source)
   writeFileSync(join(source, 'owned.txt'), 'keep\n')
-  assert.throws(() => withSnapshot(root, null, () => assert.fail(), process.env, options), { code: 'EEXIST' })
+  assert.throws(() => withSnapshot(root, null, () => assert.fail(), gitEnvironment(), options), { code: 'EEXIST' })
   assert.equal(readFileSync(join(source, 'owned.txt'), 'utf8'), 'keep\n')
 }))
 
@@ -180,7 +181,7 @@ test('snapshot exports skip-worktree entries without changing the original index
   assert.match(git(root, 'ls-files', '-v', 'omitted.txt'), /^S /)
   for (const revision of [null, commit]) withSnapshot(root, revision, snapshot => {
     assert.equal(readFileSync(join(snapshot, 'omitted.txt'), 'utf8'), 'indexed bytes\n')
-  })
+  }, gitEnvironment())
   assert.equal(existsSync(join(root, 'omitted.txt')), false)
   assert.equal(git(root, 'ls-files', '--stage', '-v'), before)
   assert.deepEqual(readFileSync(join(root, '.git/index')), indexBytes)
@@ -201,7 +202,7 @@ for (const sparseIndex of [false, true]) test(`sparse-checkout snapshots export 
   for (const revision of [null, commit]) withSnapshot(root, revision, snapshot => {
     assert.equal(readFileSync(join(snapshot, 'excluded/input.txt'), 'utf8'), 'excluded indexed bytes\n')
     assert.equal(readFileSync(join(snapshot, 'selected/input.txt'), 'utf8'), 'selected indexed bytes\n')
-  })
+  }, gitEnvironment())
   assert.equal(existsSync(join(root, 'excluded/input.txt')), false)
   assert.equal(git(root, 'ls-files', '--stage', '-v'), before)
   assert.deepEqual(readFileSync(join(root, '.git/index')), indexBytes)
@@ -215,7 +216,7 @@ test('push snapshot checks the proposed older commit rather than current HEAD/in
   git(root, '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'later')
   writeFileSync(join(root, 'source.txt'), 'staged\n')
   git(root, 'add', 'source.txt')
-  withSnapshot(root, old, snapshot => assert.equal(readFileSync(join(snapshot, 'source.txt'), 'utf8'), 'committed\n'))
+  withSnapshot(root, old, snapshot => assert.equal(readFileSync(join(snapshot, 'source.txt'), 'utf8'), 'committed\n'), gitEnvironment())
   assert.match(git(root, 'diff', '--cached'), /staged/)
 }))
 
@@ -235,7 +236,7 @@ for (const kind of ['absolute', 'relative', 'chain', 'directory', 'dangling', 'c
     const before = git(root, 'status', '--porcelain')
     for (const revision of [null, commit]) {
       let called = false
-      assert.throws(() => withSnapshot(root, revision, () => { called = true }), /Snapshot symlink/)
+      assert.throws(() => withSnapshot(root, revision, () => { called = true }, gitEnvironment()), /Snapshot symlink/)
       assert.equal(called, false)
     }
     assert.equal(readFileSync(external, 'utf8'), 'unstaged external bytes\n')
@@ -251,15 +252,15 @@ test('snapshot internal symlinks read staged bytes through nested directories an
   writeFileSync(join(root, 'source.txt'), 'unstaged bytes\n')
   for (const revision of [null, commit]) withSnapshot(root, revision, snapshot => {
     assert.equal(readFileSync(join(snapshot, 'Cargo.toml'), 'utf8'), 'committed\n')
-  })
+  }, gitEnvironment())
 }))
 
 test('failing snapshot check restores state and removes temporary source', () => fixture(root => {
   let saved
-  assert.throws(() => withSnapshot(root, null, snapshot => { saved = snapshot; throw new Error('rejected') }), /rejected/)
+  assert.throws(() => withSnapshot(root, null, snapshot => { saved = snapshot; throw new Error('rejected') }, gitEnvironment()), /rejected/)
   assert.equal(existsSync(saved), false)
   assert.equal(git(root, 'status', '--porcelain'), '')
-  assert.throws(() => withSnapshot(root, 'does-not-exist', () => assert.fail()), /Command failed/)
+  assert.throws(() => withSnapshot(root, 'does-not-exist', () => assert.fail(), gitEnvironment()), /Command failed/)
 }))
 
 test('four lanes run at once, a fifth is refused, and lanes are removed on success and failure', () => fixture(root => {

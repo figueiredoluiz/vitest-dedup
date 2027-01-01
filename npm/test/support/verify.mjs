@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path"
 import { commands, hookCommands, main, quickCommands } from "../../../scripts/dev/verify.mjs"
 
 import { fileURLToPath } from 'node:url'
-import { fixtureGit } from './git.mjs'
+import { fixtureGit, gitEnvironment } from './git.mjs'
 
 /** Repository inputs resolve independently from the caller working directory. */
 export const repoPath = (...parts) => resolve(fileURLToPath(new URL('../../../', import.meta.url)), ...parts)
@@ -49,7 +49,7 @@ export function withGitleaks(status, body) {
   const bin = mkdtempSync(join(tmpdir(), 'dev-check-gitleaks-'))
   try {
     writeFileSync(join(bin, 'gitleaks'), `#!/bin/sh\necho "fake gitleaks exit ${status}" >&2\nexit ${status}\n`, { mode: 0o755 })
-    return body({ ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` })
+    return body({ ...gitEnvironment(), PATH: `${bin}${delimiter}${process.env.PATH}` })
   } finally { rmSync(bin, { recursive: true, force: true }) }
 }
 
@@ -61,7 +61,7 @@ export function withGitleaks(status, body) {
  * @returns {void}
  */
 export function stageLink(root, path, target) {
-  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: target, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, env: gitEnvironment(), input: target, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
   git(root, 'update-index', '--add', '--cacheinfo', `120000,${blob},${path}`)
 }
 
@@ -80,7 +80,7 @@ export function commitChanges(root, files) {
 export function plannedChecks(root, mode, input, options = {}) {
   const plans = []
   const { focusedBase, envOverrides = {} } = typeof options === 'string' ? { focusedBase: options } : options
-  const env = { ...process.env, ...envOverrides }
+  const env = { ...gitEnvironment(), ...envOverrides }
   delete env.VITEST_DEDUP_HOOK_PROFILE
   if (focusedBase) env.VITEST_DEDUP_HOOK_PROFILE = `focused:${focusedBase}`
   main([mode], { root, input, env, print() {}, check(_snapshot, steps) { plans.push(steps.map(step => step.join(' '))) } })

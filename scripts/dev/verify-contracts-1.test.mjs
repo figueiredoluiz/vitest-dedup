@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from 'node:os'
 import { dirname, join } from "node:path"
 import { test } from 'node:test'
-import { LANES, cleanEnvironment, laneShare, installHooks, main, pruneLogs, repositoryKey, runSteps, withLock } from "./verify.mjs"
+import { LANES, cleanEnvironment, laneShare, main, pruneLogs, repositoryKey, runSteps, withLock } from "./verify.mjs"
 
 import { zero, git, fixture } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
+
+/** Exercise the real installer without letting its process-global Git context select a neighbour. */
+function installFixtureHooks(root) {
+  const owner = new URL('./verify.mjs', import.meta.url).href
+  const source = `import { installHooks } from ${JSON.stringify(owner)}; process.stdout.write(installHooks(process.argv[1]));`
+  return execFileSync(process.execPath, ['--input-type=module', '-e', source, root], {
+    cwd: root, env: gitEnvironment(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+}
 
 test('a second push gets its own export and cache, and a manual run never takes lane 1', () => fixture(root => {
   const common = join(root, '.git')
-  const env = { ...process.env }
+  const env = gitEnvironment()
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_LLVM_COV_TARGET_DIR
   const key = repositoryKey(common)
@@ -42,7 +53,7 @@ test('a staged check does not take a build lane or create a Cargo cache', () => 
   writeFileSync(join(root, 'scripts/dev/tool.mjs'), 'export {}\n')
   git(root, 'add', 'scripts/dev/tool.mjs')
   let checked = false
-  main(['pre-commit'], { root, print() {}, check(snapshot, steps) {
+  main(['pre-commit'], { root, env: gitEnvironment(), print() {}, check(snapshot, steps) {
     checked = true
     for (let lane = 1; lane < LANES; lane++) {
       assert.equal(existsSync(join(common, `delivery-check.lock.${lane}`)), false, `unexpected lock in lane ${lane}`)
@@ -61,7 +72,7 @@ test('staged exports honor XDG_RUNTIME_DIR and clean up after verification', () 
   const runtime = mkdtempSync(join(tmpdir(), 'dev-check-runtime-'))
   try {
     let snapshot
-    main(['pre-commit'], { root, env: { ...process.env, XDG_RUNTIME_DIR: runtime }, print() {}, check(source) {
+    main(['pre-commit'], { root, env: { ...gitEnvironment(), XDG_RUNTIME_DIR: runtime }, print() {}, check(source) {
       snapshot = source
       assert.equal(dirname(dirname(source)), runtime)
     } })
@@ -172,8 +183,8 @@ test('hooks size jobs and test threads per lane, and keep the caller\'s values',
   const seen = []
   const check = (_snapshot, _steps, { env }) => seen.push([env.CARGO_BUILD_JOBS, env.RUST_TEST_THREADS])
   const input = `ref ${git(root, 'rev-parse', 'HEAD')} remote ${zero}`
-  main(['pre-push'], { root, input, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '', RUST_TEST_THREADS: '' } })
-  main(['pre-push'], { root, input, check, print() {}, env: { ...process.env, CARGO_BUILD_JOBS: '7', RUST_TEST_THREADS: '5' } })
+  main(['pre-push'], { root, input, check, print() {}, env: { ...gitEnvironment(), CARGO_BUILD_JOBS: '', RUST_TEST_THREADS: '' } })
+  main(['pre-push'], { root, input, check, print() {}, env: { ...gitEnvironment(), CARGO_BUILD_JOBS: '7', RUST_TEST_THREADS: '5' } })
   assert.deepEqual(seen, [[String(laneShare()), String(laneShare())], ['7', '5']])
 }))
 
@@ -191,22 +202,22 @@ test('old run logs are pruned; recent runs and anything a run did not name are k
 }))
 
 test('installer respects existing hook managers and installs only for the current worktree', () => fixture(root => {
-  assert.throws(() => installHooks(root), /Missing hook/)
+  assert.throws(() => installFixtureHooks(root), /Missing hook/)
   mkdirSync(join(root, '.githooks'))
   for (const name of ['pre-commit', 'pre-push']) writeFileSync(join(root, '.githooks', name), '#!/bin/sh\n')
   git(root, 'config', 'core.hooksPath', '/someone-else/hooks')
-  assert.throws(() => installHooks(root), /preserved/)
+  assert.throws(() => installFixtureHooks(root), /preserved/)
   assert.equal(git(root, 'config', '--get', 'core.hooksPath'), '/someone-else/hooks')
   git(root, 'config', '--unset', 'core.hooksPath')
-  const hookPath = installHooks(root)
+  const hookPath = installFixtureHooks(root)
   assert.equal(git(root, 'config', '--worktree', '--get', 'core.hooksPath'), hookPath)
   assert.equal(git(root, 'config', '--local', '--get', 'extensions.worktreeConfig'), 'true')
-  assert.equal(installHooks(root), hookPath)
+  assert.equal(installFixtureHooks(root), hookPath)
 }))
 
 test('pre-commit checks staged Rust, pre-push checks the specified commit, and deletion skips', () => fixture(root => {
   const output = []; const snapshots = []
-  const env = { ...process.env }
+  const env = gitEnvironment()
   delete env.CARGO_TARGET_DIR
   delete env.CARGO_LLVM_COV_TARGET_DIR
   const hookCache = join(root, 'target/hook-snapshot', repositoryKey(join(root, '.git')))
@@ -239,7 +250,7 @@ test('hook snapshots build beneath the configured cache in a directory the check
   // so is Cargo's separate build directory: a shared one holds the fingerprints and deps that make
   // the target directory split meaningless (measured with a toy crate, cargo 1.98.1).
   const shared = join(root, 'shared-build')
-  const env = { ...process.env, CARGO_TARGET_DIR: 'cache', CARGO_LLVM_COV_TARGET_DIR: 'coverage', CARGO_BUILD_BUILD_DIR: shared, CARGO_LLVM_COV_BUILD_DIR: shared }
+  const env = { ...gitEnvironment(), CARGO_TARGET_DIR: 'cache', CARGO_LLVM_COV_TARGET_DIR: 'coverage', CARGO_BUILD_BUILD_DIR: shared, CARGO_LLVM_COV_BUILD_DIR: shared }
   const key = repositoryKey(join(root, '.git'))
   const hookCache = join(root, 'cache/hook-snapshot', key)
   writeFileSync(join(root, 'test.rs'), 'fn main() {}\n'); git(root, 'add', 'test.rs')

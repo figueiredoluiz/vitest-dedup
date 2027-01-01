@@ -98,28 +98,21 @@ fn fixture_header_comment(path: &Path) -> String {
 /// Retain comments and their line boundaries; the first code token ends the header.
 fn leading_fixture_comment(content: &str) -> String {
     let mut header = String::new();
-    let mut block = false;
-    for line in content.lines() {
-        let line = line.trim_start();
-        if block || line.starts_with("/*") {
-            if let Some((comment, tail)) = line.split_once("*/") {
-                header.push_str(comment);
-                header.push('\n');
-                block = false;
-                if !tail.trim().is_empty() {
-                    break;
-                }
-            } else {
-                header.push_str(line);
-                header.push('\n');
-                block = true;
-            }
-        } else if line.starts_with("//") {
-            header.push_str(line);
-            header.push('\n');
-        } else if !line.is_empty() {
+    let normalized = content.replace("\r\n", "\n");
+    let mut remaining = normalized.trim_start();
+    while !remaining.is_empty() {
+        let (comment, tail) = if remaining.starts_with("//") {
+            remaining.split_once('\n').unwrap_or((remaining, ""))
+        } else if remaining.starts_with("/*") {
+            remaining.split_once("*/").unwrap_or((remaining, ""))
+        } else {
             break;
+        };
+        header.push_str(comment);
+        if !comment.ends_with('\n') {
+            header.push('\n');
         }
+        remaining = tail.trim_start();
     }
     header
 }
@@ -323,4 +316,37 @@ fn fixture_header_scope_keeps_comments_and_excludes_code() {
         leading_fixture_comment("\n// first\nconst x = 1;\n// later"),
         "// first\n"
     );
+}
+
+/// The complete leading comment sequence is checked, including adjacent comment tokens.
+#[test]
+fn adjacent_header_comments_retain_claims_and_stop_at_the_first_code_token() {
+    for source in [
+        "/* license */ // extractor gap\nconst code = 1;",
+        "/* license */ /* extractor gap */ const code = 1;",
+        "/* license\n */ /* next */ // extractor gap\nconst code = 1;",
+        "\r\n /* license */\r\n /* next */ // extractor gap\r\nconst code = 1;",
+        "/* unterminated extractor gap",
+    ] {
+        let header = leading_fixture_comment(source);
+        assert_eq!(
+            find_deficiency_phrase(&normalize_for_phrase_match(&header)),
+            Some("extractor gap"),
+            "{source:?}: {header:?}"
+        );
+        assert!(!header.contains("const code"), "{source:?}: {header:?}");
+    }
+    for source in [
+        "/* license */ const code = '// extractor gap';",
+        "/* license */ /* next */ const code = 1; // extractor gap",
+        "// license\nconst code = 1;\n/* extractor gap */",
+    ] {
+        let header = leading_fixture_comment(source);
+        assert_eq!(
+            find_deficiency_phrase(&normalize_for_phrase_match(&header)),
+            None,
+            "{source:?}: {header:?}"
+        );
+        assert!(header.contains("license"), "{source:?}: {header:?}");
+    }
 }

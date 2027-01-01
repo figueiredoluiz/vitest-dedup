@@ -107,10 +107,17 @@ fn nonempty_html_never_activates_repository_external_resources() {
     let result = analysis("<img src='https://example.invalid/owned'>", "a.test.ts");
     let reporter = HtmlReporter::with_sources(BTreeMap::from([(
         PathBuf::from("a.test.ts"),
-        "owned source".into(),
+        "Q<&Z>".into(),
     )]));
     let html = render(&reporter, &result);
-    assert!(html.contains("owned"), "retained sources were rendered");
+    let snippet = "<pre><code>Q&lt;&amp;Z&gt;</code></pre>";
+    assert_eq!(
+        html.matches(snippet).count(),
+        2,
+        "both retained source payloads"
+    );
+    let without_sources = render(&HtmlReporter::new(), &result);
+    assert!(!without_sources.contains(snippet));
     assert!(html.contains("&lt;img"));
     for active in [
         "<img ",

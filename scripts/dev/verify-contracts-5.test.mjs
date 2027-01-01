@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { crateLayout, rootModules, quickChange, quickRustTests, windowsSensitive } from "./verify.mjs"
 
 import { git, fixture, commitChanges, plannedChecks, quick, windowsCheck, windowsFixture, conditionalGuards, rustWhitespace, repoPath } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
 
 test('the crate layout is read from this checkout', () => {
   const layout = crateLayout(repoPath('.'))
@@ -177,7 +178,7 @@ test('the quick scope is the working tree against main, untracked files included
   writeFileSync(join(root, 'README.md'), '# Edited, not staged\n')
   writeFileSync(join(root, 'src', 'new.rs'), '#[cfg(windows)]\npub fn added() {}\n')
   writeFileSync(join(root, 'ignored.rs'), 'fn ignored() {}\n')
-  const change = quickChange(root)
+  const change = quickChange(root, gitEnvironment())
   assert.deepEqual(change.paths.sort(), ['.gitignore', 'README.md', 'src/lib.rs', 'src/new.rs'])
   assert.match(change.diff, /\+#\[cfg\(windows\)\]/)
   assert.match(change.diff, /\+# Edited, not staged/)
@@ -192,11 +193,11 @@ test('the quick scope is the working tree against main, untracked files included
   assert.ok(steps.includes('cargo check --all-targets --all-features --locked --target x86_64-pc-windows-gnu'), steps.join())
   assert.equal(steps.some(step => step.includes('test:')), false, steps.join())
   git(root, 'update-ref', '-d', 'refs/remotes/origin/main')
-  assert.equal(quickChange(root).paths, null)
+  assert.equal(quickChange(root, gitEnvironment()).paths, null)
   // Untracked files alone still form a diff that starts at a file header.
   git(root, 'update-ref', 'refs/remotes/origin/main', git(root, 'rev-parse', 'HEAD'))
   git(root, 'checkout', '--quiet', '--', 'README.md')
-  const untracked = quickChange(root)
+  const untracked = quickChange(root, gitEnvironment())
   assert.deepEqual(untracked.paths, ['src/new.rs'])
   assert.match(untracked.diff, /^diff --git /)
   const docs = join(root, 'untracked.diff')

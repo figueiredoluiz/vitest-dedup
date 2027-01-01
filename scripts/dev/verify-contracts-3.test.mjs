@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { commands, hookCommands, hookScope, main, runSteps, withTargetCache } from "./verify.mjs"
 
 import { zero, git, fixture, commitChanges, plannedChecks, prePush, SLOW, repoPath } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
 
 test('push hook uses each distinct proposed driver and skips deletion-only refs', () => fixture(root => {
   mkdirSync(join(root, 'scripts/dev'), { recursive: true })
@@ -20,10 +21,10 @@ test('push hook uses each distinct proposed driver and skips deletion-only refs'
   writeFileSync(join(root, 'scripts/dev/verify.mjs'), 'process.exit(9)\n')
   git(root, 'init', '--bare', '--quiet', 'remote.git')
   const base = ['-c', `core.hooksPath=${repoPath('.githooks')}`, 'push', join(root, 'remote.git')]
-  const run = spawnSync('git', [...base, `${revisions[0]}:refs/heads/a`, `${revisions[0]}:refs/heads/b`, `${revisions[1]}:refs/heads/c`], { cwd: root, encoding: 'utf8' })
+  const run = spawnSync('git', [...base, `${revisions[0]}:refs/heads/a`, `${revisions[0]}:refs/heads/b`, `${revisions[1]}:refs/heads/c`], { cwd: root, env: gitEnvironment(), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   for (const name of ['first', 'second']) assert.equal(run.stderr.split(`${name} proposed driver`).length - 1, 1, run.stderr)
-  const deletion = spawnSync('git', [...base, '--delete', 'a', 'b', 'c'], { cwd: root, encoding: 'utf8' })
+  const deletion = spawnSync('git', [...base, '--delete', 'a', 'b', 'c'], { cwd: root, env: gitEnvironment(), encoding: 'utf8' })
   assert.equal(deletion.status, 0, deletion.stderr)
   assert.doesNotMatch(deletion.stderr, /proposed driver/)
 }))
@@ -136,7 +137,7 @@ test('a fixture runs the corpus gates and the Rust tests that read it, and no li
 
 /** Build the independent revision graph used by the focused-push route controls. */
 function focusedHistory(root) {
-  const env = { ...process.env }
+  const env = gitEnvironment()
   delete env.VITEST_DEDUP_HOOK_PROFILE
   const fixturePath = 'fixtures/oracle/duplicate-suites/cases.test.ts'
   const base = commitChanges(root, { 'src/lib.rs': 'mod demo;\n', 'src/demo.rs': 'pub fn example() {}\n', [fixturePath]: '// baseline\n' })

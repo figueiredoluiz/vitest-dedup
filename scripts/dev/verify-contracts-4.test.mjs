@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { changedPaths, rootModules, commands, hookCommands, hookScope, quickCommands, quickRustTests } from "./verify.mjs"
 
 import { oid, zero, git, fixture, withGitleaks, commitChanges, plannedChecks, prePush, npmChain, LAYOUT, quick, reached, QUICK_INVENTORY, QUICK_EXCLUSIONS, assertQuick, repoPath } from "../../npm/test/support/verify.mjs"
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
 
 test('the npm manifests run the whole npm chain, with the oracle it pins, and no Rust lint or test', () => {
   // The manifest pins the Vitest the oracle runs, so the corpus gates and their release build stay.
@@ -65,7 +66,7 @@ for (const name of [' docs/guide.md', '\ndocs/guide.md', 'src/空 白.rs']) test
   mkdirSync(dirname(join(root, name)), { recursive: true })
   writeFileSync(join(root, name), 'content\n')
   git(root, 'add', '--', name)
-  const { paths } = changedPaths(root)
+  const { paths } = changedPaths(root, { env: gitEnvironment() })
   assert.deepEqual(paths, [name])
   assert.deepEqual(hookScope(paths), name.endsWith('.rs') ? ['rust'] : ['full'])
 }))
@@ -94,7 +95,7 @@ test('an unavailable remote head is scoped from the merge base with origin/main'
   const [steps] = plannedChecks(root, 'pre-push', `refs/heads/topic ${proposed} refs/heads/topic ${oid}`)
   assert.ok(steps.includes('npm run check:docs'))
   assert.equal(steps.some(step => step.startsWith('cargo ')), false, steps.join())
-  assert.deepEqual(changedPaths(root, { update: { revision: proposed, remotes: new Set([oid]), branches: true } }), { paths: ['README.md'], reason: 'remote head unavailable: merge base with origin/main' })
+  assert.deepEqual(changedPaths(root, { env: gitEnvironment(), update: { revision: proposed, remotes: new Set([oid]), branches: true } }), { paths: ['README.md'], reason: 'remote head unavailable: merge base with origin/main' })
   // Rust work since main is still in that diff, so it still runs.
   const rust = commitChanges(root, { 'src/lib.rs': 'pub fn later() {}\n' })
   const [later] = plannedChecks(root, 'pre-push', `refs/heads/topic ${rust} refs/heads/topic ${oid}`)
@@ -134,7 +135,7 @@ test('the shell hook forwards every remote baseline to a shared proposed driver'
   const driver = "import { readFileSync } from 'node:fs'; console.error('REFS=' + readFileSync(0, 'utf8').trim().split('\\n').length)\n"
   const proposed = commitChanges(root, { 'scripts/dev/verify.mjs': driver })
   const input = `refs/heads/topic ${proposed} refs/heads/a ${before}\nrefs/heads/topic ${proposed} refs/heads/b ${zero}\n`
-  const run = spawnSync('sh', [repoPath('.githooks/pre-push')], { cwd: root, input, encoding: 'utf8' })
+  const run = spawnSync('sh', [repoPath('.githooks/pre-push')], { cwd: root, env: gitEnvironment(), input, encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stderr.trim(), 'REFS=2')
 }))
