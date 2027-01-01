@@ -89,6 +89,9 @@ impl<'s> Module<'s> {
             self.linked.is_empty(),
             "linked summaries remain after exports"
         );
+        if lookup.depth == 0 {
+            self.record_root_namespace_load(lookup);
+        }
         let safe_links = std::mem::take(&mut state.safe_links);
         let recorded = state.finish();
         self.safe_links.extend(safe_links);

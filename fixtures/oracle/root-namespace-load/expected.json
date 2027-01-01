@@ -1,0 +1,21 @@
+{
+  "files": {
+    "eager.test.ts": {
+      "tasks": 3,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "type-only.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
+    "raw.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
+    "side-effect.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
+    "imported-barrel.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    }
+  }
+}
