@@ -22,9 +22,15 @@ fn stdout_reporters_write_to_stdout_and_create_no_file_report() {
         let dir = tempfile::tempdir().unwrap();
         write_duplicate_fixture(dir.path());
         let mut cmd = Command::cargo_bin("vitest-dedup").unwrap();
+        cmd.current_dir(dir.path());
         cmd.arg(dir.path());
-        cmd.args(["--reporters", &name]);
+        cmd.args(["--reporters", &name, "--threshold", "100"]);
         let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "stdout reporter `{name}` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(
             !stdout.trim().is_empty(),

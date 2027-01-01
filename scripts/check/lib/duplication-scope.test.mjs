@@ -13,6 +13,8 @@ function withTree(action) {
   try {
     const source = join(root, 'source')
     const files = ['src/lib.rs', 'src/tests.rs', 'tests/cli_process.rs',
+      'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs',
+      'tests/imported_delivery/revisions.rs', 'tests/imported_delivery_extra/fixture.rs',
       'tests/other.rs', 'tests/support/git.rs', 'npm/lib/launcher.mjs',
       'npm/test/example.test.mjs', 'npm/test/support/helper.mjs',
       'scripts/check/example.test.mjs', 'scripts/dev/example.test.mjs',
@@ -36,8 +38,11 @@ test('the actual staging owner measures all owned tests without changing legacy 
     const paths = (id) => [...staged.get(id).keys()].map((path) => path.replaceAll('\\', '/')).sort()
     assert.equal(staged.size, 5)
     assert.deepEqual(paths('rust'), ['src/lib.rs'])
-    assert.deepEqual(paths('rust-tests'), ['src/tests.rs', 'tests/cli_process.rs'])
-    assert.deepEqual(paths('rust-all-tests'), ['src/tests.rs', 'tests/cli_process.rs', 'tests/other.rs', 'tests/support/git.rs'])
+    assert.deepEqual(paths('rust-tests'), ['src/tests.rs', 'tests/cli_process.rs',
+      'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs', 'tests/imported_delivery/revisions.rs'])
+    assert.deepEqual(paths('rust-all-tests'), ['src/tests.rs', 'tests/cli_process.rs',
+      'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs', 'tests/imported_delivery/revisions.rs',
+      'tests/imported_delivery_extra/fixture.rs', 'tests/other.rs', 'tests/support/git.rs'])
     assert.deepEqual(paths('js'), ['.github/actions/vitest-dedup/contracts.mjs', 'npm/lib/launcher.mjs', 'scripts/dev/command.mjs'])
     assert.deepEqual(paths('js-tests'), ['.github/actions/vitest-dedup/index.test.mjs', 'npm/test/example.test.mjs', 'npm/test/support/helper.mjs',
       'scripts/check/example.test.mjs', 'scripts/dev/example.test.mjs', 'scripts/release/example.test.mjs'])

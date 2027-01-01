@@ -3,14 +3,14 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 
 const controller = fileURLToPath(new URL('../../scripts/release/check-recovery-release.mjs', import.meta.url))
 
 /** Execute the real entry point while replacing only the external GitHub CLI response. */
 function runCli(t, { reply = JSON.stringify({ tagName: 'v0.2.0', isDraft: false }), failure, repository = true } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'recovery-cli-'))
+  const root = mkdtempSync(join(tmpdir(), 'recovery cli #-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
   const preload = join(root, 'provider.mjs'), calls = join(root, 'calls.json')
   writeFileSync(preload, `
@@ -30,7 +30,7 @@ function runCli(t, { reply = JSON.stringify({ tagName: 'v0.2.0', isDraft: false 
   `)
   const env = { ...process.env, GH_REPO: 'owner/project', RELEASE_TAG: 'v0.2.0' }
   if (!repository) delete env.GH_REPO
-  const result = spawnSync(process.execPath, ['--import', preload, controller], {
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, controller], {
     cwd: root, env, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
   })
   return { ...result, calls: existsSync(calls) ? JSON.parse(readFileSync(calls, 'utf8')) : null }

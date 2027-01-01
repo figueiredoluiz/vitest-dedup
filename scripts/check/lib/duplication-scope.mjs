@@ -109,7 +109,7 @@ export const isTestOnlyRustFile = (path) =>
 /** Preserve the original test population while also measuring all integration sources. */
 export function legacyRustTest(path) {
   return path.startsWith(`src${sep}`) || path === `tests${sep}cli_process.rs` ||
-    path === `tests${sep}imported_delivery.rs`
+    path === `tests${sep}imported_delivery.rs` || path.startsWith(`tests${sep}imported_delivery${sep}`)
 }
 
 /** Reject truncated, substituted or implausible measurement populations before applying a percentage. */
