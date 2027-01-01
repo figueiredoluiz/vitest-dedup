@@ -1,5 +1,47 @@
 use super::*;
 
+/// An invoked, stable local wrapper loads through a namespace barrel. Merely declaring it,
+/// binding a generator, or replacing it with an inert function creates no load.
+#[test]
+fn eager_local_wrapper_loads_through_a_namespace_barrel() {
+    let root = include_str!("../../../fixtures/oracle/eager-local-wrapper/eager.test.ts");
+    let eager = include_str!("../../../fixtures/oracle/eager-local-wrapper/eager.ts");
+    let barrel = include_str!("../../../fixtures/oracle/eager-local-wrapper/eager-barrel.ts");
+    let deferred = include_str!("../../../fixtures/oracle/eager-local-wrapper/deferred.ts");
+    let load_offset = root.find("import './eager-barrel'").unwrap() as u32;
+    let observe = |helper: &str, loads: &[u32]| {
+        let files = [("eager.ts", helper), ("eager-barrel.ts", barrel)];
+        let (found, parsed) = inventory_with_tree(root, &files, false);
+        assert_eq!(parsed.parse_errors, 0, "{helper}");
+        assert_eq!(found.sites.len(), 2, "{helper}");
+        assert!(!found.imports_limited, "{helper}");
+        assert_eq!(found.loads, loads, "{helper}");
+    };
+    observe(eager, &[load_offset]);
+    let declaration = eager.strip_suffix("\nregister()\n").unwrap();
+    let hoisted = declaration.replace("function register", "register()\n\nfunction register");
+    assert_ne!(hoisted, declaration);
+    observe(&hoisted, &[load_offset]);
+    let wrapped = eager.replace("\nregister()\n", "\n(register as typeof register)()\n");
+    assert_ne!(wrapped, eager);
+    observe(&wrapped, &[load_offset]);
+    observe(deferred, &[]);
+    for (anchor, changed) in [
+        ("function register", "function* register"),
+        ("\nregister()\n", "\nregister = () => {}\nregister()\n"),
+        ("\nregister()\n", "\nif (false) register()\n"),
+        (
+            "\nregister()\n",
+            "\nconst alias = register\nfunction registerOther() {}\nregisterOther()\n",
+        ),
+        ("\nregister()\n", "\nunknown()\nregister()\n"),
+    ] {
+        assert_eq!(eager.matches(anchor).count(), 1);
+        let source = eager.replace(anchor, changed);
+        observe(&source, &[]);
+    }
+}
+
 /// A project namespace re-export transports the module's eager effect, while its member stays
 /// unproved as a registration function.
 #[test]

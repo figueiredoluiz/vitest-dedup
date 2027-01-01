@@ -12,14 +12,17 @@ use super::{Declaration, NodeId, Parsed, Tree};
 /// uncertain and exhausted proofs return false, debiting the supplied shared work allowance.
 pub fn call_completes_inertly(parsed: &Parsed, call: NodeId, work: &mut usize) -> bool {
     let mut proof = OperandProof::new(parsed, *work);
-    let known = proof.local_call(call).is_some();
+    let known = proof
+        .local_call_body(call)
+        .is_some_and(|body| proof.inert_body(body));
     *work = proof.remaining();
     known
 }
 
 impl OperandProof<'_> {
-    /// Reject unsupported call shapes before declaration indexing or body traversal.
-    fn local_call(&mut self, call: NodeId) -> Option<()> {
+    /// Resolve the body that a reached, zero-argument call of a stable local function invokes.
+    /// The caller proves reachability and what evaluating the body does.
+    pub(crate) fn local_call_body(&mut self, call: NodeId) -> Option<NodeId> {
         let parsed = self.parsed();
         if parsed.parse_errors != 0 || !parsed.module_syntax_proved {
             return None;
@@ -33,8 +36,7 @@ impl OperandProof<'_> {
             return None;
         }
         let callee = self.inner(tree.child(call, "callee")?)?;
-        let body = self.local_body(callee)?;
-        self.inert_body(body).then_some(())
+        self.local_body(callee)
     }
 
     /// Resolve the actual binding and consume its existing immutable/read-completion result.

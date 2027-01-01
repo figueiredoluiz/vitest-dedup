@@ -10,7 +10,8 @@ impl<'s> Module<'s> {
         eager_load: bool,
         exports: &mut HashMap<String, Export>,
     ) {
-        if eager_load || self.has_eager_registrations(found) {
+        if eager_load || self.has_eager_registrations(found) || self.has_eager_local_wrapper(found)
+        {
             exports.insert(ON_LOAD.to_owned(), Export::EagerLoad);
         } else if exports.get(ON_LOAD) != Some(&Export::EagerLoad) {
             // Preserve the existing conservative effect for ordinary imports: a registration
