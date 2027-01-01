@@ -303,7 +303,7 @@ struct Module<'s> {
     selected_namespace_import: Option<NodeId>,
     /// The export summary of each followed static module link, read once and shared by repeated
     /// links to one specifier.
-    linked: HashMap<NodeId, Option<Linked>>,
+    linked: HashMap<NodeId, Linked>,
     /// What each runtime module link proves about the framework receiver.
     links: HashMap<NodeId, Link>,
     /// Static links the TypeScript transform removes: they neither load nor expose anything.

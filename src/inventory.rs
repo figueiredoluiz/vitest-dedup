@@ -211,6 +211,8 @@ const MAX_IMPORT_ANALYSIS_PASSES: usize = 3;
 const MAX_IMPORT_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// Estimated parse and export-summary bytes retained for repeated imports in one pass.
 const MAX_IMPORT_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+/// Estimated bytes for static link summaries held by the active module analyses.
+const MAX_LINKED_SUMMARY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which bounded import resource stopped one root's inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +223,8 @@ pub(crate) enum ImportLimitKind {
     Analyses,
     /// Imported sources would pass the reading's source allowance.
     SourceBytes,
+    /// A static link would exceed the active analyses' retention allowance.
+    LinkedSummaryBytes,
 }
 
 /// The bounded import resource that ended the final pass over one root.
@@ -245,6 +249,7 @@ impl ImportLimit {
             ImportLimitKind::Depth => "depth",
             ImportLimitKind::Analyses => "module-analysis count",
             ImportLimitKind::SourceBytes => "source-byte work",
+            ImportLimitKind::LinkedSummaryBytes => "linked-summary byte",
         };
         let module = self.module.to_string_lossy().replace('\\', "/");
         format!(
@@ -331,6 +336,8 @@ struct ImportWork {
     parsed_imports: HashMap<PathBuf, ParsedImport>,
     /// Estimated bytes retained for parses and cycle summaries, including entries in active use.
     retained_bytes: usize,
+    /// Estimated retained link bytes charged to the current frame and its ancestors.
+    linked_summary_bytes: usize,
     /// Export replay validations attempted in this pass, separately bounded by the analysis cap.
     replay_checks: usize,
     /// Whether completed cache entries are the only lasting effects of this pass.
@@ -353,6 +360,7 @@ impl Default for ImportWork {
             source_limit_refusals: HashSet::new(),
             parsed_imports: HashMap::new(),
             retained_bytes: 0,
+            linked_summary_bytes: 0,
             replay_checks: 0,
             retry_safe: true,
         }

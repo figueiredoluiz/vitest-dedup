@@ -125,7 +125,7 @@ impl<'s> Module<'s> {
             }
             return;
         }
-        let Some(theirs) = self.linked.remove(&statement).flatten() else {
+        let Some(theirs) = self.linked.remove(&statement) else {
             return;
         };
         if theirs.admitted {
@@ -218,7 +218,7 @@ impl<'s> Module<'s> {
             return;
         }
 
-        let link = self.linked.remove(&statement).flatten();
+        let link = self.linked.remove(&statement);
         if let Some(proof) = link.as_ref().filter(|proof| proof.admitted) {
             state.record_load(statement, &proof.load_events);
             // Providers behind an unproved star edge stay uncounted.

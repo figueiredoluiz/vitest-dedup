@@ -165,6 +165,9 @@ impl Modules {
         request: ProjectImport<'_>,
         imports: &mut ProjectImports,
     ) -> Option<ModuleExports> {
+        if self.work.linked_summaries_exhausted() {
+            return None;
+        }
         self.work.source_view_read.set(true);
         let ProjectImport {
             from,
@@ -179,6 +182,9 @@ impl Modules {
         let observed = resolved
             .as_deref()
             .map(|path| self.exports(path, setting, depth));
+        if self.work.linked_summaries_exhausted() {
+            return None;
+        }
         imports.record_cycle_edge(
             resolved
                 .as_deref()
@@ -194,19 +200,7 @@ impl Modules {
                 self.sources
                     .unique_relative_source(from, specifier, file, setting.root)
             });
-        imports.sole_source_limit = if imports.seen {
-            None
-        } else {
-            resolved
-                .as_ref()
-                .filter(|path| self.work.source_limit_refusals.contains(*path))
-                .map(|dependency| SourceLimitEdge {
-                    specifier: specifier.to_owned(),
-                    dependency: dependency.clone(),
-                })
-        };
-        imports.last_resolved = resolved;
-        imports.seen = true;
+        imports.record_resolution(resolved, specifier, &self.work);
         exports
     }
 

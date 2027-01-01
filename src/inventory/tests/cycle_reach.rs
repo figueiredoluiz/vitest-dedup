@@ -120,12 +120,12 @@ fn module_export_cache_retains_owned_bytes() {
             "module.ts".into(),
             (false, crate::framework::Formatting::Unknown),
         ),
-        super::super::ModuleExports {
-            names: std::sync::Arc::new(
-                [("named".repeat(2048), super::super::Export::Namespace)].into(),
-            ),
-            ..super::super::ModuleExports::default()
-        },
+        super::super::ModuleExports::new(
+            [("named".repeat(2048), super::super::Export::Namespace)].into(),
+            Default::default(),
+            Default::default(),
+            false,
+        ),
     );
     assert!(modules.heap_bytes() > reserved);
 }

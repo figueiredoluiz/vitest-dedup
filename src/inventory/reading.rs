@@ -107,6 +107,13 @@ pub(super) fn read(
 }
 
 impl ImportWork {
+    /// Whether a link budget refusal prevents further project lookups in this pass.
+    pub(super) fn linked_summaries_exhausted(&self) -> bool {
+        self.refusal
+            .as_ref()
+            .is_some_and(|limit| limit.kind == ImportLimitKind::LinkedSummaryBytes)
+    }
+
     /// Release only the temporary proofs and retained-byte accounting when a reading returns.
     fn clear_retained(&mut self) {
         self.source_limit_refusals = HashSet::new();

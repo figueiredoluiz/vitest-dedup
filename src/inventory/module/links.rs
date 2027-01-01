@@ -1,6 +1,8 @@
 //! Static import retention, link summaries, and import binding provenance.
 
 use super::*;
+use crate::inventory::imports::ResolvedImport;
+use crate::memory::HeapBytes;
 
 /// Linked names shared by different spellings of the same resolved module.
 type SharedExportSummaries = HashMap<PathBuf, Arc<HashMap<String, Export>>>;
@@ -60,12 +62,7 @@ impl<'s> Module<'s> {
 
     /// Read every module link once: the export summaries the import and export passes reuse, and
     /// what each runtime link proves about the framework receiver.
-    pub(super) fn collect_links(
-        &mut self,
-        modules: &mut Modules,
-        depth: usize,
-        imports: &mut ProjectImports,
-    ) {
+    pub(super) fn collect_links(&mut self, lookup: &mut ExportLookup<'_>) {
         let tree = self.tree;
         // Keyed by the resolved module, so every spelling of one import shares its summary.
         let mut shared = SharedExportSummaries::new();
@@ -76,16 +73,18 @@ impl<'s> Module<'s> {
             else {
                 continue;
             };
-            if self.static_link_erased(statement, source, modules) {
+            if self.static_link_erased(statement, source, lookup.modules) {
                 self.erased_links.insert(statement);
                 continue;
             }
             if self.static_link_followed(statement, source) {
-                let request = ProjectImport::new(self.path, source, self.setting, depth + 1);
-                let exports = modules
-                    .project_exports(request, imports)
-                    .map(|proof| Self::retain_linked_summary(proof, imports, modules, &mut shared));
-                self.linked.insert(statement, exports);
+                let request = ProjectImport::new(self.path, source, self.setting, lookup.depth + 1);
+                let proof = lookup.modules.project_exports(request, lookup.imports);
+                if let Some(link) =
+                    proof.and_then(|proof| self.retain_linked_summary(proof, lookup, &mut shared))
+                {
+                    self.linked.insert(statement, link);
+                }
             }
         }
         self.record_runtime_links();
@@ -132,42 +131,53 @@ impl<'s> Module<'s> {
 
     /// Read the recorded resolution once and share a summary only when the facts agree.
     fn retain_linked_summary(
+        &self,
         proof: ModuleExports,
-        imports: &ProjectImports,
-        modules: &Modules,
+        lookup: &mut ExportLookup<'_>,
         shared: &mut SharedExportSummaries,
-    ) -> Linked {
-        // Read the resolution this call recorded before the next link replaces it.
-        let admitted = imports.last_unique_relative
+    ) -> Option<Linked> {
+        let path = lookup.imports.last_resolved.as_ref()?;
+        // Only equal name tables share the same allocation and charge.
+        let held = shared.get(path).filter(|&held| {
+            Arc::ptr_eq(held, &proof.names) || held.as_ref() == proof.names.as_ref()
+        });
+        let bytes = linked_summary_bytes(&proof, path.heap_bytes(), held.is_some());
+        let import = ResolvedImport::new(path, self.setting, lookup.depth + 1);
+        if !lookup.modules.reserve_linked_summary(import, bytes) {
+            return None;
+        }
+        let admitted = lookup.imports.last_unique_relative
             && proof.safe_dependency
-            && imports
-                .last_resolved
-                .as_deref()
-                .is_some_and(|dependency| modules.transform_config_known(dependency));
-        // Only an equal summary is shared: a partial one never stands for a
-        // complete one.
-        let resolved = imports.last_resolved.clone();
-        let held = resolved.as_ref().and_then(|path| shared.get(path));
+            && lookup.modules.transform_config_known(path);
         let names = match held {
-            Some(held) if Arc::ptr_eq(held, &proof.names) || **held == *proof.names => {
-                Arc::clone(held)
-            }
-            _ => {
+            Some(held) => Arc::clone(held),
+            None => {
                 #[cfg(test)]
                 LINKED_SUMMARIES.with(|count| count.set(count.get() + 1));
-                let names = proof.names;
-                if let Some(path) = resolved {
-                    shared.insert(path, Arc::clone(&names));
-                }
-                names
+                shared.insert(path.clone(), Arc::clone(&proof.names));
+                proof.names
             }
         };
-        Linked {
+        Some(Linked {
             names,
             conditional: proof.conditional,
             load_events: proof.load_events,
             receivers_tracked: proof.receivers_tracked,
             admitted,
-        }
+        })
     }
+}
+
+/// Charge link-local metadata and the name table only when it needs its own shared entry.
+fn linked_summary_bytes(proof: &ModuleExports, path_bytes: usize, shared: bool) -> usize {
+    let bytes = std::mem::size_of::<(NodeId, Linked)>()
+        .saturating_add(proof.conditional.heap_bytes())
+        .saturating_add(proof.load_events.heap_bytes());
+    if shared {
+        return bytes;
+    }
+    bytes
+        .saturating_add(proof.names_heap_bytes())
+        .saturating_add(std::mem::size_of::<(PathBuf, Arc<HashMap<String, Export>>)>())
+        .saturating_add(path_bytes)
 }
