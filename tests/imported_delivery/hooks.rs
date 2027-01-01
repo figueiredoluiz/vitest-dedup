@@ -196,14 +196,30 @@ fn imported_only_tests_build_hook_chains_and_keep_their_caller() {
     rule_report_command(root, Rule::RedundantHook)
         .assert()
         .code(0);
-    let findings = report(root)["findings"].as_array().unwrap().clone();
+    let result = report(root);
+    assert_eq!(result["testsAnalyzed"], 2, "{result}");
+    let findings = result["findings"].as_array().unwrap().clone();
     assert_eq!(findings.len(), 1, "{findings:?}");
-    for participant in findings[0]["registrationFiles"].as_array().unwrap() {
-        assert_eq!(
-            participant,
-            &serde_json::json!(["first.test.ts", "second.test.ts"])
-        );
-    }
+    let finding = &findings[0];
+    let locations = finding["locations"].as_array().unwrap();
+    let paths: Vec<_> = locations
+        .iter()
+        .map(|location| location["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["runner.ts", "runner.ts"], "{finding}");
+    assert_eq!(
+        finding["registrationFiles"].as_array().unwrap().len(),
+        locations.len(),
+        "{finding}"
+    );
+    assert_eq!(
+        finding["registrationFiles"],
+        serde_json::json!([
+            ["first.test.ts", "second.test.ts"],
+            ["first.test.ts", "second.test.ts"]
+        ]),
+        "{finding}"
+    );
 }
 /// Library callers can construct and exhaustively destructure the file read result.
 #[test]

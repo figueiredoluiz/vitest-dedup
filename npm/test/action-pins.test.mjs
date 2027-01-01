@@ -103,18 +103,21 @@ test('workflow consumers install the YAML parser and local gates enforce pins', 
 
 /** Effective workflow/job permissions govern every cache-restoring step. */
 function assertSafeJob(workflow, job, file) {
-      for (const step of job.steps ?? []) {
-        if (step.uses?.startsWith('actions/checkout@')) {
-          assert.equal(step.with?.['persist-credentials'], false, `${file}: checkout credentials`)
-        }
-        const permissions = job.permissions ?? workflow.permissions
-        const privileged = permissions === 'write-all' || permissions?.['id-token'] === 'write'
-        if (privileged && step.uses?.startsWith('actions/setup-node@')) {
-          assert.equal(step.with?.['package-manager-cache'], false, `${file}: privileged cache`)
-        }
-        if (privileged) assert.ok(!/^(?:actions\/cache|Swatinem\/rust-cache)@/.test(step.uses ?? ''),
-          `${file}: privileged cache restore`)
-      }
+  const permissions = job.permissions ?? workflow.permissions
+  const privileged = permissions === 'write-all' || permissions?.['id-token'] === 'write'
+  for (const step of job.steps ?? []) {
+    const uses = (step.uses ?? '').toLowerCase()
+    if (uses.startsWith('actions/checkout@')) {
+      assert.equal(step.with?.['persist-credentials'], false, `${file}: checkout credentials`)
+    }
+    if (!privileged) continue
+    if (uses.startsWith('actions/setup-node@')) {
+      assert.equal(step.with?.['package-manager-cache'], false, `${file}: privileged cache`)
+      assert.ok(!step.with?.cache, `${file}: privileged explicit cache`)
+    }
+    assert.ok(!/^(?:actions\/cache(?:\/restore)?|swatinem\/rust-cache)@/.test(uses),
+      `${file}: privileged cache restore`)
+  }
 }
 
 test('checkout credentials and privileged package caches are disabled', () => {
@@ -126,12 +129,40 @@ test('checkout credentials and privileged package caches are disabled', () => {
 })
 
 test('inherited write permissions and generic cache actions cannot evade the workflow control', () => {
-  const workflow = { permissions: { 'id-token': 'write' } }
-  for (const uses of ['actions/cache@pin', 'Swatinem/rust-cache@pin', 'actions/setup-node@pin']) {
-    assert.throws(() => assertSafeJob(workflow, { steps: [{ uses }] }, 'owned.yml'), /privileged cache/)
-    assert.doesNotThrow(() => assertSafeJob(workflow, { permissions: {}, steps: [{ uses }] }, 'owned.yml'))
+  const contexts = [
+    [{ permissions: { 'id-token': 'write' } }, {}],
+    [{ permissions: 'write-all' }, {}],
+    [{ permissions: { contents: 'read' } }, { permissions: { 'id-token': 'write' } }],
+    [{ permissions: {} }, { permissions: 'write-all' }],
+  ]
+  for (const [workflow, job] of contexts) {
+    for (const action of ['actions/cache', 'actions/cache/restore', 'ACTIONS/CACHE/restore',
+      'Swatinem/rust-cache', 'SWATINEM/RUST-CACHE', 'actions/setup-node', 'ACTIONS/SETUP-NODE']) {
+      const uses = `${action}@${sha}`
+      assert.throws(() => assertSafeJob(workflow, { ...job, steps: [{ uses }] }, 'owned.yml'), /privileged.*cache/)
+      assert.doesNotThrow(() => assertSafeJob(workflow, { permissions: {}, steps: [{ uses }] }, 'owned.yml'))
+    }
+    assert.doesNotThrow(() => assertSafeJob(workflow, { ...job, steps: [
+      { uses: `actions/setup-node@${sha}`, with: { 'package-manager-cache': false } },
+    ] }, 'owned.yml'))
   }
-  assert.doesNotThrow(() => assertSafeJob(workflow, { steps: [
-    { uses: 'actions/setup-node@pin', with: { 'package-manager-cache': false } },
-  ] }, 'owned.yml'))
+})
+
+test('disabling automatic caching does not allow an explicit privileged setup-node cache', () => {
+  const workflow = { permissions: { 'id-token': 'write' } }
+  for (const cache of ['npm', 'pnpm', 'yarn', '${{ inputs.manager }}']) {
+    const job = { steps: [{ uses: `actions/setup-node@${sha}`, with: { 'package-manager-cache': false, cache } }] }
+    assert.throws(() => assertSafeJob(workflow, job, 'owned.yml'), /privileged explicit cache/)
+    assert.doesNotThrow(() => assertSafeJob({}, job, 'owned.yml'))
+  }
+})
+
+test('checkout identity casing cannot restore persisted credentials', () => {
+  for (const action of ['actions/checkout', 'ACTIONS/CHECKOUT']) {
+    const uses = `${action}@${sha}`
+    for (const withOptions of [undefined, { 'persist-credentials': true }]) {
+      assert.throws(() => assertSafeJob({}, { steps: [{ uses, with: withOptions }] }, 'owned.yml'), /checkout credentials/)
+    }
+    assert.doesNotThrow(() => assertSafeJob({}, { steps: [{ uses, with: { 'persist-credentials': false } }] }, 'owned.yml'))
+  }
 })
