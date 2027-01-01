@@ -1,6 +1,7 @@
 //! Registration exports forwarded through star and namespace declarations.
 
 use super::*;
+use std::collections::BTreeMap;
 
 /// The source and statement of a namespace re-export.
 struct SourceExport<'s> {
@@ -17,11 +18,13 @@ pub(super) struct ExportTable {
     conditional: ConditionalLoad,
     pub(super) safe_links: Vec<NodeId>,
     load_events: Option<BTreeSet<PathBuf>>,
+    /// Preserve attribution for admitted re-exports when the root has a namespace candidate.
+    root_loads: Option<Vec<(NodeId, LoadEvents)>>,
 }
 
 impl ExportTable {
     /// Initialize an export scan with the module's already spelled names.
-    pub(super) fn new(spelled: HashSet<String>) -> Self {
+    pub(super) fn new(spelled: HashSet<String>, track_root_loads: bool) -> Self {
         Self {
             explicit: HashMap::new(),
             starred: HashMap::new(),
@@ -30,6 +33,7 @@ impl ExportTable {
             conditional: ConditionalLoad::None,
             safe_links: Vec::new(),
             load_events: Some(BTreeSet::new()),
+            root_loads: track_root_loads.then(Vec::new),
         }
     }
 
@@ -37,6 +41,9 @@ impl ExportTable {
     fn record_load(&mut self, statement: NodeId, load_events: &LoadEvents) {
         self.safe_links.push(statement);
         forward_load_events(&mut self.load_events, load_events.paths());
+        if let Some(loads) = &mut self.root_loads {
+            loads.push((statement, load_events.clone()));
+        }
     }
 
     /// Merge repeated explicit exports while excluding private and default builder markers.
@@ -74,7 +81,7 @@ impl ExportTable {
     }
 
     /// Explicit names win, with the original eager-load override for star exports.
-    pub(super) fn finish(mut self) -> RecordedExports {
+    pub(super) fn finish(mut self, root_loads: Option<CollectionLoads>) -> RecordedExports {
         if self.starred.get(ON_LOAD) == Some(&Export::EagerLoad) {
             self.explicit.insert(ON_LOAD.to_owned(), Export::EagerLoad);
         }
@@ -83,6 +90,7 @@ impl ExportTable {
             names: self.starred,
             conditional: self.conditional,
             load_events: self.load_events,
+            root_loads,
         }
     }
 }
@@ -267,7 +275,7 @@ impl<'s> Module<'s> {
     }
 
     /// Reuse the confined resolver and admission result for a runtime namespace source.
-    fn namespace_source(
+    pub(super) fn namespace_source(
         &self,
         source: &str,
         lookup: &mut ExportLookup<'_>,
@@ -284,36 +292,28 @@ impl<'s> Module<'s> {
         Some((theirs, admitted_edge))
     }
 
-    /// Add a proved eager namespace load unless a side-effect import already records its producer.
-    pub(super) fn record_root_namespace_load(&mut self, lookup: &mut ExportLookup<'_>) {
-        let Some((statement, source)) = self.selected_root_namespace_edge() else {
-            return;
-        };
-        let Some((theirs, true)) = self.namespace_source(source, lookup) else {
-            return;
-        };
-        let Some([producer]) = theirs.load_events.paths() else {
-            return;
-        };
-        if Some(producer) != lookup.imports.last_resolved.as_ref()
-            || theirs.conditional != ConditionalLoad::None
-            || theirs.names.get(ON_LOAD) != Some(&Export::EagerLoad)
-            || self
-                .loads
-                .iter()
-                .any(|load| load.events.paths() == Some(std::slice::from_ref(producer)))
+    /// Gate complete namespace producer counts on the root's transform and collection configuration.
+    pub(super) fn root_namespace_loads(
+        &self,
+        lookup: &mut ExportLookup<'_>,
+        namespaces: BTreeMap<NodeId, &'s str>,
+        state: &mut ExportTable,
+    ) -> Option<CollectionLoads> {
+        let offsets = self.root_producer_offsets(lookup, namespaces, state.root_loads.take()?)?;
+        if self.root_conditional == ConditionalLoad::None
+            && state.conditional == ConditionalLoad::None
+            && offsets.iter().copied().eq(self.legacy_load_offsets(None))
         {
-            return;
+            return None;
         }
-        if lookup.modules.transform_config_known(self.path)
+        (lookup.modules.transform_config_known(self.path)
             && lookup
                 .modules
-                .default_module_collection(self.path, self.setting.root, self.source)
-        {
-            let offset = self.tree.span(statement).start;
-            let position = self.loads.partition_point(|load| load.offset < offset);
-            self.record_import_load(offset, Some(Export::EagerLoad), theirs.load_events);
-            self.loads[position..].rotate_right(1);
-        }
+                .default_module_collection(self.path, self.setting.root, self.source))
+        .then_some(CollectionLoads {
+            collected: true,
+            reports_withheld: false,
+            offsets,
+        })
     }
 }

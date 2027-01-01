@@ -36,7 +36,7 @@ fn root_namespace_reexport_keeps_an_eager_load() {
 
 /// Reuse existing import counts and withhold a new load when a root or producer is uncertain.
 #[test]
-fn root_namespace_load_requires_an_isolated_eager_producer() {
+fn root_namespace_load_requires_proved_collection() {
     let eager = include_str!("../../../fixtures/oracle/root-namespace-load/eager.test.ts");
     let helper = include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts");
     let files = [("helper.ts", helper)];
@@ -46,7 +46,10 @@ fn root_namespace_load_requires_an_isolated_eager_producer() {
             "export { type Marker } from './erased'",
             Some("export * as fixture"),
         ),
-        ("export * as repeated from './helper'", None),
+        (
+            "export * as repeated from './helper'",
+            Some("export * as fixture"),
+        ),
         ("unknownCall()", None),
     ] {
         assert_root_loads(
@@ -107,6 +110,166 @@ fn root_namespace_load_with_side_effect_imports() {
         2,
         &["export * as fixture", "import './additional'"],
     );
+}
+
+/// A root with a dynamic mock retains its import counts and refuses namespace loads.
+#[test]
+fn root_namespace_loads_withhold_on_dynamic_mock() {
+    use crate::framework::{Dialect, Namespace};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = include_str!("../../../fixtures/oracle/root-namespace-load/mixed.test.ts");
+    for (path, source) in [
+        (
+            "helper.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts"),
+        ),
+        (
+            "additional.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/additional.ts"),
+        ),
+    ] {
+        fs::write(dir.path().join(path), source).unwrap();
+    }
+    let source = format!(
+        "{root}\nimport {{ vi as tools }} from 'vitest';\ntest('mock', () => tools.doMock('./helper'));"
+    );
+    let path = dir.path().join("mixed.test.ts");
+    let parsed = parse(&path, &source).unwrap();
+    assert_eq!(parsed.parse_errors, 0);
+    let import_offset = source.find("import './additional'").unwrap() as u32;
+    // Let the mock binding pass the named-import proof to exercise the separate effect gate.
+    let dialect_with_mock_import = Dialect {
+        namespaces: &[
+            Namespace {
+                name: "expect",
+                canonical: "expect",
+                assertion: true,
+            },
+            Namespace {
+                name: "vi",
+                canonical: "vi",
+                assertion: true,
+            },
+        ],
+        ..DIALECT
+    };
+    for dialect in [&DIALECT, &dialect_with_mock_import] {
+        let setting = Setting {
+            root: dir.path(),
+            dialect,
+            globals: false,
+            major: crate::framework::Formatting::Unknown,
+        };
+        let found = inventory(
+            Input::new(&path, &source, &parsed, setting),
+            &mut Modules::default(),
+        );
+        assert_eq!(found.sites.len(), 3);
+        assert!(found.non_hoisted_mock);
+        assert!(!found.conditional_provider_limit);
+        assert_eq!(found.loads, [import_offset]);
+    }
+}
+
+/// Count distinct conditional and eager producers through every admitted runtime link.
+#[test]
+fn root_namespace_loads_reconcile_producers_across_static_links() {
+    let conditional =
+        include_str!("../../../fixtures/oracle/root-namespace-load/conditional.test.ts");
+    let mixed = include_str!("../../../fixtures/oracle/root-namespace-load/links.test.ts");
+    let files = [
+        (
+            "conditional.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/conditional.ts"),
+        ),
+        (
+            "conditional-peer.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/conditional-peer.ts"),
+        ),
+        (
+            "helper.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts"),
+        ),
+        (
+            "additional.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/additional.ts"),
+        ),
+        (
+            "barrel.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/barrel.ts"),
+        ),
+    ];
+    assert_root_loads(
+        conditional,
+        &files,
+        2,
+        &[
+            "export * as first",
+            "export * as second",
+            "import './helper'",
+        ],
+    );
+    assert_root_loads(
+        mixed,
+        &files,
+        1,
+        &["import { marker }", "export * as relay", "export * from"],
+    );
+    for edge in [
+        "export * as unproved from './missing'",
+        "export * as raw from './helper?raw'",
+    ] {
+        assert_root_loads(
+            &format!("{conditional}\n{edge}\n"),
+            &files,
+            2,
+            &["import './helper'"],
+        );
+    }
+}
+
+/// Excess namespace fanout stops before resolution on both cold and warm paths.
+#[test]
+fn root_namespace_loads_bound_resolution_fanout() {
+    use std::fmt::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("helper.ts"),
+        include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts"),
+    )
+    .unwrap();
+    let path = root.join("eager.test.ts");
+    let setting = Setting {
+        root,
+        dialect: &DIALECT,
+        globals: false,
+        major: crate::framework::Formatting::Unknown,
+    };
+    let bound = super::super::MAX_TRACKED_PROVIDERS;
+    let mut modules = Modules::default();
+    for (edges, loads, lookups) in [(bound, 1, bound), (bound + 1, 0, 0)] {
+        let mut source = "import { test } from 'vitest'\n".to_owned();
+        for edge in 0..edges {
+            writeln!(source, "export * as edge{edge} from './helper'").unwrap();
+        }
+        source.push_str("test('visible control', () => {})");
+        let parsed = parse(&path, &source).unwrap();
+        assert_eq!(parsed.parse_errors, 0);
+        for _ in 0..2 {
+            crate::lang::UNIQUE_RELATIVE_CHECKS.with(|count| count.set(0));
+            let found = inventory(Input::new(&path, &source, &parsed, setting), &mut modules);
+            assert_eq!(found.sites.len(), 1);
+            assert_eq!(found.loads.len(), loads);
+            assert!(found.import_limit.is_none());
+            assert_eq!(
+                crate::lang::UNIQUE_RELATIVE_CHECKS.with(|count| count.replace(0)),
+                lookups,
+            );
+        }
+    }
 }
 
 /// A raw namespace export does not parse the underlying source as a module.

@@ -27,18 +27,18 @@ pub(in crate::inventory) fn analyse(
         imports,
         depth,
     };
-    let (found, stored_builders, eager) = module.collect_registrations(&mut lookup);
-    let mut recorded = module.exports(&mut lookup, &found, &stored_builders);
-    let receivers_tracked = module.export_receivers_tracked(depth);
-    module.record_eager_export(&found, eager, &mut recorded.names);
+    let registrations = module.collect_registrations(&mut lookup);
     let mocks = ModuleMocks {
         non_hoisted: module.non_hoisted_mock(),
         in_place: module.in_place_mocks(),
     };
-    let proof = module.dependency_proof(&lookup, &mut recorded, &mocks);
-    let loads = module.collection_loads(&mut lookup, &recorded.load_events, &proof);
+    let tracked_effects = module.tracks_dependency_effects(&mocks);
+    let mut recorded = module.exports(&mut lookup, &registrations, tracked_effects);
+    let receivers_tracked = module.export_receivers_tracked(depth);
+    let proof = module.dependency_proof(&lookup, &mut recorded, tracked_effects);
+    let loads = module.collection_loads(&mut lookup, &mut recorded, &proof);
     lookup.modules.work.linked_summary_bytes = parent_link_bytes;
-    let outputs = module.site_outputs(found, &recorded.names, depth == 0);
+    let outputs = module.site_outputs(registrations.sites, &recorded.names, depth == 0);
     let unreadable_fixture_exports = module.unreadable_fixture_exports();
     let direct_unreadable_fixture = module.unreadable_fixture();
     let unreadable_fixture = direct_unreadable_fixture || module.imported_unreadable_fixture;
@@ -67,10 +67,7 @@ pub(in crate::inventory) fn analyse(
 
 impl<'s> Module<'s> {
     /// Gather registration and builder facts after static links and origins have settled.
-    fn collect_registrations(
-        &mut self,
-        lookup: &mut ExportLookup<'_>,
-    ) -> (Vec<Found>, HashSet<SymbolId>, bool) {
+    fn collect_registrations(&mut self, lookup: &mut ExportLookup<'_>) -> ModuleRegistrations {
         self.initialize_bindings();
         self.collect_links(lookup);
         let (mut stored_builders, imported_eager_load) = self.collect_origins(lookup.depth);
@@ -78,12 +75,11 @@ impl<'s> Module<'s> {
         let inline_builder_load =
             self.collect_stored_sequence_task_calls(&mut stored_builders, lookup.depth);
         self.demote_untracked_builders(lookup.depth);
-        let found = self.registrations();
-        (
-            found,
+        ModuleRegistrations {
+            sites: self.registrations(),
             stored_builders,
-            imported_eager_load || inline_builder_load,
-        )
+            eager: imported_eager_load || inline_builder_load,
+        }
     }
 
     /// Settle local binding facts without reading imports, configurations or export summaries.
