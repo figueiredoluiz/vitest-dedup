@@ -92,9 +92,10 @@ impl<'s> Module<'s> {
             .collect();
         !calls.is_empty()
             && self
-                .selected_module_expressions(|expression| {
-                    calls.contains(&expression) || self.plain_test_call(expression)
-                })
+                .selected_module_expressions(
+                    |statement| self.safe_links.contains(&statement),
+                    |expression| calls.contains(&expression) || self.plain_test_call(expression),
+                )
                 .is_some()
     }
 
@@ -113,12 +114,25 @@ impl<'s> Module<'s> {
 
     /// Prove evaluation of a module with admitted framework and safe static project links.
     pub(super) fn selected_module_tests(&self) -> Option<ModuleExpressions> {
-        self.selected_module_expressions(|expression| self.plain_test_call(expression))
+        self.selected_module_expressions(
+            |statement| self.safe_links.contains(&statement),
+            |expression| self.plain_test_call(expression),
+        )
+    }
+
+    /// Prove ordinary root collection with the candidate as its sole project dependency.
+    pub(super) fn selects_root_namespace_load(&self, link: NodeId) -> bool {
+        !self.has_untracked_loads()
+            && self.selected_module_expressions(
+                |statement| statement == link || self.erased_links.contains(&statement),
+                |expression| self.plain_test_call(expression),
+            ) == Some(ModuleExpressions::Unconditional)
     }
 
     /// Apply the existing module-completion prerequisites to an expression proof.
     fn selected_module_expressions(
         &self,
+        permits_link: impl Fn(NodeId) -> bool,
         permits_expression: impl Fn(NodeId) -> bool,
     ) -> Option<ModuleExpressions> {
         if self.evaluates
@@ -132,7 +146,7 @@ impl<'s> Module<'s> {
             self.tree,
             &self.parsed.scopes,
             |statement| {
-                self.safe_links.contains(&statement)
+                permits_link(statement)
                     || (self.tree.kind(statement) == "ImportDeclaration"
                         && self.named_framework_test_import(statement))
             },

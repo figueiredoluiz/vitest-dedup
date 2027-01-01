@@ -89,7 +89,7 @@ impl<'s> Module<'s> {
     }
 
     /// Keep a load placeholder only if it or its producers are known.
-    fn record_import_load(
+    pub(super) fn record_import_load(
         &mut self,
         offset: u32,
         load: Option<Export>,

@@ -1,6 +1,9 @@
 {
   "files": {
     "oracle/eager-local-wrapper/eager.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/root-namespace-load/eager.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/root-namespace-load/imported-barrel.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/root-namespace-load/side-effect.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/receiver-export-names/replaced-without-export.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/receiver-export-names/replaced.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/tagged-fixture-builders/replaced.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },

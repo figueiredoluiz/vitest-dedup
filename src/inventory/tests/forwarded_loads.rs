@@ -1,5 +1,112 @@
 use super::*;
 
+/// A root namespace export records the same direct helper load as the side-effect import.
+#[test]
+fn root_namespace_reexport_keeps_an_eager_load() {
+    let eager = include_str!("../../../fixtures/oracle/root-namespace-load/eager.test.ts");
+    let helper = include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts");
+    let files = [
+        ("helper.ts", helper),
+        (
+            "barrel.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/barrel.ts"),
+        ),
+    ];
+    for (source, sites, marker) in [
+        (eager, 2, Some("export * as fixture")),
+        (
+            include_str!("../../../fixtures/oracle/root-namespace-load/type-only.test.ts"),
+            1,
+            None,
+        ),
+        (
+            include_str!("../../../fixtures/oracle/root-namespace-load/side-effect.test.ts"),
+            1,
+            Some("import './helper'"),
+        ),
+        (
+            include_str!("../../../fixtures/oracle/root-namespace-load/imported-barrel.test.ts"),
+            1,
+            Some("import './barrel'"),
+        ),
+    ] {
+        assert_root_load(source, &files, sites, marker);
+    }
+}
+
+/// Reuse existing import counts and withhold a new load when a root or producer is uncertain.
+#[test]
+fn root_namespace_load_requires_an_isolated_eager_producer() {
+    let eager = include_str!("../../../fixtures/oracle/root-namespace-load/eager.test.ts");
+    let helper = include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts");
+    let files = [("helper.ts", helper)];
+    for (suffix, marker) in [
+        ("import './helper'", Some("import './helper'")),
+        (
+            "export { type Marker } from './erased'",
+            Some("export * as fixture"),
+        ),
+        ("export * as repeated from './helper'", None),
+        ("unknownCall()", None),
+    ] {
+        assert_root_load(&format!("{eager}\n{suffix}\n"), &files, 2, marker);
+    }
+    assert_root_load(
+        eager,
+        &[(
+            "helper.ts",
+            "import { test } from 'vitest'; export function register() { test('deferred', () => {}) }",
+        )],
+        2,
+        None,
+    );
+    assert_root_load(
+        eager,
+        &[
+            ("helper.ts", helper),
+            (
+                "vitest.config.ts",
+                "export default { test: { isolate: false } }",
+            ),
+        ],
+        2,
+        None,
+    );
+}
+
+/// A raw namespace export does not parse the underlying source as a module.
+#[test]
+fn root_raw_namespace_export_skips_the_source_lookup() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/oracle/root-namespace-load");
+    let path = root.join("raw.test.ts");
+    let source = include_str!("../../../fixtures/oracle/root-namespace-load/raw.test.ts");
+    let parsed = parse(&path, source).unwrap();
+    let setting = Setting {
+        root: &root,
+        dialect: &DIALECT,
+        globals: false,
+        major: crate::framework::Formatting::Unknown,
+    };
+    let mut modules = Modules::default();
+    let found = inventory(Input::new(&path, source, &parsed, setting), &mut modules);
+    assert_eq!(parsed.parse_errors, 0);
+    assert_eq!(found.sites.len(), 1);
+    assert!(found.loads.is_empty());
+    assert!(!modules.work.source_view_read.get());
+}
+
+fn assert_root_load(source: &str, files: &[(&str, &str)], sites: usize, marker: Option<&str>) {
+    let (found, parsed) = inventory_with_tree(source, files, false);
+    assert_eq!(parsed.parse_errors, 0, "{source}");
+    assert_eq!(found.sites.len(), sites, "{source}");
+    assert!(!found.imports_limited, "{source}");
+    let expected: Vec<_> = marker
+        .map(|marker| source.find(marker).unwrap() as u32)
+        .into_iter()
+        .collect();
+    assert_eq!(found.loads, expected, "{source}");
+}
+
 /// An invoked, stable local wrapper loads through a namespace barrel. Merely declaring it,
 /// binding a generator, or replacing it with an inert function creates no load.
 #[test]

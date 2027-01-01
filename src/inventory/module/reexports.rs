@@ -241,17 +241,9 @@ impl<'s> Module<'s> {
         state: &mut ExportTable,
     ) {
         let SourceExport { statement, source } = edge;
-        let request = ProjectImport::new(self.path, source, self.setting, lookup.depth + 1);
-        let Some(theirs) = lookup.modules.project_exports(request, lookup.imports) else {
+        let Some((theirs, admitted_edge)) = self.namespace_source(source, lookup) else {
             return;
         };
-        let admitted_edge = lookup.imports.last_unique_relative
-            && theirs.safe_dependency
-            && lookup
-                .imports
-                .last_resolved
-                .as_deref()
-                .is_some_and(|dependency| lookup.modules.transform_config_known(dependency));
         if admitted_edge {
             state.record_load(statement, &theirs.load_events);
         }
@@ -271,6 +263,81 @@ impl<'s> Module<'s> {
                 theirs.conditional.through_namespace()
             };
             state.conditional.absorb(&forwarded);
+        }
+    }
+
+    /// Reuse the confined resolver and admission result for a runtime namespace source.
+    fn namespace_source(
+        &self,
+        source: &str,
+        lookup: &mut ExportLookup<'_>,
+    ) -> Option<(ModuleExports, bool)> {
+        let request = ProjectImport::new(self.path, source, self.setting, lookup.depth + 1);
+        let theirs = lookup.modules.project_exports(request, lookup.imports)?;
+        let admitted_edge = lookup.imports.last_unique_relative
+            && theirs.safe_dependency
+            && lookup
+                .imports
+                .last_resolved
+                .as_deref()
+                .is_some_and(|dependency| lookup.modules.transform_config_known(dependency));
+        Some((theirs, admitted_edge))
+    }
+
+    /// Find one namespace declaration with no competing runtime project link in the test root.
+    fn root_namespace_edge(&self) -> Option<SourceExport<'s>> {
+        let tree = self.tree;
+        let mut links = tree
+            .list_entries(tree.root(), "body")
+            .flatten()
+            .filter(|statement| !self.erased_links.contains(statement))
+            .filter_map(|statement| {
+                self.static_project_module(statement)
+                    .map(|source| (statement, source))
+            });
+        let (statement, source) = links.next()?;
+        if tree.kind(statement) != "ExportAllDeclaration"
+            || tree.child(statement, "exported").is_none()
+            || links.next().is_some()
+        {
+            return None;
+        }
+        let source = tree.text(source, "value")?;
+        let relative = source.starts_with("./") || source.starts_with("../");
+        (relative && crate::lang::query(source).is_empty())
+            .then_some(SourceExport { statement, source })
+    }
+
+    /// Record the existing eager placeholder for an isolated root's only project load.
+    pub(super) fn record_root_namespace_load(&mut self, lookup: &mut ExportLookup<'_>) {
+        let Some(SourceExport { statement, source }) = self
+            .root_namespace_edge()
+            .filter(|edge| self.selects_root_namespace_load(edge.statement))
+        else {
+            return;
+        };
+        let Some((theirs, true)) = self.namespace_source(source, lookup) else {
+            return;
+        };
+        let Some([producer]) = theirs.load_events.paths() else {
+            return;
+        };
+        if Some(producer) != lookup.imports.last_resolved.as_ref()
+            || theirs.conditional != ConditionalLoad::None
+            || theirs.names.get(ON_LOAD) != Some(&Export::EagerLoad)
+        {
+            return;
+        }
+        if lookup.modules.transform_config_known(self.path)
+            && lookup
+                .modules
+                .default_module_collection(self.path, self.setting.root, self.source)
+        {
+            self.record_import_load(
+                self.tree.span(statement).start,
+                Some(Export::EagerLoad),
+                theirs.load_events,
+            );
         }
     }
 }
