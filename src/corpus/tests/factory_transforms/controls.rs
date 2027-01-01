@@ -1,6 +1,25 @@
 //! Regression controls for factory transforms.
 use super::*;
 
+/// Refused factory controls must retain every expected record and exclude all of them.
+fn assert_refused_factory_records(corpus: &FileCorpus, expected: usize) {
+    assert!(!corpus.tests.is_empty(), "{corpus:?}");
+    assert_eq!(corpus.tests.len(), expected, "{corpus:?}");
+    assert!(
+        corpus
+            .tests
+            .iter()
+            .all(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
+        "{corpus:?}"
+    );
+}
+
+/// Positive factory controls must retain their one comparable record.
+fn assert_eligible_factory_record(corpus: &FileCorpus) {
+    assert_eq!(corpus.tests.len(), 1, "{corpus:?}");
+    assert!(corpus.tests[0].exclusion.is_none(), "{corpus:?}");
+}
+
 /// Direct helpers retain harmless arity differences while refusing replaced parameter bindings.
 #[test]
 pub(super) fn runner_arity_and_parameter_redeclaration_keep_javascript_semantics() {
@@ -12,13 +31,10 @@ pub(super) fn runner_arity_and_parameter_redeclaration_keep_javascript_semantics
         ("helper.ts", helper),
     ];
     let arity_results = corpora(&files, &paths);
-    assert!(
-        arity_results
-            .iter()
-            .flat_map(|corpus| &corpus.tests)
-            .all(|case| case.exclusion.is_none()),
-        "{arity_results:?}"
-    );
+    assert_eq!(arity_results.len(), paths.len(), "{arity_results:?}");
+    for corpus in &arity_results {
+        assert_eligible_factory_record(corpus);
+    }
     let outcome = owned_outcome(paths.iter().copied().zip(arity_results).collect());
     assert_eq!(
         outcome
@@ -44,13 +60,12 @@ pub(super) fn runner_arity_and_parameter_redeclaration_keep_javascript_semantics
     ];
     let redeclared_results = corpora(&files, &paths);
     assert_eq!(
-        redeclared_results
-            .iter()
-            .map(|corpus| corpus.tests.len())
-            .sum::<usize>(),
-        2,
+        redeclared_results.len(),
+        paths.len(),
         "{redeclared_results:?}"
     );
+    assert_refused_factory_records(&redeclared_results[0], 1);
+    assert_eligible_factory_record(&redeclared_results[1]);
     let outcome = owned_outcome(paths.iter().copied().zip(redeclared_results).collect());
     assert_rule_absent(outcome, crate::model::Rule::CrossFileDuplicate);
 }
@@ -76,20 +91,9 @@ pub(super) fn assert_inherited_factory_defaults() {
         .into_iter()
         .map(|mut run| run.remove(0))
         .collect();
-    assert!(
-        results[0]
-            .tests
-            .iter()
-            .all(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
-        "{:?}",
-        results[0].tests
-    );
-    assert_eq!(results[1].tests.len(), 1, "{:?}", results[1].tests);
-    assert!(
-        results[1].tests[0].exclusion.is_none(),
-        "{:?}",
-        results[1].tests
-    );
+    assert_eq!(results.len(), paths.len(), "{results:?}");
+    assert_refused_factory_records(&results[0], 2);
+    assert_eligible_factory_record(&results[1]);
     let outcome = owned_outcome(paths.iter().copied().zip(results).collect());
     assert_rule_absent(outcome, crate::model::Rule::CrossFileDuplicate);
 }
@@ -115,7 +119,10 @@ pub(super) fn assert_nested_factory_defaults() {
         .into_iter()
         .map(|mut run| run.remove(0))
         .collect();
-    assert_all_wrappers_refused(&nested_results);
+    assert_eq!(nested_results.len(), paths.len(), "{nested_results:?}");
+    for corpus in &nested_results {
+        assert_refused_factory_records(corpus, 2);
+    }
     let outcome = owned_outcome(paths.iter().copied().zip(nested_results).collect());
     assert_rule_absent(outcome, crate::model::Rule::CrossFileDuplicate);
 }
@@ -131,14 +138,7 @@ pub(super) fn assert_async_factory_transforms() {
             &factory,
             "import {make} from './factory';const r=make();r.cases.read()",
         );
-        assert!(
-            corpus
-                .tests
-                .iter()
-                .any(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
-            "{transform}: {:?}",
-            corpus.tests
-        );
+        assert_refused_factory_records(&corpus, 2);
     }
 }
 
@@ -162,14 +162,7 @@ pub(super) fn assert_unproved_factory_default_calls() {
             &["case.test.ts"],
         )
         .remove(0);
-        assert!(
-            corpus
-                .tests
-                .iter()
-                .any(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
-            "{factory}: {:?}",
-            corpus.tests
-        );
+        assert_refused_factory_records(&corpus, 2);
     }
 }
 
@@ -185,14 +178,7 @@ pub(super) fn assert_effectful_factory_conditions() {
             &factory,
             "import {make} from './factory';const r=make();r.cases.read()",
         );
-        assert!(
-            corpus
-                .tests
-                .iter()
-                .any(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
-            "{condition}: {:?}",
-            corpus.tests
-        );
+        assert_refused_factory_records(&corpus, 2);
     }
 }
 
@@ -213,15 +199,7 @@ pub(super) fn assert_mutable_factory_parameters() {
         &["mutable.test.ts"],
     )
     .remove(0);
-    assert_eq!(mutable.tests.len(), 3, "{:?}", mutable.tests);
-    assert!(
-        mutable
-            .tests
-            .iter()
-            .all(|case| case.exclusion == Some(Exclusion::RegisteredElsewhere)),
-        "{:?}",
-        mutable.tests
-    );
+    assert_refused_factory_records(&mutable, 3);
     let outcome = owned_findings("mutable.test.ts", mutable);
     assert_rule_absent(outcome, crate::model::Rule::DuplicateTest);
 }
