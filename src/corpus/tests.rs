@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 mod activation;
+mod binding_retention;
 mod completion;
 mod dynamic_import;
 mod export_identity;
@@ -641,109 +642,6 @@ fn partial_table_keeps_its_covered_parameterization_cases() {
             "standalone already covered, allowance {allowance}"
         );
         assert_eq!(report.binding_scan_exhausted, refused != 0);
-    }
-}
-
-/// The owned mixed-rule case keeps exact findings when only trace comparisons lose their budget.
-#[test]
-fn binding_work_keeps_owned_exact_findings_at_exhaustion() {
-    use crate::model::Rule;
-    let source = concat!(
-        "test.each`value\n${1}`('unbound input', () => { const [a, b] = [1, 1]; expect(this).toBe(this); });\n",
-        include_str!("../../fixtures/recall/mixed-duplicate-test-and-subsumed/cart.test.ts")
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cart.test.ts");
-    let parsed = crate::lang::parse(&path, source).unwrap();
-    let setting = Setting::vitest5(dir.path());
-    for (limit, subsets) in [(8, 1), (0, 0)] {
-        let mut run = Run::default();
-        // Start the fixture at the tail of a file's production allowance.
-        run.binding_work.spend(256 * 1024 - limit).unwrap();
-        let corpus = super::read_parsed(
-            crate::corpus::runners::Module {
-                path: &path,
-                source,
-                parsed: &parsed,
-            },
-            setting,
-            &mut run,
-            None,
-        )
-        .unwrap();
-        assert_eq!(corpus.tests.len(), 5);
-        assert_eq!(
-            corpus.exclusions().get(&Exclusion::UnprovedTableRow),
-            Some(&1)
-        );
-        assert_eq!(
-            corpus
-                .tests
-                .iter()
-                .filter(|test| test.exclusion.is_none() && test.trace_complete)
-                .count(),
-            if limit == 0 { 0 } else { 4 }
-        );
-        let mut engine = Engine::default();
-        let (excluded, _) = engine.record(RecordRead {
-            relative: &path,
-            read: Ok(Ok(corpus)),
-            keep_sites: false,
-            further: vec![],
-            confined: false,
-            limit: None,
-        });
-        assert_eq!(
-            excluded
-                .unwrap()
-                .other_reasons
-                .contains(&ExclusionReason::IncompleteTrace),
-            limit == 0
-        );
-        let files = engine.take_files();
-        for enabled in [
-            None,
-            Some(Rule::NearDuplicateTest),
-            Some(Rule::SubsumedTest),
-            Some(Rule::ParameterizationCandidate),
-        ] {
-            let report = crate::rules::run(&files, &with_trace_rule(enabled));
-            let mut causes = crate::model::IncompleteCauses::default();
-            report.record_limits(&mut causes);
-            assert_eq!(
-                causes.hit_limits(),
-                limit == 0 && enabled.is_some(),
-                "{enabled:?}, allowance {limit}"
-            );
-            assert_eq!(causes.any(), causes.hit_limits());
-            assert!(!causes.failed_reads());
-            assert_eq!(
-                report
-                    .findings
-                    .iter()
-                    .filter(|item| item.rule == Rule::DuplicateTest)
-                    .count(),
-                1
-            );
-        }
-        let outcome = crate::rules::run(&files, &subsumption_config());
-        let matches = |rule| {
-            outcome
-                .findings
-                .iter()
-                .filter(move |finding| finding.rule == rule)
-        };
-        assert_eq!(matches(Rule::DuplicateTest).count(), 1, "budget {limit}");
-        let exact = matches(Rule::DuplicateTest).next().unwrap();
-        assert_eq!(
-            exact.titles,
-            ["settles the balance", "settles the balance again"]
-        );
-        assert_eq!(
-            matches(Rule::SubsumedTest).count(),
-            subsets,
-            "budget {limit}"
-        );
     }
 }
 
