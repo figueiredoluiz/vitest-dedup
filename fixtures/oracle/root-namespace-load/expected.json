@@ -7,6 +7,16 @@
     },
     "type-only.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
     "raw.test.ts": { "tasks": 1, "wrapperSites": [], "next": {} },
+    "mixed.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 2 }
+    },
+    "same-producer.test.ts": {
+      "tasks": 2,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 1 }
+    },
     "side-effect.test.ts": {
       "tasks": 2,
       "wrapperSites": [],

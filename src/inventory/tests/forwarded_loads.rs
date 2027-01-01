@@ -30,7 +30,7 @@ fn root_namespace_reexport_keeps_an_eager_load() {
             Some("import './barrel'"),
         ),
     ] {
-        assert_root_load(source, &files, sites, marker);
+        assert_root_loads(source, &files, sites, marker.as_slice());
     }
 }
 
@@ -49,18 +49,23 @@ fn root_namespace_load_requires_an_isolated_eager_producer() {
         ("export * as repeated from './helper'", None),
         ("unknownCall()", None),
     ] {
-        assert_root_load(&format!("{eager}\n{suffix}\n"), &files, 2, marker);
+        assert_root_loads(
+            &format!("{eager}\n{suffix}\n"),
+            &files,
+            2,
+            marker.as_slice(),
+        );
     }
-    assert_root_load(
+    assert_root_loads(
         eager,
         &[(
             "helper.ts",
             "import { test } from 'vitest'; export function register() { test('deferred', () => {}) }",
         )],
         2,
-        None,
+        &[],
     );
-    assert_root_load(
+    assert_root_loads(
         eager,
         &[
             ("helper.ts", helper),
@@ -70,7 +75,37 @@ fn root_namespace_load_requires_an_isolated_eager_producer() {
             ),
         ],
         2,
-        None,
+        &[],
+    );
+}
+
+/// Count distinct eager producers in source order and reuse an import's count for the same file.
+#[test]
+fn root_namespace_load_with_side_effect_imports() {
+    let mixed = include_str!("../../../fixtures/oracle/root-namespace-load/mixed.test.ts");
+    let same = include_str!("../../../fixtures/oracle/root-namespace-load/same-producer.test.ts");
+    let files = [
+        (
+            "helper.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts"),
+        ),
+        (
+            "additional.ts",
+            include_str!("../../../fixtures/oracle/root-namespace-load/additional.ts"),
+        ),
+    ];
+    assert_root_loads(same, &files, 1, &["import './helper.ts'"]);
+    assert_root_loads(
+        &format!("{mixed}\nimport './missing'\n"),
+        &files,
+        2,
+        &["import './additional'"],
+    );
+    assert_root_loads(
+        mixed,
+        &files,
+        2,
+        &["export * as fixture", "import './additional'"],
     );
 }
 
@@ -95,14 +130,14 @@ fn root_raw_namespace_export_skips_the_source_lookup() {
     assert!(!modules.work.source_view_read.get());
 }
 
-fn assert_root_load(source: &str, files: &[(&str, &str)], sites: usize, marker: Option<&str>) {
+fn assert_root_loads(source: &str, files: &[(&str, &str)], sites: usize, markers: &[&str]) {
     let (found, parsed) = inventory_with_tree(source, files, false);
     assert_eq!(parsed.parse_errors, 0, "{source}");
     assert_eq!(found.sites.len(), sites, "{source}");
     assert!(!found.imports_limited, "{source}");
-    let expected: Vec<_> = marker
+    let expected: Vec<_> = markers
+        .iter()
         .map(|marker| source.find(marker).unwrap() as u32)
-        .into_iter()
         .collect();
     assert_eq!(found.loads, expected, "{source}");
 }
