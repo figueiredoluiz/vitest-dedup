@@ -102,8 +102,9 @@ export const JS_TESTS = [
   '.github/actions/vitest-dedup/index.test.mjs',
 ]
 
-/** A Rust file that is nothing but tests: `foo/tests.rs` or anything under a `tests/` directory. */
+/** Conventional test files and the instrumented cfg(test) path module owned by confine.rs. */
 export const isTestOnlyRustFile = (path) =>
+  path === `src${sep}confine${sep}contracts.rs` ||
   path.endsWith(`${sep}tests.rs`) || path.split(sep).slice(0, -1).includes('tests')
 
 /** Preserve the original test population while also measuring all integration sources. */

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { stage } from './duplication-stage.mjs'
 import { measurementFloorViolations, SCOPES, THRESHOLDS } from './duplication-scope.mjs'
 
@@ -12,7 +13,8 @@ function withTree(action) {
   const root = mkdtempSync(join(tmpdir(), 'duplication-inventory-'))
   try {
     const source = join(root, 'source')
-    const files = ['src/lib.rs', 'src/tests.rs', 'tests/cli_process.rs',
+    const files = ['src/lib.rs', 'src/tests.rs', 'src/confine/contracts.rs',
+      'src/confine/contracts_extra.rs', 'src/other/contracts.rs', 'tests/cli_process.rs',
       'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs',
       'tests/imported_delivery/revisions.rs', 'tests/imported_delivery_extra/fixture.rs',
       'tests/other.rs', 'tests/support/git.rs', 'npm/lib/launcher.mjs',
@@ -37,10 +39,10 @@ test('the actual staging owner measures all owned tests without changing legacy 
     const { staged, adjacencyJoins, belowMinLines } = stage(destination, source)
     const paths = (id) => [...staged.get(id).keys()].map((path) => path.replaceAll('\\', '/')).sort()
     assert.equal(staged.size, 5)
-    assert.deepEqual(paths('rust'), ['src/lib.rs'])
-    assert.deepEqual(paths('rust-tests'), ['src/tests.rs', 'tests/cli_process.rs',
+    assert.deepEqual(paths('rust'), ['src/confine/contracts_extra.rs', 'src/lib.rs', 'src/other/contracts.rs'])
+    assert.deepEqual(paths('rust-tests'), ['src/confine/contracts.rs', 'src/tests.rs', 'tests/cli_process.rs',
       'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs', 'tests/imported_delivery/revisions.rs'])
-    assert.deepEqual(paths('rust-all-tests'), ['src/tests.rs', 'tests/cli_process.rs',
+    assert.deepEqual(paths('rust-all-tests'), ['src/confine/contracts.rs', 'src/tests.rs', 'tests/cli_process.rs',
       'tests/imported_delivery.rs', 'tests/imported_delivery/hooks.rs', 'tests/imported_delivery/revisions.rs',
       'tests/imported_delivery_extra/fixture.rs', 'tests/other.rs', 'tests/support/git.rs'])
     assert.deepEqual(paths('js'), ['.github/actions/vitest-dedup/contracts.mjs', 'npm/lib/launcher.mjs', 'scripts/dev/command.mjs'])
@@ -62,6 +64,24 @@ test('inline test partitions are measured in both test scopes, including source 
     assert.equal(original.lineMap[0], 9)
     assert.deepEqual(staged.get('rust-all-tests').get(join('src', 'lib.rs')), original)
   })
+})
+
+test('repository confinement contracts belong to both test scopes and never production', () => {
+  const destination = mkdtempSync(join(tmpdir(), 'duplication-confinement-'))
+  const repository = fileURLToPath(new URL('../../../', import.meta.url))
+  const path = join('src', 'confine', 'contracts.rs')
+  try {
+    const { staged } = stage(destination, repository)
+    assert.equal(staged.size, 5)
+    assert.equal(staged.get('rust').has(path), false)
+    for (const scope of ['rust-tests', 'rust-all-tests']) {
+      assert.ok(staged.get(scope).has(path), scope)
+      const contents = readFileSync(join(repository, path), 'utf8')
+      const lines = contents.split('\n').length - (contents.endsWith('\n') ? 1 : 0)
+      assert.equal(readFileSync(join(destination, scope, path), 'utf8'), contents)
+      assert.deepEqual(staged.get(scope).get(path).lineMap, Array.from({ length: lines }, (_, index) => index + 1))
+    }
+  } finally { rmSync(destination, { recursive: true, force: true }) }
 })
 
 const scope = { id: 'sample', minFiles: 2, minLines: 10 }
