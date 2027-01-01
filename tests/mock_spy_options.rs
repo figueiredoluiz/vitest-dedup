@@ -11,10 +11,10 @@ fn check_case(name: &str, expected_tests: u64, unresolved: u64, expected_finding
         .join("fixtures/recall")
         .join(name);
     let result = report_on(&root, &[]);
-    assert_eq!(result["testsAnalyzed"], expected_tests, "{result}");
-    assert_eq!(result["unresolvedTests"], unresolved, "{result}");
+    assert_eq!(result["testsAnalyzed"], expected_tests, "{name}: {result}");
+    assert_eq!(result["unresolvedTests"], unresolved, "{name}: {result}");
     let findings = findings(&result);
-    assert_eq!(findings.len(), expected_findings, "{findings:?}");
+    assert_eq!(findings.len(), expected_findings, "{name}: {findings:?}");
     if expected_findings > 0 {
         assert_eq!(findings[0]["rule"], "cross-file-duplicate");
     }

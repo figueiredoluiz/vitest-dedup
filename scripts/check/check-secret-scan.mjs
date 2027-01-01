@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Gate: gitleaks must block a planted key, and pass the allowlisted cache key and clean content.
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,8 +17,10 @@ export function plantedKey() {
 }
 
 /** Stage files in a fresh repository and run gitleaks over the index, as the pre-commit hook does. */
-export function scanStaged(files, { gitleaks = 'gitleaks' } = {}) {
+export function scanStaged(files, { gitleaks = 'gitleaks', run = spawnSync } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  env.GIT_CONFIG_NOSYSTEM = '1'
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null'
   const dir = mkdtempSync(join(tmpdir(), 'vitest-dedup-secret-scan-'))
   try {
     const git = (args) => spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' })
@@ -27,20 +29,33 @@ export function scanStaged(files, { gitleaks = 'gitleaks' } = {}) {
       mkdirSync(dirname(join(dir, path)), { recursive: true })
       writeFileSync(join(dir, path), content)
     }
-    if (git(['add', '--all']).status !== 0) throw new Error('git add failed in the scan fixture')
-    const run = spawnSync(gitleaks, ['protect', '--staged', '--config', CONFIG, '--redact', '--no-banner', '--exit-code', '1'], {
+    if (git(['add', '--force', '--all']).status !== 0) throw new Error('git add failed in the scan fixture')
+    const report = join(dir, 'findings.json')
+    const result = run(gitleaks, ['protect', '--staged', '--config', CONFIG, '--redact', '--no-banner', '--exit-code', '1', '--report-format', 'json', '--report-path', report], {
       cwd: dir,
       env,
       encoding: 'utf8',
     })
-    if (run.error?.code === 'ENOENT') {
-      throw new Error('gitleaks is required for secret scanning. Install it with: brew install gitleaks')
-    }
-    if (run.error) throw run.error
-    return { status: run.status, output: `${run.stdout}${run.stderr}` }
+    return scannerResult(result, report)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/** A blocked control needs a finding, not merely an unsuccessful scanner process. */
+function scannerResult(result, report) {
+    if (result.error?.code === 'ENOENT') {
+      throw new Error('gitleaks is required for secret scanning. Install it with: brew install gitleaks')
+    }
+    if (result.error) throw result.error
+    if (result.signal || ![0, 1].includes(result.status)) {
+      throw new Error(`gitleaks failed: exit ${result.status}, signal ${result.signal ?? 'none'}`)
+    }
+    const findings = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : []
+    if (!Array.isArray(findings) || (result.status === 1) !== (findings.length > 0)) {
+      throw new Error('gitleaks status disagrees with its findings report')
+    }
+    return { status: result.status, findings, output: `${result.stdout}${result.stderr}` }
 }
 
 export const CASES = [
@@ -70,7 +85,7 @@ export const CASES = [
 export function runCases(options) {
   const results = CASES.map((testCase) => {
     const { status, output } = scanStaged(testCase.files, options)
-    const blocked = status !== 0
+    const blocked = status === 1
     return { ...testCase, blocked, status, passed: blocked === testCase.blocked, output }
   })
   return results

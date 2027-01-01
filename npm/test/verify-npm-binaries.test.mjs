@@ -9,6 +9,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { TARGETS } from '../lib/targets.mjs'
 import { parseChecksumFile, verifyNpmBinaries } from '../../scripts/release/verify-npm-binaries.mjs'
@@ -66,6 +67,26 @@ test('a consistent release verifies every target', async (t) => {
   assert.equal(verifyNpmBinaries({ binaries, archives, version: '0.1.0' }).length, 8)
 })
 
+test('the archive verification CLI verifies all targets and refuses each missing argument', async t => {
+  if (!tarAvailable) return t.skip('tar is unavailable')
+  const { binaries, archives } = await releaseFixture(t, '0.1.0')
+  const cli = fileURLToPath(new URL('../../scripts/release/verify-npm-binaries.mjs', import.meta.url))
+  const pairs = [['--binaries', binaries], ['--archives', archives], ['--version', '0.1.0']]
+  const run = arguments_ => spawnSync(process.execPath, [cli, ...arguments_], {
+    encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+  })
+  const complete = run(pairs.flat())
+  assert.equal(complete.status, 0, complete.stderr)
+  assert.equal(complete.stdout.trim(), 'verified 8 npm binaries against their release archives')
+  assert.equal(complete.stderr, '')
+  for (let missing = 0; missing < pairs.length; missing++) {
+    const result = run(pairs.filter((_, index) => index !== missing).flat())
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /usage: verify-npm-binaries/)
+    assert.equal(result.stdout, '')
+  }
+})
+
 test('an npm binary that differs from its archived twin is caught', async (t) => {
   if (!tarAvailable) return t.skip('tar is unavailable')
   const { binaries, archives } = await releaseFixture(t, '0.1.0', { corrupt: 'linux-x64-musl' })
@@ -102,4 +123,21 @@ test('a version mismatch between the tag and the archives is caught', async (t) 
     () => verifyNpmBinaries({ binaries, archives, version: '0.2.0' }),
     /missing release input for/,
   )
+})
+
+test('the archive name, extracted layout and extraction failure each stop verification', async (t) => {
+  if (!tarAvailable) return t.skip('tar is unavailable')
+  const fixture = await releaseFixture(t, '0.1.0')
+  const options = { ...fixture, version: '0.1.0' }
+  const key = Object.keys(TARGETS)[0]
+  const archive = join(fixture.archives, `vitest-dedup-0.1.0-${key}.tar.gz`)
+  const checksum = `${archive}.sha256`
+  const original = readFileSync(checksum, 'utf8')
+  await writeFile(checksum, original.replace(/  .*/, '  other.tar.gz'))
+  assert.throws(() => verifyNpmBinaries(options), /names other.tar.gz, not/)
+  await writeFile(checksum, original)
+  assert.throws(() => verifyNpmBinaries({ ...options, extract: () => {} }), /does not contain/)
+  const failure = new Error('owned extractor failed')
+  assert.throws(() => verifyNpmBinaries({ ...options, extract: () => { throw failure } }), error => error === failure)
+  assert.deepEqual(verifyNpmBinaries(options), Object.keys(TARGETS))
 })

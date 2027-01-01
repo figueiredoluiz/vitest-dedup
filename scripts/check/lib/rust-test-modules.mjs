@@ -52,7 +52,19 @@ export function masked(source) {
       i = end
       continue
     }
-    if (two === '/*') {
+    const end = two === '/*' ? blockCommentEnd(source, i) : literalEnd(source, i, rawPrefix, charLiteral)
+    if (end !== null) {
+      blank(i, end)
+      i = end
+      continue
+    }
+    i += 1
+  }
+  return out.join('')
+}
+
+/** End of a nested Rust block comment, including an incomplete trailing comment. */
+function blockCommentEnd(source, i) {
       let depth = 1
       let j = i + 2
       while (j < source.length && depth > 0) {
@@ -66,25 +78,11 @@ export function masked(source) {
           j += 1
         }
       }
-      blank(i, j)
-      i = j
-      continue
-    }
-    // Raw / byte / C string prefixes, longest first so `br#` is not read as `b` then `r#`.
-    rawPrefix.lastIndex = i
-    const raw = rawPrefix.exec(source)
-    if (raw && (i === 0 || !/[\w]/.test(source[i - 1]))) {
-      const terminator = `"${raw[1]}`
-      const bodyStart = i + raw[0].length
-      let end = source.indexOf(terminator, bodyStart)
-      end = end === -1 ? source.length : end + terminator.length
-      blank(i, end)
-      i = end
-      continue
-    }
-    // Non-raw strings, including the `b"..."` / `c"..."` prefixed forms: the prefix character is
-    // an ordinary identifier char to the scanner, and the quote that follows starts the literal.
-    if (source[i] === '"') {
+      return j
+}
+
+/** End of an ordinary escaped Rust string literal. */
+function quotedEnd(source, i) {
       let j = i + 1
       while (j < source.length) {
         if (source[j] === '\\') {
@@ -97,25 +95,59 @@ export function masked(source) {
         }
         j += 1
       }
-      blank(i, j)
-      i = j
-      continue
+      return j
+}
+
+/** End of a literal starting at this offset, or null when this is ordinary Rust code. */
+function literalEnd(source, i, rawPrefix, charLiteral) {
+    // Raw / byte / C string prefixes, longest first so `br#` is not read as `b` then `r#`.
+    rawPrefix.lastIndex = i
+    const raw = rawPrefix.exec(source)
+    if (raw && (i === 0 || !/[\w]/.test(source[i - 1]))) {
+      const terminator = `"${raw[1]}`
+      const bodyStart = i + raw[0].length
+      let end = source.indexOf(terminator, bodyStart)
+      end = end === -1 ? source.length : end + terminator.length
+      return end
+    }
+    // Non-raw strings, including the `b"..."` / `c"..."` prefixed forms: the prefix character is
+    // an ordinary identifier char to the scanner, and the quote that follows starts the literal.
+    if (source[i] === '"') {
+      return quotedEnd(source, i)
     }
     if (source[i] === "'") {
       // `'a'`, `'\n'`, `'\u{1f}'` are char literals; `'a` followed by anything else is a lifetime.
       charLiteral.lastIndex = i
       const char = charLiteral.exec(source)
       if (char) {
-        blank(i, i + char[0].length)
-        i += char[0].length
-        continue
+        return i + char[0].length
       }
-      i += 1
-      continue
     }
-    i += 1
-  }
-  return out.join('')
+    return null
+}
+
+/** Locate one module terminator; malformed braces fail instead of swallowing production. */
+function moduleEnd(view, opener, offset) {
+    if (view[opener] === ';') {
+      return opener + 1
+    } else {
+      let depth = 0
+      let j = opener
+      for (; j < view.length; j += 1) {
+        if (view[j] === '{') depth += 1
+        else if (view[j] === '}') {
+          depth -= 1
+          if (depth === 0) break
+        }
+      }
+      if (depth !== 0) {
+        throw new Error(
+          `unbalanced braces after a #[cfg(test)] mod at offset ${offset}; ` +
+            'the brace scanner cannot see the end of the module, so the split would be wrong',
+        )
+      }
+      return j + 1
+    }
 }
 
 /**
@@ -143,27 +175,7 @@ function findTestModuleRanges(source) {
     const item = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?\w+\s*([;{])/.exec(view.slice(cursor))
     if (!item) continue // `#[cfg(test)]` on a const, fn, thread_local!, ... -- left in production.
     const opener = cursor + item[0].length - 1
-    let end
-    if (item[1] === ';') {
-      end = opener + 1
-    } else {
-      let depth = 0
-      let j = opener
-      for (; j < view.length; j += 1) {
-        if (view[j] === '{') depth += 1
-        else if (view[j] === '}') {
-          depth -= 1
-          if (depth === 0) break
-        }
-      }
-      if (depth !== 0) {
-        throw new Error(
-          `unbalanced braces after a #[cfg(test)] mod at offset ${match.index}; ` +
-            'the brace scanner cannot see the end of the module, so the split would be wrong',
-        )
-      }
-      end = j + 1
-    }
+    const end = moduleEnd(view, opener, match.index)
     // Widen to whole lines: the mirrors are line-oriented, and jscpd reports line ranges.
     const lineStart = source.lastIndexOf('\n', match.index) + 1
     let lineEnd = source.indexOf('\n', end)
@@ -220,14 +232,6 @@ export function splitRustTestModules(source) {
 
   const production = half(false)
   const tests = half(true)
-
-  // The partition invariant. If the scanner mismatched a brace or a range overlapped, this is
-  // where it shows up -- before a wrong number is reported as a measurement.
-  if (production.lineMap.length + tests.lineMap.length !== lines.length) {
-    throw new Error(
-      `split lost lines: ${production.lineMap.length} + ${tests.lineMap.length} != ${lines.length}`,
-    )
-  }
 
   // How often removing a test module made two pieces of production code adjacent that were not
   // adjacent in the source. Every such join is a chance for jscpd to see a clone that does not

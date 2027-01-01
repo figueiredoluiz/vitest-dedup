@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { changedLines, cli, coverage, functionsIn, main, scopeDiff } from './check-docstrings.mjs'
+import { fixtureGit, gitEnvironment } from '../../npm/test/support/git.mjs'
 
 /** Supply an owned source checkout and always remove its temporary files. */
 function fixture(body) {
@@ -37,7 +39,8 @@ test('the 80 percent boundary passes and a real missing-doc regression fails', (
   assert.equal(cli(['--diff-file', join(root, 'scope.diff')], root), 1)
   writeFileSync(join(root, 'empty.diff'), '')
   assert.equal(cli(['--diff-file', join(root, 'empty.diff')], root), 0)
-  const child = spawnSync(process.execPath, [resolve('scripts/check/check-docstrings.mjs'), '--diff-file', join(root, 'scope.diff')], { cwd: root, encoding: 'utf8' })
+  const script = fileURLToPath(new URL('./check-docstrings.mjs', import.meta.url))
+  const child = spawnSync(process.execPath, [script, '--diff-file', join(root, 'scope.diff')], { cwd: root, encoding: 'utf8' })
   assert.equal(child.status, 1)
   assert.match(child.stdout, /3\/5/)
 }))
@@ -134,13 +137,13 @@ test('named expressions use their direct variable docs; unrelated docs cannot co
 test('real Git scope includes staged changes and proposed commits without a remote base', () => fixture(root => {
   /** Execute an isolated fixture's Git command with no inherited repository paths. */
   function git(...args) {
-    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+    return fixtureGit(root, args)
   }
   git('init', '--quiet')
   writeFileSync(join(root, 'case.rs'), 'fn missing() {}\n')
   git('add', 'case.rs')
-  assert.equal(coverage(root, scopeDiff(root, { staged: true })).passed, false)
+  assert.equal(coverage(root, scopeDiff(root, { staged: true, env: gitEnvironment() })).passed, false)
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
-  assert.equal(coverage(root, scopeDiff(root, { revision: 'HEAD' })).passed, false)
-  assert.equal(scopeDiff(root), '')
+  assert.equal(coverage(root, scopeDiff(root, { revision: 'HEAD', env: gitEnvironment() })).passed, false)
+  assert.equal(scopeDiff(root, { env: gitEnvironment() }), '')
 }))

@@ -27,6 +27,23 @@ test('the halves partition the file, so no line is counted twice or dropped', ()
   const { production, tests } = splitRustTestModules(source)
   const all = [...production.lineMap, ...tests.lineMap].sort((x, y) => x - y)
   assert.deepEqual(all, [1, 2, 3, 4, 5])
+  assert.deepEqual(production.lineMap, [1, 5])
+  assert.deepEqual(tests.lineMap, [2, 3, 4])
+  assert.equal(production.text, 'a\nb\n')
+  assert.equal(tests.text, '#[cfg(test)]\nmod tests {\n}\n')
+})
+
+test('escaped strings, byte characters and visible modules keep exact source attribution', () => {
+  const source = ['fn before() { let s = "\\\"}"; }', '#[cfg(test)]',
+    'pub(crate) mod tests {', "    fn t() { let b = b'}'; let c = '\\\''; }", '}',
+    'fn after() {}', ''].join('\n')
+  const { production, tests } = splitRustTestModules(source)
+  assert.deepEqual(production.lineMap, [1, 6])
+  assert.deepEqual(tests.lineMap, [2, 3, 4, 5])
+  const original = source.split('\n')
+  for (const half of [production, tests]) {
+    assert.equal(half.text, half.lineMap.map(line => original[line - 1]).join('\n') + '\n')
+  }
 })
 
 test('a brace inside a string or comment does not end the module early', () => {

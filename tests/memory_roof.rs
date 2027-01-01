@@ -2,6 +2,8 @@
 
 use assert_cmd::Command;
 use std::path::Path;
+#[path = "support/git.rs"]
+mod fixture_git;
 
 /// Files in the generated tree, and tests per file: about 2 MB retained at ~500 bytes per test,
 /// so a 1 MiB budget stops part way.
@@ -99,19 +101,7 @@ fn analyze(root: &Path, flags: &[&str]) -> (i32, serde_json::Value) {
 
 /// Runs a fixture Git command without inheriting a hook's repository variables.
 fn git(root: &Path, args: &[&str]) {
-    let mut command = std::process::Command::new("git");
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-        "GIT_CEILING_DIRECTORIES",
-    ] {
-        command.env_remove(variable);
-    }
+    let mut command = fixture_git::command(root);
     let status = command.current_dir(root).args(args).status().unwrap();
     assert!(status.success(), "git {args:?} failed");
 }
@@ -162,13 +152,13 @@ fn a_truncated_run_equals_a_run_over_the_files_it_read() {
         .0,
         2
     );
-    assert_ne!(
+    assert_eq!(
         analyze(
             full.path(),
             &["--max-memory", "1", "--fail-on-incomplete=reads"]
         )
         .0,
-        2
+        1
     );
 }
 

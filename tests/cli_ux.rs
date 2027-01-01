@@ -1,6 +1,8 @@
 //! CLI presentation and option-combination contracts.
 use std::process::{Command, Stdio};
 use vitest_dedup::cli::ParsedArgs;
+#[path = "support/git.rs"]
+mod fixture_git;
 
 /// Either baseline source permits a new-finding limit; incompatible modes still fail.
 #[test]
@@ -52,10 +54,18 @@ fn output_rejects_unused_or_directory_prefixes() {
 /// Trusted usage lines remain readable while hostile argument content cannot forge lines.
 #[test]
 fn clap_errors_preserve_usage_without_hostile_layout() {
-    for args in [
-        vec!["--bogus\nFORGED\u{1b}\u{202e}"],
-        vec!["--threshold", "bad\nFORGED\u{1b}\u{202e}"],
-        vec!["--rule", "duplicate-test=bad\nFORGED\u{1b}\u{202e}"],
+    for (args, retained, usage) in [
+        (vec!["--bogus\nFORGED\u{1b}\u{202e}"], "--bogusFORGED", true),
+        (
+            vec!["--threshold", "bad\nFORGED\u{1b}\u{202e}"],
+            "badFORGED",
+            false,
+        ),
+        (
+            vec!["--rule", "duplicate-test=bad\nFORGED\u{1b}\u{202e}"],
+            "duplicate-test=badFORGED",
+            false,
+        ),
     ] {
         let output = assert_cmd::Command::cargo_bin("vitest-dedup")
             .unwrap()
@@ -66,7 +76,8 @@ fn clap_errors_preserve_usage_without_hostile_layout() {
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("\n\n"), "{stderr}");
-        if stderr.contains("unexpected argument") {
+        assert!(stderr.contains(retained), "{stderr}");
+        if usage {
             assert!(stderr.contains("\nUsage: "), "{stderr}");
         }
         assert!(
@@ -86,10 +97,14 @@ fn closed_stdout_preserves_file_reports_and_quality_gate() {
     let source = "import { test, expect } from 'vitest'; test('a',()=>expect(1).toBe(1)); test('b',()=>expect(1).toBe(1));";
     std::fs::write(dir.path().join("a.test.ts"), source).unwrap();
     for (threshold, expected) in [("100", 0), ("0", 1)] {
+        let prefix = dir.path().join(format!("report-{threshold}"));
+        std::fs::write(prefix.with_extension("json"), "stale report").unwrap();
         let mut child = Command::new(assert_cmd::cargo::cargo_bin("vitest-dedup"))
             .current_dir(dir.path())
             .arg(dir.path())
             .args(["--reporters", "jsonl,json", "--threshold", threshold])
+            .arg("--output")
+            .arg(&prefix)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -102,12 +117,11 @@ fn closed_stdout_preserves_file_reports_and_quality_gate() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(dir.path().join("reports/vitest-dedup.json")).unwrap(),
-        )
-        .unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(prefix.with_extension("json")).unwrap()).unwrap();
         assert_eq!(report["testsAnalyzed"], 2);
-        assert!(!report["findings"].as_array().unwrap().is_empty());
+        assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(report["findings"][0]["rule"], "duplicate-test");
     }
 }
 
@@ -117,7 +131,7 @@ fn config_resolution_retains_analysis_root_and_upward_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
-    assert!(Command::new("git")
+    assert!(fixture_git::command(&root)
         .args(["init", "-q"])
         .arg(&root)
         .output()

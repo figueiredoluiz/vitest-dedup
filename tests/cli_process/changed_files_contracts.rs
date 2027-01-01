@@ -189,7 +189,7 @@ fn changed_since_in_a_shallow_clone_is_an_operational_error_naming_the_fix() {
             "--depth",
             "1",
             "--no-local",
-            &format!("file://{}", origin.path().display()),
+            origin.path().to_str().unwrap(),
             clone.to_str().unwrap(),
         ],
     );

@@ -6,8 +6,10 @@ import test from 'node:test'
 import { ALLOWLISTED_PATH, CACHE_KEY_LINE, plantedKey, runCases, scanStaged } from './check-secret-scan.mjs'
 
 test('a planted fake key staged in a source file makes gitleaks exit non-zero', () => {
-  const { status, output } = scanStaged({ 'src/config.env': `AWS_ACCESS_KEY_ID=${plantedKey()}\n` })
-  assert.notEqual(status, 0, output)
+  const { status, output, findings } = scanStaged({ 'src/config.env': `AWS_ACCESS_KEY_ID=${plantedKey()}\n` })
+  assert.equal(status, 1, output)
+  assert.ok(findings.length > 0)
+  assert.equal(findings[0].File, 'src/config.env')
 })
 
 test('a clean staged file makes gitleaks exit zero', () => {
@@ -17,7 +19,7 @@ test('a clean staged file makes gitleaks exit zero', () => {
 
 test('the allowlist does not hide a planted key at the allowlisted path', () => {
   const { status, output } = scanStaged({ [ALLOWLISTED_PATH]: `AWS_ACCESS_KEY_ID=${plantedKey()}\n` })
-  assert.notEqual(status, 0, output)
+  assert.equal(status, 1, output)
 })
 
 test('the allowlisted cache key passes at its path', () => {
@@ -37,4 +39,14 @@ test('every gate case behaves as the configuration requires', () => {
   assert.equal(results.length, 4, 'the gate must run all four cases')
   const failed = results.filter((result) => !result.passed).map((result) => result.name)
   assert.deepEqual(failed, [])
+})
+
+test('a crashed scanner or a refusal without findings cannot pass as a planted-key detection', () => {
+  for (const result of [
+    { status: 2, stderr: 'configuration error' },
+    { status: null, signal: 'SIGTERM' },
+    { status: 1, stderr: 'crashed without a report' },
+  ]) {
+    assert.throws(() => scanStaged({ 'README.md': 'clean' }, { run: () => result }), /gitleaks (failed|status disagrees)/)
+  }
 })

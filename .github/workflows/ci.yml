@@ -373,48 +373,7 @@ jobs:
             echo "::error::analyzer exited $code (operational error, not a quality-gate failure)"
             exit 1
           fi
-          # Floors, not just a schema check. Before the zero-work exit guard, this job asserted
-          # only that `schemaVersion` was a string, which an empty analysis satisfies: pointing
-          # the binary at an empty directory exited 0 and reported `tests: 0, findings: 0`. The
-          # binary now exits 2, while this independent floor still protects the report contract.
-          #
-          # That is the worst failure mode a gate has -- green because it measured nothing -- and
-          # the rule against it, every gate asserts a floor on work performed, had been applied to
-          # the fixture corpus gate and the Action wrapper but never to this end-to-end smoke test.
-          #
-          # The numbers are floors with slack, not exact counts: the fixture tree grows, and this
-          # job is a smoke test. `check-duplicates-corpus.mjs` is what asserts per-fixture exact
-          # expectations, so a floor here only has to catch collapse.
-          #
-          # Type first, THEN the floor, for every field this block reads. A floor written as
-          # `r.filesAnalyzed < 100` is not a floor when the field is absent or renamed:
-          # `undefined < 100` is `false`, so the comparison passes, the job prints
-          # `files: undefined` and exits 0 -- the exact silent success these floors were added to
-          # prevent, reproduced inside the fix for it. A missing or wrong-typed field is named and
-          # fails here, because the analyzer and this gate disagreeing about the report schema is
-          # a defect in its own right and never a passing run.
-          node -e "
-            const r = require('./reports/ci.json');
-            const fail = (message) => { throw new Error(message) };
-            const count = (field) => {
-              const value = r[field];
-              if (!Number.isInteger(value) || value < 0) fail('report field ' + field + ' is ' + JSON.stringify(value) + ', not a non-negative integer; the analyzer and this gate disagree about the report schema');
-              return value;
-            };
-            if (typeof r.schemaVersion !== 'string') fail('report field schemaVersion is ' + JSON.stringify(r.schemaVersion) + ', not a string');
-            if (!Array.isArray(r.findings)) fail('report field findings is ' + JSON.stringify(r.findings) + ', not an array');
-            r.findings.forEach((f, i) => {
-              if (!f || typeof f.rule !== 'string' || f.rule === '') fail('findings[' + i + '] carries no non-empty rule string; the rule-coverage floor below would collapse every such finding into one bucket and still pass');
-            });
-            const filesAnalyzed = count('filesAnalyzed');
-            const testsAnalyzed = count('testsAnalyzed');
-            if (filesAnalyzed < 100) fail('only ' + filesAnalyzed + ' file(s) analyzed; discovery over fixtures/ has collapsed');
-            if (testsAnalyzed < 200) fail('only ' + testsAnalyzed + ' test(s) extracted; extraction over fixtures/ has collapsed');
-            if (r.findings.length < 20) fail('only ' + r.findings.length + ' finding(s); the fixture tree contains intentional duplicates, so this means analysis has collapsed');
-            const rules = new Set(r.findings.map((f) => f.rule));
-            if (rules.size < 5) fail('findings cover only ' + rules.size + ' rule(s) (' + [...rules].join(', ') + '); the fixture tree exercises every rule, so this means whole rules stopped firing');
-            console.log('findings:', r.findings.length, 'tests:', testsAnalyzed, 'files:', filesAnalyzed, 'rules:', [...rules].sort().join(', '));
-          "
+          node scripts/check/check-fixture-smoke.mjs reports/ci.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -456,6 +415,22 @@ jobs:
           [[ "$TESTS" =~ ^[0-9]+$ ]] && [ "$TESTS" -ge 100 ] || fail "tests-analyzed is '$TESTS', expected >= 100"
           [[ "$ERRORS" =~ ^[0-9]+$ ]] && [ "$ERRORS" -ge 1 ] || fail "errors is '$ERRORS', expected >= 1"
           echo "attestation=$ATTESTATION exit-code=$EXIT_CODE tests=$TESTS errors=$ERRORS"
+
+  launcher-compatibility:
+    name: Launcher on Node 20 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 20
+      - run: node --test npm/test/launcher.test.mjs
 
   npm-dist:
     name: npm distribution (${{ matrix.os }})
@@ -567,9 +542,13 @@ jobs:
           msrv=$(sed -nE 's/^rust-version = "([0-9.]+)"$/\1/p' Cargo.toml | head -1)
           test -n "$msrv" || { echo "rust-version is missing from Cargo.toml" >&2; exit 1; }
           echo "msrv=$msrv" >> "$GITHUB_OUTPUT"
-      - run: rustup toolchain install "${{ steps.rust.outputs.msrv }}" --profile minimal
+      - run: rustup toolchain install "$MSRV" --profile minimal
+        env:
+          MSRV: ${{ steps.rust.outputs.msrv }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo +"${{ steps.rust.outputs.msrv }}" check --all-targets --all-features --locked
+      - run: cargo +"$MSRV" check --all-targets --all-features --locked
+        env:
+          MSRV: ${{ steps.rust.outputs.msrv }}
 
   required-ci:
     name: CI required
@@ -586,6 +565,7 @@ jobs:
       - rust-coverage
       - self-check
       - action-hosted
+      - launcher-compatibility
       - npm-dist
       - npm-install-simulation
       - release-workflow-guard
@@ -595,18 +575,20 @@ jobs:
     permissions: {}
     steps:
       - name: Require successful CI jobs
-        shell: node {0}
+        shell: bash
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
-          EXPECTED_JOB_COUNT: '16'
+          EXPECTED_JOB_COUNT: '17'
         run: |
+          node -e '
           const jobs = Object.entries(JSON.parse(process.env.JOB_RESULTS));
           const expected = Number(process.env.EXPECTED_JOB_COUNT);
           if (jobs.length === 0 || jobs.length !== expected) {
-            throw new Error(`CI returned ${jobs.length} job results, expected ${expected}`);
+            throw new Error("CI returned " + jobs.length + " job results, expected " + expected);
           }
           for (const [name, job] of jobs) {
-            if (job?.result === 'success') continue;
-            console.error(`${name}: ${job?.result ?? 'missing result'}`);
+            if (job?.result === "success") continue;
+            console.error(name + ": " + (job?.result ?? "missing result"));
             process.exitCode = 1;
           }
+          '

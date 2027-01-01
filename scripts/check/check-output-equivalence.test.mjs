@@ -51,6 +51,7 @@ test('the newest stable release tag is chosen and an empty list is refused', () 
   // Numeric order, whatever order Git listed them in.
   assert.equal(newestReleaseTag('v0.9.0\nv0.10.0\nv0.2.11\n'), 'v0.10.0')
   assert.equal(newestReleaseTag('v1.0.0\nv0.99.99\n'), 'v1.0.0')
+  assert.equal(newestReleaseTag('v0.8.1\nv0.8.12\nv0.8.2\n'), 'v0.8.12')
   assert.equal(newestReleaseTag('  v0.6.0  \n'), 'v0.6.0')
   // A prerelease is never a baseline, even listed first or newer than every release.
   assert.equal(newestReleaseTag('v0.7.0-rc.1\nv0.6.0\n'), 'v0.6.0')

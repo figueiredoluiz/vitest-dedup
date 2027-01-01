@@ -4,6 +4,9 @@ use super::*;
 use std::ffi::OsString;
 use std::path::Path;
 
+#[path = "../tests/support/git.rs"]
+mod fixture_git;
+
 /// The changed scope counts against retained memory while the RSS limit stays process-wide.
 #[test]
 fn changed_paths_share_the_extraction_roof() {
@@ -142,15 +145,18 @@ fn source_retained_for_html_counts_against_the_budget() {
         ).unwrap();
     }
     let (_, json) = analyze(root.path(), "json", &["--max-memory", "1"], || None);
+    assert_eq!(json["filesAnalyzed"], 10);
+    assert_eq!(json["testsAnalyzed"], 10);
+    assert_eq!(json["incompleteCauses"]["filesOverMemoryBudget"], 0);
     assert_eq!(json["incomplete"], false, "{json}");
     let (_, html) = analyze(root.path(), "json,html", &["--max-memory", "1"], || None);
-    assert!(
-        html["incompleteCauses"]["filesOverMemoryBudget"]
-            .as_u64()
-            .unwrap()
-            > 0,
-        "{html}"
-    );
+    // Five source texts fit below one MiB along with this fixture's small engine state; the
+    // sixth crosses it and the next file boundary withholds the four remaining files. Counting
+    // the text twice would stop after three, which the former `> 0` assertion accepted.
+    assert_eq!(html["filesAnalyzed"], 6, "{html}");
+    assert_eq!(html["testsAnalyzed"], 6);
+    assert_eq!(html["incompleteCauses"]["filesOverMemoryBudget"], 4);
+    assert_eq!(html["incomplete"], true);
 }
 
 /// Imported runner source retained for HTML is charged once whichever file sorts first.
@@ -184,26 +190,7 @@ fn a_test_file_retained_as_a_helper_is_charged_once() {
 fn rss_stops_the_historical_pass_before_it_accepts_unseen_duplicates() {
     let root = tempfile::tempdir().unwrap();
     write_tree(root.path(), 4);
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["config", "user.email", "test@example.com"],
-        &["config", "user.name", "Test"],
-        &["add", "."],
-        &["commit", "-qm", "test(memory): initialize owned fixture"],
-    ] {
-        let output = std::process::Command::new("git")
-            .env_clear()
-            .envs(std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("GIT_")))
-            .current_dir(root.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    initialize_git_fixture(root.path());
     let flags = ["--max-memory", "64", "--baseline-from-ref", "HEAD"];
     let mut samples = 0;
     let (_, partial) = analyze(root.path(), "json", &flags, || {
@@ -222,35 +209,7 @@ fn rss_stops_the_historical_pass_before_it_accepts_unseen_duplicates() {
     let accepted = complete["findings"].as_array().unwrap();
     assert_eq!(accepted.len(), new_findings.len());
     assert!(accepted.iter().all(|finding| finding["baselined"] == true));
-    // Residency from the historical pass remains part of the current process ceiling.
-    let mut persistent_samples = 0;
-    let (code, resident) = analyze(
-        root.path(),
-        "json",
-        &[
-            "--max-memory",
-            "64",
-            "--baseline-from-ref",
-            "HEAD",
-            "--fail-on-incomplete=limits",
-        ],
-        || {
-            persistent_samples += 1;
-            Some(96 * 1024 * 1024 + 1)
-        },
-    );
-    assert_eq!(persistent_samples, 2, "one boundary in each pass");
-    assert_eq!(code, ExitCode::OperationalError);
-    assert_eq!(resident["filesAnalyzed"], 1);
-    assert_eq!(resident["testsAnalyzed"], 1);
-    assert_eq!(resident["incomplete"], true);
-    assert_eq!(resident["incompleteCauses"]["filesOverMemoryBudget"], 3);
-    let prefix = tempfile::tempdir().unwrap();
-    write_tree(prefix.path(), 1);
-    let (_, exact) = analyze(prefix.path(), "json", &["--no-memory-cap"], || {
-        panic!("uncapped sampling")
-    });
-    assert_eq!(resident["findings"], exact["findings"]);
+    assert_persistent_historical_residency(root.path());
 }
 
 /// The engine's retained titles stop later files even without an OS RSS sample: 400 titles
@@ -290,4 +249,55 @@ fn retained_heap_stops_at_a_whole_file_boundary_without_rss() {
     assert_eq!(full["filesAnalyzed"], 3);
     assert_eq!(full["testsAnalyzed"], TESTS + 2);
     assert_eq!(full["incomplete"], false);
+}
+
+/// Seed an owned baseline with the common isolated Git command policy.
+fn initialize_git_fixture(root: &Path) {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["add", "."],
+        &["commit", "-qm", "test(memory): initialize owned fixture"],
+    ] {
+        let output = fixture_git::command(root).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Residency already spent on the baseline remains part of the current pass's ceiling.
+fn assert_persistent_historical_residency(root: &Path) {
+    // Residency from the historical pass remains part of the current process ceiling.
+    let mut persistent_samples = 0;
+    let (code, resident) = analyze(
+        root,
+        "json",
+        &[
+            "--max-memory",
+            "64",
+            "--baseline-from-ref",
+            "HEAD",
+            "--fail-on-incomplete=limits",
+        ],
+        || {
+            persistent_samples += 1;
+            Some(96 * 1024 * 1024 + 1)
+        },
+    );
+    assert_eq!(persistent_samples, 2, "one boundary in each pass");
+    assert_eq!(code, ExitCode::OperationalError);
+    assert_eq!(resident["filesAnalyzed"], 1);
+    assert_eq!(resident["testsAnalyzed"], 1);
+    assert_eq!(resident["incomplete"], true);
+    assert_eq!(resident["incompleteCauses"]["filesOverMemoryBudget"], 3);
+    let prefix = tempfile::tempdir().unwrap();
+    write_tree(prefix.path(), 1);
+    let (_, exact) = analyze(prefix.path(), "json", &["--no-memory-cap"], || {
+        panic!("uncapped sampling")
+    });
+    assert_eq!(resident["findings"], exact["findings"]);
 }

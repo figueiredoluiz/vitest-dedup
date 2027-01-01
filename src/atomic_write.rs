@@ -20,15 +20,20 @@ pub fn write(path: &Path, produce: impl FnOnce(&mut dyn Write) -> Result<()>) ->
     {
         let mut writer = BufWriter::new(temporary.as_file_mut());
         produce(&mut writer)?;
-        writer
-            .flush()
-            .with_context(|| format!("flushing {}", path.display()))?;
+        flush(&mut writer, path)?;
     }
     temporary
         .persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
+}
+
+/// Finish buffered output while retaining the destination in an I/O failure diagnostic.
+fn flush(writer: &mut impl Write, path: &Path) -> Result<()> {
+    writer
+        .flush()
+        .with_context(|| format!("flushing {}", path.display()))
 }
 
 #[cfg(test)]

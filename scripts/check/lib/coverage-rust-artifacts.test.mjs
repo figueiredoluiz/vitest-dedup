@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { RUST_MODULES } from './coverage-rust-policy.mjs'
+import { RUST_MIN_INSTRUMENTED_LINES, RUST_MIN_TESTS, RUST_MODULES } from './coverage-rust-policy.mjs'
 
 const test = isMainThread ? nodeTest : () => {}
 const manifest = createRequire(import.meta.url)('../../../package.json')
@@ -23,7 +23,7 @@ const root = resolve(import.meta.dirname, '../../..')
 const modules = Object.keys(RUST_MODULES)
 assert.ok(modules.length > 0)
 const measurement = JSON.stringify({ data: [{
-  totals: { lines: { count: 12000, percent: 100 }, regions: { percent: 100 }, functions: { percent: 100 } },
+  totals: { lines: { count: RUST_MIN_INSTRUMENTED_LINES, percent: 100 }, regions: { percent: 100 }, functions: { percent: 100 } },
   files: modules.map(module => ({ filename: join(root, module), summary: { lines: { count: 1, covered: 1, percent: 100 } } })),
 }] })
 
@@ -55,7 +55,7 @@ function mockArtifactProcess(t, events, spec) {
     events.children.push(args.slice(0, 2))
     if (spec.failure === 'startup') return { status: null, error: new Error('producer unavailable') }
     return { status: spec.failure === 'child' ? 1 : 0,
-      stdout: 'test result: ok. 600 passed\n', stderr: 'child diagnostics' }
+      stdout: `test result: ok. ${RUST_MIN_TESTS} passed\n`, stderr: 'child diagnostics' }
   })
   t.mock.method(fs, 'writeFileSync', (...args) => {
     events.sequence.push('write')
@@ -147,7 +147,7 @@ function assertArtifactPaths(events, spec, work) {
   const args = events.children[0][1]
   assert.equal(args.filter(arg => arg === '--output-path').length, 1)
   assert.equal(args[args.indexOf('--output-path') + 1], join(work, 'rust-cov.json'))
-  const log = spec.failure === 'startup' ? '' : 'test result: ok. 600 passed\nchild diagnostics'
+  const log = spec.failure === 'startup' ? '' : `test result: ok. ${RUST_MIN_TESTS} passed\nchild diagnostics`
   assert.deepEqual(events.writes, [[join(work, 'rust-cov.log'), log]])
 }
 

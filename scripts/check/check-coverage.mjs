@@ -118,23 +118,36 @@ const globSync = fs.globSync
 
 const TARGET_PERCENTAGE = 98 // The owner's bar. Not yet reachable; MINIMUM ratchets toward it.
 
-/** The JS suites the coverage run drives. Enumerated, never globbed -- see `run-npm-tests.mjs`. */
+/** The coverage suites: explicit gate/dev entries and the owned library/npm test globs. */
 const JS_TEST_FILES = [
   'scripts/dev/verify.test.mjs',
+  'scripts/dev/verify-contracts-1.test.mjs',
+  'scripts/dev/verify-contracts-2.test.mjs',
+  'scripts/dev/verify-contracts-3.test.mjs',
+  'scripts/dev/verify-contracts-4.test.mjs',
+  'scripts/dev/verify-contracts-5.test.mjs',
+  'scripts/dev/verify-scope.test.mjs',
   'scripts/dev/cargo-tests.test.mjs',
   'scripts/dev/dev-tools.test.mjs',
   'scripts/dev/proof-command.test.mjs',
   'scripts/dev/route-variants.test.mjs',
   'scripts/check/check-docstrings.test.mjs',
+  'scripts/check/check-doc-character-controls.test.mjs',
+  'scripts/check/check-name-source-controls.test.mjs',
   ...globSync('npm/test/*.test.mjs', { cwd: ROOT }).sort(),
   ...globSync('scripts/check/lib/*.test.mjs', { cwd: ROOT }).sort(),
   'scripts/check/evaluate-corpus.test.mjs',
   'scripts/check/check-output-equivalence.test.mjs',
   'scripts/check/check-doc-accuracy.test.mjs',
+  'scripts/check/check-doc-constants.test.mjs',
+  'scripts/check/check-doc-fences.test.mjs',
+  'scripts/check/check-doc-source-controls.test.mjs',
   'scripts/check/check-mutation-score.test.mjs',
+  'scripts/check/check-mutation-cli.test.mjs',
   'scripts/check/check-name-leak.test.mjs',
   'scripts/check/check-behavior-runtime.test.mjs',
   'scripts/check/check-secret-scan.test.mjs',
+  'scripts/check/check-fixture-smoke.test.mjs',
   '.github/actions/vitest-dedup/index.test.mjs',
 ]
 
@@ -143,6 +156,7 @@ const JS_PRODUCTION_GLOBS = [
   'npm/lib/**/*.mjs',
   'scripts/**/*.mjs',
   '.github/actions/vitest-dedup/index.js',
+  '.github/actions/vitest-dedup/*.mjs',
 ]
 
 /** Normalizes paths from platform-specific coverage reports to the recorded POSIX keys. */
@@ -320,10 +334,8 @@ function checkJs(failures) {
   }
 }
 
-/** Selects requested coverage gates and reports all floor failures together. */
-function main() {
-  const argv = process.argv.slice(2)
-  if (argv.length === 1 && argv[0] === '--rust-inventory') {
+/** Report source modules that have not yet been assigned a measured floor. */
+function reportRustInventory() {
     const files = globSync('src/**/*.rs', { cwd: ROOT }).map(posix)
     const candidates = rustInventoryCandidates(files, RUST_MODULES)
     if (candidates.length) {
@@ -331,8 +343,12 @@ function main() {
       for (const path of candidates.slice(0, 20)) console.warn(`  ${path}`)
       console.warn('Use instrumented coverage to establish which files need a floor and its measured value.')
     }
-    return
-  }
+}
+
+/** Selects requested coverage gates and reports all floor failures together. */
+function main() {
+  const argv = process.argv.slice(2)
+  if (argv.length === 1 && argv[0] === '--rust-inventory') return reportRustInventory()
   const unknown = argv.filter((flag) => flag !== '--rust' && flag !== '--js')
   if (unknown.length > 0) {
     console.error(`unknown argument(s): ${unknown.join(', ')}. Usage: [--rust] [--js] or --rust-inventory`)

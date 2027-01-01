@@ -1,11 +1,42 @@
-// The behavior-runtime gate's judgments, driven without spawning anything: the suite injects the
-// expectations and a fake Vitest run, so every rejection is asserted here rather than only by a
-// run that happens to hit it. The real spawn is exercised by the gate itself in `npm run check`.
+// Judgment controls isolate each rejection; the final integration runs the owned fixture with
+// the pinned runtime through the same default adapter used by the gate.
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { writeFileSync } from "node:fs";
 
-import { runCli } from "./check-behavior-runtime.mjs";
+import { runCli, runVitest } from "./check-behavior-runtime.mjs";
+
+test("the runtime adapter preserves inputs while isolating external coverage", () => {
+  for (const coverage of [undefined, "/parent-coverage"]) {
+    const env = { PATH: "owned-path", MARKER: "retained", ...(coverage && { NODE_V8_COVERAGE: coverage }) };
+    const before = { ...env };
+    const report = { testResults: [] };
+    let calls = 0;
+    const result = runVitest({ env, spawn(executable, args, options) {
+      calls += 1;
+      assert.equal(executable, process.execPath);
+      assert.equal(args[1], "run");
+      assert.equal(args[2], "--reporter=json");
+      assert.deepEqual(options.env, { PATH: "owned-path", MARKER: "retained" });
+      writeFileSync(args[args.indexOf("--outputFile") + 1], JSON.stringify(report));
+      return { status: 1, stderr: "owned diagnostic" };
+    } });
+    assert.equal(calls, 1);
+    assert.deepEqual(result, { report, status: 1, stderr: "owned diagnostic" });
+    assert.deepEqual(env, before);
+  }
+});
+
+test("the default runtime adapter measures every owned outcome", { timeout: 300_000 }, () => {
+  const result = runCli();
+  assert.equal(result.status, 0, result.lines.join("\n"));
+  const measured = result.lines.filter(line => /^  (passed|failed): /.test(line));
+  assert.ok(measured.length > 0);
+  assert.ok(measured.some(line => line.startsWith("  passed: ")));
+  assert.ok(measured.some(line => line.startsWith("  failed: ")));
+  assert.equal(result.lines.at(-1).split(" runtime case(s)")[0], `ok: ${measured.length}`);
+});
 
 const EXPECTED = {
   cases: {

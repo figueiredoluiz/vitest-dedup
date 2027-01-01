@@ -39,22 +39,10 @@ pub(super) fn fail_on_new_code(root: &std::path::Path, baseline: &str, limit: &s
 /// Run a fixture Git operation after removing inherited repository-path environment
 /// variables.
 pub(super) fn git(root: &std::path::Path, args: &[&str]) {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::fixture_git::command(root);
     // The same inherited-environment hazard `modes.rs` documents: when this suite runs from a
     // Git hook, `GIT_DIR` and friends outrank `current_dir` and these fixtures would stage
     // themselves into the real repository's index.
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-        "GIT_CEILING_DIRECTORIES",
-    ] {
-        command.env_remove(variable);
-    }
     let status = command
         .current_dir(root)
         .args(args)

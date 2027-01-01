@@ -102,7 +102,7 @@ export function newestReleaseTag(listed) {
 }
 
 /** Release binary built from `revision`, cached under `target/equivalence` by commit. */
-function baselineBinary(revision) {
+function baselineBinary(revision, root) {
   const commit = run('git', ['rev-parse', '--verify', `${revision}^{commit}`], { cwd: root }).trim()
   const cache = join(root, 'target', 'equivalence')
   const binary = join(cache, commit, 'vitest-dedup')
@@ -137,7 +137,7 @@ function baselineBinary(revision) {
 }
 
 /** Every test executable of the checked-out tree (library, binary and integration tests), built by Cargo when stale. */
-function testExecutables() {
+function testExecutables(root) {
   const messages = run('cargo', ['test', '--locked', '--no-run', '--message-format', 'json-render-diagnostics'], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -153,15 +153,16 @@ function testExecutables() {
 }
 
 /** The `[command, args]` pairs a suite runs, with `{shim}` filled in. */
-function commandsFor(suite, shim) {
-  if (suite === 'rust') return testExecutables().map((executable) => [executable, []])
+function commandsFor(suite, shim, root) {
+  if (suite === 'rust') return testExecutables(root).map((executable) => [executable, []])
   return SUITES[suite].map(([command, args]) => [command, args.map((arg) => arg.replace('{shim}', shim))])
 }
 
 const shimScript = join(here, 'lib', 'equivalence-shim.mjs')
 
 /** Runs the check; returns the process exit status. */
-function main(argv) {
+export function runOutputEquivalence(argv, repository = root) {
+  const root = repository
   assert.notEqual(process.platform, 'win32', 'check:equivalence runs on macOS and Linux only')
   const options = parseArguments(argv)
   const candidate = resolve(options.candidate)
@@ -169,7 +170,7 @@ function main(argv) {
   const ref =
     options.ref ??
     newestReleaseTag(run('git', ['tag', '--merged', 'HEAD', '--list', 'v[0-9]*', '--sort=-v:refname'], { cwd: root }))
-  const baseline = baselineBinary(ref)
+  const baseline = baselineBinary(ref, root)
   /** Version number printed by `binary --version`. */
   const version = (binary) => run(binary, ['--version']).trim().split(/\s+/).pop()
   const versions = [[version(candidate), version(baseline)]].filter(([from, to]) => from !== to)
@@ -182,52 +183,62 @@ function main(argv) {
     // One record file per shim invocation: the Rust tests run many shims at once.
     const log = join(scratch, 'equivalence-records')
     mkdirSync(log)
-    const gateFailures = []
-    for (const suite of options.suites) {
-      process.stderr.write(`\n== ${suite}\n`)
-      for (const [command, args] of commandsFor(suite, shim)) {
-        const result = spawnSync(command, args, {
-          cwd: root,
-          stdio: ['ignore', 'pipe', 'inherit'],
-          encoding: 'utf8',
-          maxBuffer: 64 * 1024 * 1024,
-          env: {
-            ...process.env,
-            [BINARY_VARIABLE]: shim,
-            VITEST_DEDUP_EQUIVALENCE_BASELINE: baseline,
-            VITEST_DEDUP_EQUIVALENCE_CANDIDATE: candidate,
-            VITEST_DEDUP_EQUIVALENCE_LOG: log,
-            VITEST_DEDUP_EQUIVALENCE_SUITE: suite,
-            VITEST_DEDUP_EQUIVALENCE_VERSIONS: JSON.stringify(versions),
-          },
-        })
-        if (result.status !== 0) {
-          // Test harnesses report failures on stdout; keep its tail so a gate failure is diagnosable.
-          process.stderr.write(`${(result.stdout ?? '').split('\n').slice(-40).join('\n')}\n`)
-          gateFailures.push(`${suite}: ${command} (exit ${result.status ?? result.signal})`)
-        }
-      }
-    }
+    const gateFailures = runSuites({suites: options.suites, shim, root, baseline, candidate, log, versions})
     const records = readRecords(log)
     const verdict = summarize(records, options.suites)
-    console.log(`\nbaseline ${ref}; candidate ${candidate}`)
-    for (const [suite, count] of Object.entries(verdict.invocations)) console.log(`${suite}: ${count} invocations`)
-    for (const record of verdict.mismatches.slice(0, 20)) {
-      console.log(`\nMISMATCH [${record.suite}] ${record.cwd} ${record.args.join(' ')}`)
-      for (const difference of record.differences) console.log(`  ${JSON.stringify(difference)}`)
-    }
-    if (verdict.mismatches.length > 20) console.log(`\n... ${verdict.mismatches.length - 20} more mismatches`)
-    for (const suite of verdict.empty) console.log(`EMPTY ${suite}: it made no analyzer invocation`)
-    for (const failure of gateFailures) console.log(`GATE FAILED ${failure}`)
-    console.log(
-      verdict.ok
-        ? `\noutput equivalent: ${records.length} invocations, 0 mismatches`
-        : `\noutput differs: ${verdict.mismatches.length} of ${records.length} invocations`,
-    )
+    displayVerdict({ref, candidate, records, verdict, gateFailures});
     return verdict.ok && gateFailures.length === 0 ? 0 : 1
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
 }
 
-runAsGate(import.meta.url, (argv) => ({ status: main(argv), lines: [] }), 'output equivalence')
+/** Execute every selected suite with the same shim and retain failures independently of equivalence. */
+function runSuites({suites, shim, root, baseline, candidate, log, versions}) {
+  const failures = []
+  for (const suite of suites) {
+    process.stderr.write(`\n== ${suite}\n`)
+    for (const [command, args] of commandsFor(suite, shim, root)) {
+      const result = spawnSync(command, args, {
+        cwd: root,
+        stdio: ['ignore', 'pipe', 'inherit'],
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        env: {
+          ...process.env,
+          [BINARY_VARIABLE]: shim,
+          VITEST_DEDUP_EQUIVALENCE_BASELINE: baseline,
+          VITEST_DEDUP_EQUIVALENCE_CANDIDATE: candidate,
+          VITEST_DEDUP_EQUIVALENCE_LOG: log,
+          VITEST_DEDUP_EQUIVALENCE_SUITE: suite,
+          VITEST_DEDUP_EQUIVALENCE_VERSIONS: JSON.stringify(versions),
+        },
+      })
+      if (result.status !== 0) {
+        process.stderr.write(`${(result.stdout ?? '').split('\n').slice(-40).join('\n')}\n`)
+        failures.push(`${suite}: ${command} (exit ${result.status ?? result.signal})`)
+      }
+    }
+  }
+  return failures
+}
+
+runAsGate(import.meta.url, (argv) => ({ status: runOutputEquivalence(argv), lines: [] }), 'output equivalence')
+
+/** Print bounded mismatch details and retain independent gate failures. */
+function displayVerdict({ref, candidate, records, verdict, gateFailures}) {
+  console.log(`\nbaseline ${ref}; candidate ${candidate}`)
+  for (const [suite, count] of Object.entries(verdict.invocations)) console.log(`${suite}: ${count} invocations`)
+  for (const record of verdict.mismatches.slice(0, 20)) {
+    console.log(`\nMISMATCH [${record.suite}] ${record.cwd} ${record.args.join(' ')}`)
+    for (const difference of record.differences) console.log(`  ${JSON.stringify(difference)}`)
+  }
+  if (verdict.mismatches.length > 20) console.log(`\n... ${verdict.mismatches.length - 20} more mismatches`)
+  for (const suite of verdict.empty) console.log(`EMPTY ${suite}: it made no analyzer invocation`)
+  for (const failure of gateFailures) console.log(`GATE FAILED ${failure}`)
+  console.log(
+    verdict.ok
+      ? `\noutput equivalent: ${records.length} invocations, 0 mismatches`
+      : `\noutput differs: ${verdict.mismatches.length} of ${records.length} invocations`,
+  )
+}

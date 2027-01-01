@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
+import { spawnSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -177,6 +178,28 @@ test('argv is forwarded verbatim', async () => {
   })
 })
 
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`launcher forwards ${signal} to its child and removes its handlers`, () => {
+    const module = new URL('../lib/launcher.mjs', import.meta.url).href
+    const source = `import { run } from ${JSON.stringify(module)};
+      import { EventEmitter } from 'node:events';
+      const signal=${JSON.stringify(signal)}, killed=[];
+      const before=process.listenerCount(signal);
+      const status=await run([], {binary:'/controlled/vitest-dedup', spawn() {
+        const child=new EventEmitter();
+        child.kill=value=>{killed.push(value);return true};
+        queueMicrotask(()=>{process.emit(signal);child.emit('close',0,null)});
+        return child;
+      }});
+      console.log(JSON.stringify({status,killed,before,after:process.listenerCount(signal)}));`
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+      encoding: 'utf8', timeout: 10_000,
+    })
+    assert.equal(child.status, 0, child.stderr)
+    assert.deepEqual(JSON.parse(child.stdout), { status: 0, killed: [signal], before: 0, after: 0 })
+  })
+}
+
 test('all three documented exit codes are forwarded unchanged', async () => {
   const listeners = ['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal))
   for (const status of [0, 1, 2]) {
@@ -311,6 +334,7 @@ test('launcher forwards SIGTERM and reaps the native child', { skip: process.pla
   const status = await Promise.race([exited, delay(3000).then(() => { throw new Error('launcher did not exit') })])
   await delay(50)
   assert.throws(() => process.kill(nativePid, 0), { code: 'ESRCH' }, 'native child survived wrapper termination')
-  assert.ok(status[0] === 143 || status[1] === 'SIGTERM')
+  assert.equal(status[0], 143)
+  assert.equal(status[1], null)
   nativePid = undefined
 })

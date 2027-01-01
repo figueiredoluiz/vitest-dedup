@@ -166,15 +166,7 @@ fn baseline_from_ref_works_when_the_analysis_root_is_below_the_git_root() {
         ["add", "."].as_slice(),
         ["commit", "-qm", "add package"].as_slice(),
     ] {
-        assert!(std::process::Command::new("git")
-            .args(arguments)
-            .current_dir(root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .status()
-            .unwrap()
-            .success());
+        git(root, arguments);
     }
 
     // The analysis root is packages/app: a subdirectory of the git repository.

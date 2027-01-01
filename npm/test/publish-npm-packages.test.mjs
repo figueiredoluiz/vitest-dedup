@@ -8,14 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { TARGETS } from '../lib/targets.mjs'
-import {
-  npmInvocation,
-  npmPublishArguments,
-  publishNpmPackages,
-  publishOrder,
-  registryVersionState,
-  runNpmCommand,
-} from '../../scripts/release/publish-npm-packages.mjs'
+import { npmInvocation, npmPublishArguments, publishNpmPackages, publishOrder, registryVersionState, runNpmCommand } from '../../scripts/release/publish-npm-packages.mjs'
 
 test('the launcher package is published last, after all eight platform packages', () => {
   const order = publishOrder()
@@ -153,26 +146,36 @@ for (const [version, tag] of [['1.0.0', 'latest'], ['1.0.0-rc.1', 'next']]) {
 }
 
 test('the launcher is refused while any platform package is unconfirmed', async (t) => {
-  // The registry reports every platform package missing and every publish "succeeds", but one
-  // name never becomes confirmed -- the shape a silently skipped matrix leg produces.
+  // A mismatched platform manifest cannot confirm the name required by the launcher.
   const { root, runNpm } = await publishFixture(t, {
     registry: () => ({ status: 1, stdout: '', stderr: 'npm error code E404' }),
   })
-  const sabotaged = (args, options) => {
-    if (args[0] === 'publish' && args[1].endsWith('win32-x64')) {
-      return { status: 0, skipped: true }
-    }
-    return runNpm(args, options)
-  }
   // Drop the win32-x64 package from the confirmed set by making its manifest name mismatch.
   await writeFile(
     join(root, 'npm', 'platforms', 'win32-x64', 'package.json'),
     JSON.stringify({ name: 'vitest-dedup-windows-x64-msvc-typo', version: '1.0.0' }),
   )
   await assert.rejects(
-    publishNpmPackages({ root, runNpm: sabotaged }),
+    publishNpmPackages({ root, runNpm }),
     /refusing to publish vitest-dedup@1\.0\.0.*vitest-dedup-windows-x64-msvc/s,
   )
+})
+
+test('a registry refusal or spawn failure stops before any publish', async t => {
+  for (const result of [{ status: 1, stderr: 'E401' }, { error: new Error('offline') }]) {
+    const { root, published, runNpm } = await publishFixture(t, { registry: () => result })
+    await assert.rejects(publishNpmPackages({ root, runNpm }), /refusing to publish|offline/)
+    assert.deepEqual(published, [])
+  }
+})
+
+test('a publishing spawn failure stops before any later package', async t => {
+  const { root, published, runNpm } = await publishFixture(t, { registry: () => ({ status: 1, stderr: 'E404' }) })
+  const failure = new Error('owned publish spawn failure')
+  await assert.rejects(publishNpmPackages({ root, runNpm: (args, options) =>
+    args[0] === 'publish' ? { error: failure } : runNpm(args, options) }), error => error === failure)
+  assert.deepEqual(published, [])
+  assert.equal(registryVersionState({ status: 1, stdout: '{"error":{"code":"E404"}}' }, '1.0.0'), 'missing')
 })
 
 test('a failing publish stops the run rather than continuing to the launcher', async (t) => {

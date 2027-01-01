@@ -10,54 +10,48 @@
 // Same failure class the fixture corpus gate guards against, and the reason that gate asserts an
 // extraction count rather than only "no findings".
 import { execFileSync } from 'node:child_process'
+import { judgeTestSummary } from './lib/test-summary.mjs'
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 
 const FILE = '.github/actions/vitest-dedup/index.test.mjs'
-const MIN_TESTS = 40 // 49 today; a floor that catches wholesale loss, not every added test.
+export const MIN_ACTION_TESTS = 133 // At least 80% of the measured 166-test Action suite.
 
-let output
-let failed = false
-try {
-  output = execFileSync('node', ['--test', FILE], { encoding: 'utf8' })
-} catch (error) {
-  if (error.stdout === undefined) throw error
-  output = error.stdout
-  failed = true
+/** Run the real Action suite, keeping captured fixture annotations inert. */
+export function runActionTests({ run = execFileSync, write = text => process.stdout.write(text), error = console.error } = {}) {
+  let output
+  let failed = false
+  try {
+    output = run(process.execPath, ['--test', FILE], { cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 })
+  } catch (error) {
+    if (error.stdout === undefined) throw error
+    output = error.stdout
+    failed = true
+  }
+
+  // Negative Action tests intentionally print ::error:: and ::warning:: messages. When this
+  // wrapper replays their captured stdout in Actions, those strings would become annotations on a
+  // green CI job. Pause workflow-command processing only around the captured test output; the
+  // wrapper's own failure diagnostics below must still be visible to the runner.
+  const stopToken = randomUUID()
+  write(`::stop-commands::${stopToken}\n`)
+  try {
+    write(output)
+    if (!output.endsWith('\n')) write('\n')
+  } finally {
+    write(`::${stopToken}::\n`)
+  }
+
+  const result = judgeTestSummary(output, { failed, minimumTests: MIN_ACTION_TESTS })
+  if (result.problem) {
+    error(`FAIL: ${result.problem}.`)
+    return 1
+  }
+  write(`ok: ${result.pass} action tests ran and passed.\n`)
+  return 0
 }
 
-// Negative Action tests intentionally print ::error:: and ::warning:: messages. When this
-// wrapper replays their captured stdout in Actions, those strings would become annotations on a
-// green CI job. Pause workflow-command processing only around the captured test output; the
-// wrapper's own failure diagnostics below must still be visible to the runner.
-const stopToken = randomUUID()
-process.stdout.write(`::stop-commands::${stopToken}\n`)
-try {
-  process.stdout.write(output)
-  if (!output.endsWith('\n')) process.stdout.write('\n')
-} finally {
-  process.stdout.write(`::${stopToken}::\n`)
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  process.exitCode = runActionTests()
 }
-
-const read = (label) => {
-  const match = output.match(new RegExp(`^. ${label} (\\d+)$`, 'm'))
-  return match ? Number(match[1]) : null
-}
-const pass = read('pass')
-const fail = read('fail')
-
-if (pass === null || fail === null) {
-  console.error('FAIL: could not read a test summary from the runner output.')
-  process.exit(1)
-}
-if (fail > 0 || failed) {
-  console.error(`FAIL: ${fail} action test(s) failed.`)
-  process.exit(1)
-}
-if (pass < MIN_TESTS) {
-  console.error(
-    `FAIL: only ${pass} action tests ran, expected at least ${MIN_TESTS}. ` +
-      'A suite that runs almost nothing still reports success, which is why this floor exists.',
-  )
-  process.exit(1)
-}
-console.log(`ok: ${pass} action tests ran and passed.`)

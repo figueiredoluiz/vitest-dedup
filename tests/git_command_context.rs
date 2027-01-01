@@ -1,23 +1,16 @@
 //! Git-backed mode outcomes retain owned findings under repository and process settings.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+#[path = "support/git.rs"]
+mod fixture_git;
 
 const SOURCE: &str =
     include_str!("../fixtures/recall/duplicate-test-git-mode-retention/scope.test.ts");
 
 /// Run an owned fixture's Git operation with a predictable repository and commit identity.
 fn git(root: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            command.env_remove(key);
-        }
-    }
+    let mut command = fixture_git::command(root);
     let output = command
         .current_dir(root)
         .args([
@@ -229,12 +222,11 @@ fn an_unavailable_local_blob_is_an_operational_error() {
     );
 }
 
-/// Git without environment-pair support still refuses drivers or rejects the required capability.
+/// Create an owned old-interface Git shim and its child-only PATH.
 #[cfg(unix)]
-#[test]
-fn older_git_interface_keeps_selection_and_conversion_refusal() {
+fn old_git_shim() -> (tempfile::TempDir, [(&'static str, String); 1]) {
     use std::os::unix::fs::PermissionsExt;
-    let resolved = Command::new("sh")
+    let resolved = std::process::Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
         .unwrap();
@@ -257,6 +249,14 @@ fn older_git_interface_keeps_selection_and_conversion_refusal() {
         "PATH",
         std::env::join_paths(paths).unwrap().into_string().unwrap(),
     )];
+    (shim, env)
+}
+
+/// Git without environment-pair support still refuses drivers or rejects the required capability.
+#[cfg(unix)]
+#[test]
+fn older_git_interface_keeps_selection_and_conversion_refusal() {
+    let (_shim, env) = old_git_shim();
     let repo = repository();
     let root = repo.path();
     std::fs::write(

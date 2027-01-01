@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { parseLcov } from './coverage-js-lcov.mjs'
-import { JS_MODULES } from './coverage-js-policy.mjs'
+import { JS_MODULES, JS_MIN_TESTS } from './coverage-js-policy.mjs'
 import { jsTestSummary } from './coverage-js-summary.mjs'
 
 const test = isMainThread ? nodeTest : () => {}
@@ -233,11 +233,11 @@ function runSummaryWorker(t, spec) {
 }
 
 const controllerCases = [
-  { name: 'distinct positive counts in a colored report', log: '\x1b[36mℹ\x1b[0m pass 120\nℹ fail 0\nℹ skip 7', ran: 127 },
-  { name: 'optional count reaches the work floor', log: 'ℹ pass 97\nℹ fail 0\nℹ skipped 3', ran: 100 },
+  { name: 'distinct positive counts in a colored report', log: `\x1b[36mℹ\x1b[0m pass ${JS_MIN_TESTS}\nℹ fail 0\nℹ skip 7`, ran: JS_MIN_TESTS + 7 },
+  { name: 'optional count reaches the work floor', log: `ℹ pass ${JS_MIN_TESTS - 3}\nℹ fail 0\nℹ skipped 3`, ran: JS_MIN_TESTS },
   { name: 'reported failures', log: 'ℹ pass 120\nℹ fail 3\nℹ skip 7', error: '3 test(s) failed' },
   { name: 'missing mandatory summary', log: 'ℹ pass 120\nℹ skip 7', error: diagnostic, reads: ['summary'] },
-  { name: 'too little recorded work', log: 'ℹ pass 97\nℹ fail 0\nℹ skip 2', error: 'executed 99 test(s)' },
+  { name: 'too little recorded work', log: `ℹ pass ${JS_MIN_TESTS - 3}\nℹ fail 0\nℹ skip 2`, error: `executed ${JS_MIN_TESTS - 1} test(s)` },
   {
     name: 'LCOV report with no closed source record',
     log: 'ℹ pass 120\nℹ fail 0\nℹ skip 0',

@@ -39,10 +39,7 @@ fn two_before_each_hooks_differing_only_in_a_literal_share_structural_and_differ
 
 #[test]
 fn hook_records_appear_only_with_the_flag_and_precede_every_test_record_and_finding() {
-    let directory = single_file_project(
-        "hooks.test.ts",
-        TWO_BEFORE_EACH_HOOKS_DIFFERING_IN_A_LITERAL,
-    );
+    let directory = single_file_project("hooks.test.ts", TWO_REDUNDANT_BEFORE_EACH_HOOKS);
     let root = directory.path();
 
     let (_, stdout_off, _) = run_cli(root, &["--reporters", "jsonl"]);
@@ -53,9 +50,22 @@ fn hook_records_appear_only_with_the_flag_and_precede_every_test_record_and_find
 
     let lines = run_jsonl(root, &["--reporters", "jsonl", "--emit-test-fingerprints"]);
     assert_eq!(records_of(&lines, "hook").len(), 2, "{lines:#?}");
+    assert_eq!(records_of(&lines, "test").len(), 2, "{lines:#?}");
+    let findings = records_of(&lines, "finding");
+    assert_eq!(findings.len(), 1, "{lines:#?}");
+    assert_eq!(findings[0]["rule"], "redundant-hook");
 
     let last_hook = lines.iter().rposition(|line| line["type"] == "hook");
     let first_test = lines.iter().position(|line| line["type"] == "test");
+    let last_test = lines
+        .iter()
+        .rposition(|line| line["type"] == "test")
+        .unwrap();
+    let first_finding = lines
+        .iter()
+        .position(|line| line["type"] == "finding")
+        .unwrap();
+    assert!(last_test < first_finding, "{lines:#?}");
     assert!(
         last_hook < first_test,
         "every hook record must precede every test record, which itself precedes every \

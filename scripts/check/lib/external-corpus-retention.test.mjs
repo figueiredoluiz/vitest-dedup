@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import {
-  clauseRule,
-  parseLocationRefs,
-  supplementalFindingsForRule,
-  supplementalRetentionRules,
-  uncoveredKnownTruePositives,
-  validateAnalysisRecords,
-} from './external-corpus-retention.mjs'
+import { clauseRule, parseLocationRefs, supplementalFindingsForRule, supplementalRetentionRules, uncoveredKnownTruePositives, validateAnalysisRecords } from './external-corpus-retention.mjs'
 
 const rules = new Set(['duplicate-test', 'subsumed-test'])
 const entries = [
@@ -46,7 +39,19 @@ test('supplemental findings cover the off-rule entry without changing default fi
     },
   ]
   assert.deepEqual(uncoveredKnownTruePositives([entries[0]], supplemental, rules), [])
-  assert.equal(defaultFindings.length, 1)
+  assert.deepEqual(uncoveredKnownTruePositives(entries, defaultFindings, rules), [entries[0]])
+})
+
+test('one finding of the right rule must cover every reference, with rule-less entries still supported', () => {
+  const right = { rule: 'duplicate-test', locations: [
+    { path: '/repo/src/user.test.ts', line: 9 }, { path: '/repo/src/user.test.ts', line: 13 },
+  ] }
+  const missing = findings => uncoveredKnownTruePositives([entries[1]], findings, rules)
+  assert.deepEqual(missing([right]), [])
+  assert.deepEqual(missing([{ ...right, rule: 'subsumed-test' }]), [entries[1]])
+  assert.deepEqual(missing(right.locations.map(location => ({ ...right, locations: [location] }))), [entries[1]])
+  const ruleless = entries[1].replace(' (duplicate-test, redundant)', '')
+  assert.deepEqual(uncoveredKnownTruePositives([ruleless], [right], rules), [])
 })
 
 test('an interior line does not stand in for the finding declaration location', () => {
@@ -264,5 +269,13 @@ test('a broken supplemental retry cannot supply findings without a valid summary
       () => supplementalFindingsForRule(records, 'subsumed-test'),
       /summary|expected exactly one/,
     )
+  }
+})
+
+test('every summary population rejects missing, noninteger and negative counts', () => {
+  for (const field of ['testsAnalyzed', 'filesAnalyzed', 'errors', 'warnings', 'unresolvedTests']) {
+    for (const value of [undefined, null, '1', NaN, -1, 1.5]) {
+      assert.throws(() => validateAnalysisRecords([{ ...validSummary, [field]: value }]), /summary/, `${field}=${value}`)
+    }
   }
 })
