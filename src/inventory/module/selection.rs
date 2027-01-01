@@ -1,6 +1,10 @@
 //! Structural proofs for tests in a selected collection branch.
 
 use super::*;
+use crate::lang::operands::OperandProof;
+
+/// Shared local binding-proof work for a module's eager wrapper candidates.
+const EAGER_WRAPPER_PROOF_WORK: usize = 65_536;
 
 impl<'s> Module<'s> {
     /// The runtime non-framework source of a static module link.
@@ -67,8 +71,56 @@ impl<'s> Module<'s> {
             && tree.is_function(tree.inner(*body))
     }
 
+    /// Prove the top-level invocation of a local wrapper whose body registers one ordinary test.
+    pub(super) fn has_eager_local_wrapper(&self, found: &[Found]) -> bool {
+        let mut proof = OperandProof::new(self.parsed, EAGER_WRAPPER_PROOF_WORK);
+        let mut bodies = HashMap::new();
+        let calls: HashSet<_> = found
+            .iter()
+            .filter_map(|&(call, _, kind, ..)| {
+                if kind != SiteKind::Wrapper(Reach::Tasks)
+                    || self.top_level_statement(call).is_none()
+                {
+                    return None;
+                }
+                let body = proof.local_call_body(call)?;
+                let registers = *bodies
+                    .entry(body)
+                    .or_insert_with(|| self.wrapper_body_registers_test(body));
+                registers.then_some(call)
+            })
+            .collect();
+        !calls.is_empty()
+            && self
+                .selected_module_expressions(|expression| {
+                    calls.contains(&expression) || self.plain_test_call(expression)
+                })
+                .is_some()
+    }
+
+    /// Admit a wrapper body whose only statement is an already proved ordinary test call.
+    fn wrapper_body_registers_test(&self, body: NodeId) -> bool {
+        let tree = self.tree;
+        let mut statements = tree.list_entries(body, "body");
+        statements.len() == 1
+            && statements.next().flatten().is_some_and(|statement| {
+                tree.kind(statement) == "ExpressionStatement"
+                    && tree
+                        .child(statement, "expression")
+                        .is_some_and(|expression| self.plain_test_call(tree.inner(expression)))
+            })
+    }
+
     /// Prove evaluation of a module with admitted framework and safe static project links.
     pub(super) fn selected_module_tests(&self) -> Option<ModuleExpressions> {
+        self.selected_module_expressions(|expression| self.plain_test_call(expression))
+    }
+
+    /// Apply the existing module-completion prerequisites to an expression proof.
+    fn selected_module_expressions(
+        &self,
+        permits_expression: impl Fn(NodeId) -> bool,
+    ) -> Option<ModuleExpressions> {
         if self.evaluates
             || self.setting.globals
             || !self.parsed.module_syntax_proved
@@ -84,7 +136,7 @@ impl<'s> Module<'s> {
                     || (self.tree.kind(statement) == "ImportDeclaration"
                         && self.named_framework_test_import(statement))
             },
-            |expression| self.plain_test_call(expression),
+            permits_expression,
         )
         .filter(|_| {
             // Transforms may visit dead arms and deferred test bodies.
