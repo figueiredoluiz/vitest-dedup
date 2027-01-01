@@ -1,4 +1,4 @@
-use super::{subsumption_config, with_trace_rule};
+use super::{file, subsumption_config, with_trace_rule};
 use crate::corpus::{
     read_parsed, runners::Module, Engine, Exclusion, FileCorpus, RecordRead, Run, Setting,
 };
@@ -125,5 +125,84 @@ fn assert_binding_findings(files: &crate::rules::Files, limit: usize, subsets: u
         matches(Rule::SubsumedTest).count(),
         subsets,
         "budget {limit}"
+    );
+}
+
+/// A file's table rows share binding work and retain flat comparison when the trace runs out.
+#[test]
+fn rows_share_binding_work_without_losing_flat_comparisons() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rows.test.ts");
+    let source = r"
+        import { beforeEach, test, expect } from 'vitest';
+        beforeEach(() => { const [left, right] = values; expect(left).toBe(right); });
+        test.each([1, 2, 3])('row %i', (n) => {
+            const [left, right] = [n, 2];
+            expect(left + right).toBe(n);
+        });
+        test('plain', () => { expect(1).toBe(1); });
+    ";
+    let parsed = crate::lang::parse(&path, source).unwrap();
+    let setting = Setting::vitest5(directory.path());
+    let mut run = Run {
+        diagnostics: true,
+        binding_work: crate::behavior::BindingWork::with_limit(3),
+        diagnostic_binding_work: crate::behavior::BindingWork::with_limit(3),
+        ..Run::default()
+    };
+    crate::behavior::DATAFLOW_RUNS.with(|count| count.set(0));
+    crate::behavior::INITIALIZER_SCANS.with(|count| count.set(0));
+    let corpus = read_parsed(
+        Module {
+            path: &path,
+            source,
+            parsed: &parsed,
+        },
+        setting,
+        &mut run,
+        None,
+    )
+    .unwrap();
+    assert_shared_binding_work(&corpus, &run);
+
+    let fresh = file(&path, source, setting, &mut run).unwrap();
+    assert_eq!(fresh.tests.len(), 4);
+    assert!(fresh.tests.iter().all(|case| case.trace_complete));
+}
+
+/// Shared row and hook accounting preserves ordered traces before a fresh read resets work.
+fn assert_shared_binding_work(corpus: &FileCorpus, run: &Run) {
+    let cases = &corpus.tests;
+    assert_eq!(cases.len(), 4);
+    assert_eq!(
+        crate::behavior::INITIALIZER_SCANS.with(|count| count.get()),
+        1,
+        "Only the row whose binding fits needs its initializer classified"
+    );
+    assert!(cases.iter().all(|case| case.exclusion.is_none()));
+    assert_eq!(corpus.diagnostic_hooks.len(), 1);
+    let (_, hook) = &corpus.diagnostic_hooks[0];
+    assert!(hook.views.as_ref().unwrap().trace.is_some());
+    assert_eq!(
+        run.diagnostic_binding_work,
+        crate::behavior::BindingWork::with_limit(0)
+    );
+    assert_eq!(
+        crate::behavior::DATAFLOW_RUNS.with(|count| count.get()),
+        3,
+        "Only the first row, the plain test and the diagnostic hook need dataflow"
+    );
+    let traces: Vec<_> = cases
+        .iter()
+        .map(|case| (case.title.as_deref(), case.trace_complete))
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            (Some("row %i"), true),
+            (Some("row %i"), false),
+            (Some("row %i"), false),
+            (Some("plain"), true)
+        ]
     );
 }
