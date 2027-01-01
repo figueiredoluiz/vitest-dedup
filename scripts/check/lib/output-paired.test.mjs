@@ -148,6 +148,15 @@ test('an unsupported entry created by the baseline is removed before refusing th
 
 const permissionSkip = process.platform === 'win32' ? 'POSIX directory permissions required' : process.getuid?.() === 0 ? 'root bypasses POSIX directory permissions' : false
 
+/** Both original failures survive in order, including the actual restore permission error. */
+function assertPairedFailures(error, baselineError) {
+  assert.ok(error instanceof AggregateError)
+  assert.equal(error.errors.length, 2)
+  assert.equal(error.errors[0], baselineError)
+  assert.match(error.errors[1]?.code ?? '', /^(EACCES|EPERM|ENOTEMPTY)$/)
+  return true
+}
+
 test('a failed restore refuses the candidate', { skip: permissionSkip }, () =>
   withPairedReports(({ reports, state, candidate, sealed, seal }) => {
     try {
@@ -157,20 +166,24 @@ test('a failed restore refuses the candidate', { skip: permissionSkip }, () =>
   }))
 
 test('both a baseline failure and its failed restore remain visible in order', { skip: permissionSkip }, () =>
-  withPairedReports(({ reports, candidate, sealed, seal }) => {
-    const baseline = () => { seal(); throw new Error('baseline failed') }
+  withPairedReports(({ reports, state, candidate, sealed, seal }) => {
+    const baselineError = new Error('baseline failed')
+    const baseline = () => { seal(); throw baselineError }
     try {
-      assert.throws(() => pairRuns([reports], baseline, candidate), error => error instanceof AggregateError && /baseline failed/.test(error.errors[0].message))
+      assert.throws(() => pairRuns([reports], baseline, candidate), error => assertPairedFailures(error, baselineError))
+      assert.equal(state.candidateRan, false)
     } finally { chmodSync(sealed, 0o700) }
   }))
 
 test('one failed restore does not stop other locations from being restored', { skip: permissionSkip }, () =>
-  withPairedReports(({ root, reports, candidate, sealed, seal }) => {
+  withPairedReports(({ root, reports, state, candidate, sealed, seal }) => {
     const other = join(root, 'other')
     mkdirSync(other); writeFileSync(join(other, 'report.json'), 'original')
-    const baseline = () => { seal(); writeFileSync(join(other, 'report.json'), 'partial'); throw new Error('baseline failed') }
+    const baselineError = new Error('baseline failed')
+    const baseline = () => { seal(); writeFileSync(join(other, 'report.json'), 'partial'); throw baselineError }
     try {
-      assert.throws(() => pairRuns([reports, other], baseline, candidate), AggregateError)
+      assert.throws(() => pairRuns([reports, other], baseline, candidate), error => assertPairedFailures(error, baselineError))
+      assert.equal(state.candidateRan, false)
       assert.equal(readFileSync(join(other, 'report.json'), 'utf8'), 'original')
     } finally { chmodSync(sealed, 0o700) }
   }))
