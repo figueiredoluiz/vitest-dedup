@@ -20,15 +20,26 @@ impl<'s> Module<'s> {
             return known;
         }
         let tracked = !self.evaluates
-            && self.registration_receivers_have_tracked_uses(|node| self.untracked_link(node));
+            && self
+                .registration_receivers_have_tracked_uses(|node| self.untracked_link(node), None);
         self.receivers = Some(tracked);
         tracked
+    }
+
+    /// A default member snapshot may read the receiver once without returning the receiver itself.
+    pub(super) fn default_member_receiver_is_tracked(&self, member: NodeId) -> bool {
+        !self.evaluates
+            && self.registration_receivers_have_tracked_uses(
+                |node| self.untracked_link(node),
+                Some(member),
+            )
     }
 
     /// A registration receiver may be changed when it is written or passed to untracked code.
     pub(super) fn registration_receivers_have_tracked_uses(
         &self,
         untracked_link: impl Fn(NodeId) -> bool,
+        default_member: Option<NodeId>,
     ) -> bool {
         let tree = self.tree;
         if !self.mocking_receivers_have_tracked_uses()
@@ -41,9 +52,16 @@ impl<'s> Module<'s> {
         let metadata_reads = tree.nodes().filter(|&read| {
             self.setting.dialect.in_source_member.is_some() && self.is_import_meta(read)
         });
-        self.registration_reads()
-            .chain(metadata_reads)
-            .all(|read| self.registration_receiver_use_is_tracked(read))
+        self.registration_reads().chain(metadata_reads).all(|read| {
+            self.registration_receiver_use_is_tracked(read)
+                || default_member.is_some_and(|member| self.reads_default_member(read, member))
+        })
+    }
+
+    /// Allow only the use that reads the already-proved default member expression.
+    fn reads_default_member(&self, read: NodeId, member: NodeId) -> bool {
+        let (value, role) = self.registration_read_use(read);
+        role == ValueRole::Exported && self.tree.inner(value) == member
     }
 
     /// Require tracked uses of the mocking receiver and framework namespaces that expose it.
