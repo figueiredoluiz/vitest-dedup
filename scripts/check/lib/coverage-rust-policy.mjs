@@ -123,6 +123,7 @@ export const RUST_MODULES = {
   'src/lang/nuxt.rs': 90,
   // Committed filesystem adapter: every instrumented line must remain covered.
   'src/lang/sources.rs': 100,
+  'src/lang/sources/resolution.rs': 100,
   'src/lang/scopes.rs': 96,
   'src/lang/syntax.rs': 93,
   'src/lang/tree.rs': 97,

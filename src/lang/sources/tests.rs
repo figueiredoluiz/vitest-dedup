@@ -1,5 +1,5 @@
 //! Source authority controls for resolver factories, text reads and rejected metadata.
-use super::*;
+use super::{resolution::package_name, *};
 use std::sync::Mutex;
 
 /// A fresh working view resolves the current config, even for the same importer.
@@ -619,8 +619,8 @@ fn unique_relative_source_refuses_invalid_escaped_and_ambiguous_edges() {
     std::fs::create_dir(&subdir).unwrap();
     let working = Sources::default();
 
-    assert!(working.unique_relative_source(&from, "./helper.ts", &helper, &root));
-    assert!(working.unique_relative_source(&from, "./helper", &helper, &root));
+    assert!(working.unique_relative_source((&from, "./helper.ts"), &helper, &root));
+    assert!(working.unique_relative_source((&from, "./helper"), &helper, &root));
 
     let lone = crate::lang::text::from_utf16("./".encode_utf16().chain([0xd800]));
     for bad in [
@@ -632,22 +632,22 @@ fn unique_relative_source_refuses_invalid_escaped_and_ambiguous_edges() {
         lone.as_str(),
     ] {
         assert!(
-            !working.unique_relative_source(&from, bad, &helper, &root),
+            !working.unique_relative_source((&from, bad), &helper, &root),
             "{bad}"
         );
     }
-    assert!(!working.unique_relative_source(Path::new(""), "./helper.ts", &helper, &root));
-    assert!(!working.unique_relative_source(&from, "./plain", &no_ext, &root));
-    assert!(!working.unique_relative_source(&from, "./helper", &cts, &root));
-    assert!(!working.unique_relative_source(&from, "./sub.ts", &subdir, &root));
+    assert!(!working.unique_relative_source((Path::new(""), "./helper.ts"), &helper, &root));
+    assert!(!working.unique_relative_source((&from, "./plain"), &no_ext, &root));
+    assert!(!working.unique_relative_source((&from, "./helper"), &cts, &root));
+    assert!(!working.unique_relative_source((&from, "./sub.ts"), &subdir, &root));
 
     // A competing extensionless entry or Vite-default sibling makes an omitted suffix ambiguous.
     let exact = root.join("helper");
     std::fs::write(&exact, "").unwrap();
-    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+    assert!(!working.unique_relative_source((&from, "./helper"), &helper, &root));
     std::fs::remove_file(&exact).unwrap();
     std::fs::write(root.join("helper.js"), "").unwrap();
-    assert!(!working.unique_relative_source(&from, "./helper", &helper, &root));
+    assert!(!working.unique_relative_source((&from, "./helper"), &helper, &root));
 }
 
 /// Host entry classification distinguishes files, directories, special entries and I/O errors.
