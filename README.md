@@ -140,10 +140,10 @@ states how many findings were suppressed this way.
 ## GitHub Action
 
 ```yaml
-- uses: figueiredoluiz/vitest-dedup@v0.13.0
+- uses: figueiredoluiz/vitest-dedup@v0.14.0
   with:
     path: .
-    version: 0.13.0
+    version: 0.14.0
     threshold: "5"
 ```
 
