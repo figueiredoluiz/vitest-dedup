@@ -275,7 +275,7 @@ impl<'s> Module<'s> {
     }
 
     /// Reuse the confined resolver and admission result for a runtime namespace source.
-    pub(super) fn namespace_source(
+    fn namespace_source(
         &self,
         source: &str,
         lookup: &mut ExportLookup<'_>,
@@ -290,6 +290,28 @@ impl<'s> Module<'s> {
                 .as_deref()
                 .is_some_and(|dependency| lookup.modules.transform_config_known(dependency));
         Some((theirs, admitted_edge))
+    }
+
+    /// Append complete namespace events and report eligibility for the legacy eager fallback.
+    pub(super) fn record_root_namespace_events(
+        &self,
+        lookup: &mut ExportLookup<'_>,
+        namespaces: &BTreeMap<NodeId, &'s str>,
+        reexports: &mut Vec<(NodeId, LoadEvents)>,
+    ) -> Option<bool> {
+        let previous_count = reexports.len();
+        let mut legacy_eager = namespaces.len() == 1 && reexports.is_empty();
+        for (&statement, &source) in namespaces {
+            let (theirs, true) = self.namespace_source(source, lookup)? else {
+                return None;
+            };
+            legacy_eager = legacy_eager
+                && theirs.is_direct_eager_producer(lookup.imports.last_resolved.as_deref());
+            if !theirs.load_events.paths()?.is_empty() {
+                reexports.push((statement, theirs.load_events));
+            }
+        }
+        (reexports.len() != previous_count).then_some(legacy_eager)
     }
 
     /// Gate complete namespace producer counts on the root's transform and collection configuration.

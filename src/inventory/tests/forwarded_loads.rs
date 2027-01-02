@@ -272,6 +272,69 @@ fn root_namespace_loads_bound_resolution_fanout() {
     }
 }
 
+/// Preserve one directly loaded eager namespace when the combined producer set overflows.
+#[test]
+fn root_namespace_loads_keep_legacy_eager_offset_on_producer_overflow() {
+    use std::fmt::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("entry.test.ts");
+    let setting = Setting {
+        root,
+        dialect: &DIALECT,
+        globals: false,
+        major: crate::framework::Formatting::Unknown,
+    };
+    let helper = include_str!("../../../fixtures/oracle/root-namespace-load/helper.ts");
+    let bound = super::super::MAX_TRACKED_PROVIDERS;
+    let mut modules = Modules::default();
+    for batch in (0..=bound)
+        .collect::<Vec<_>>()
+        .chunks(super::super::MAX_IMPORT_ANALYSES)
+    {
+        let mut warm = "import { test } from 'vitest'\n".to_owned();
+        for index in batch {
+            let helper_path = format!("helper{index}.ts");
+            fs::write(root.join(&helper_path), helper).unwrap();
+            writeln!(warm, "import './{helper_path}'").unwrap();
+        }
+        warm.push_str("test('warm control', () => {})");
+        let parsed = parse(&path, &warm).unwrap();
+        let found = inventory(Input::new(&path, &warm, &parsed, setting), &mut modules);
+        assert_eq!(found.sites.len(), 1);
+        assert_eq!(found.loads.len(), batch.len());
+        assert!(found.import_limit.is_none());
+    }
+    for (imports, repeated_namespace, keep_namespace) in [
+        (bound - 1, false, true),
+        (bound, false, true),
+        (bound + 1, false, false),
+        (bound, true, false),
+    ] {
+        let mut source = "import { test } from 'vitest'\n".to_owned();
+        let namespace_offset = source.len() as u32;
+        writeln!(source, "export * as fixture from './helper{bound}.ts'").unwrap();
+        if repeated_namespace {
+            writeln!(source, "export * as repeated from './helper{bound}.ts'").unwrap();
+        }
+        let mut offsets = Vec::new();
+        offsets.extend(keep_namespace.then_some(namespace_offset));
+        for index in 0..imports {
+            offsets.push(source.len() as u32);
+            writeln!(source, "import './helper{index}.ts'").unwrap();
+        }
+        source.push_str("test('retained control', () => {})");
+        let parsed = parse(&path, &source).unwrap();
+        assert_eq!(parsed.parse_errors, 0);
+        let found = inventory(Input::new(&path, &source, &parsed, setting), &mut modules);
+        assert_eq!(found.sites.len(), 1);
+        assert!(found.import_limit.is_none());
+        assert_eq!(found.loads.len(), offsets.len(), "{imports} bare imports");
+        assert_eq!(found.loads, offsets);
+    }
+}
+
 /// A raw namespace export does not parse the underlying source as a module.
 #[test]
 fn root_raw_namespace_export_skips_the_source_lookup() {

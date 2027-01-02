@@ -262,31 +262,55 @@ impl<'s> Module<'s> {
         if imports
             .chain(exports)
             .any(|events| events.paths().is_none())
-            || !self.selects_root_namespace_loads(&namespaces)
+            || !self.selects_root_namespace_loads(&namespaces, false)
         {
             return None;
         }
-        let previous_count = reexports.len();
-        for (statement, source) in namespaces {
-            let (theirs, true) = self.namespace_source(source, lookup)? else {
-                return None;
-            };
-            if !theirs.load_events.paths()?.is_empty() {
-                reexports.push((statement, theirs.load_events));
-            }
-        }
-        if reexports.len() == previous_count {
-            return None;
-        }
+        let legacy_eager =
+            self.record_root_namespace_events(lookup, &namespaces, &mut reexports)?;
         // Keep the import attribution for a shared producer. Otherwise use the earliest export.
         reexports.sort_unstable_by_key(|(statement, _)| *statement);
         let imports = self.loads.iter().map(|load| (load.offset, &load.events));
         let exports = reexports
             .iter()
             .map(|(statement, events)| (self.tree.span(*statement).start, events));
-        let mut offsets = producer_offsets(imports.chain(exports))?;
+        let mut offsets = producer_offsets(imports.chain(exports)).or_else(|| {
+            // All events are known. Only a producer-set overflow can reach the legacy route.
+            legacy_eager
+                .then(|| self.legacy_eager_namespace_offsets(&namespaces, &reexports))
+                .flatten()
+        })?;
         offsets.sort_unstable();
         Some(offsets)
+    }
+
+    /// Retain the original single-eager result with its narrower bare-import proof.
+    fn legacy_eager_namespace_offsets(
+        &self,
+        namespaces: &BTreeMap<NodeId, &str>,
+        reexports: &[(NodeId, LoadEvents)],
+    ) -> Option<Vec<u32>> {
+        let [(statement, events)] = reexports else {
+            return None;
+        };
+        let [producer] = events.paths()? else {
+            return None;
+        };
+        if self.root_conditional != ConditionalLoad::None
+            || !self.selects_root_namespace_loads(namespaces, true)
+        {
+            return None;
+        }
+        let mut offset = Some(self.tree.span(*statement).start);
+        for load in &self.loads {
+            let Some([imported]) = load.events.paths().filter(|_| load.recorded) else {
+                return None;
+            };
+            if imported == producer {
+                offset = None;
+            }
+        }
+        Some(self.legacy_load_offsets(offset).collect())
     }
 }
 

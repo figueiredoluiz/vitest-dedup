@@ -143,12 +143,18 @@ impl<'s> Module<'s> {
     }
 
     /// Prove ordinary root collection with admitted links and the namespace candidates.
-    pub(super) fn selects_root_namespace_loads(&self, edges: &BTreeMap<NodeId, &str>) -> bool {
+    pub(super) fn selects_root_namespace_loads(
+        &self,
+        edges: &BTreeMap<NodeId, &str>,
+        bare_imports_only: bool,
+    ) -> bool {
         self.selected_module_expressions(
             |statement| {
                 edges.contains_key(&statement)
                     || self.erased_links.contains(&statement)
-                    || self.safe_links.contains(&statement)
+                    || (self.safe_links.contains(&statement)
+                        && (!bare_imports_only
+                            || self.parsed.is_bare_import(self.tree.span(statement).start)))
             },
             |expression| self.plain_test_call(expression),
         ) == Some(ModuleExpressions::Unconditional)

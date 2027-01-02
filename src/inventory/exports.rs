@@ -1,10 +1,10 @@
 //! The owned summary of a module's exported registration values and load facts.
 
-use super::{ConditionalLoad, Reach};
+use super::{ConditionalLoad, Reach, ON_LOAD};
 use crate::framework::Registers;
 use crate::memory::HeapBytes;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What an export of a module holds, for the modules importing it.
@@ -69,6 +69,13 @@ impl ModuleExports {
         self.names_bytes
             .saturating_add(std::mem::size_of_val(self.names.as_ref()))
             .saturating_add(2 * std::mem::size_of::<usize>())
+    }
+
+    /// Whether the resolved module itself accounts for a single eager producer.
+    pub(super) fn is_direct_eager_producer(&self, path: Option<&Path>) -> bool {
+        matches!(self.load_events.paths(), Some([producer]) if Some(producer.as_path()) == path)
+            && self.conditional == ConditionalLoad::None
+            && self.names.get(ON_LOAD) == Some(&Export::EagerLoad)
     }
 }
 
