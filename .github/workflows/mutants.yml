@@ -66,14 +66,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Keyed on the tool version: cargo-mutants builds in its own copied trees, so this cache
           # only serves the baseline build, and a tool upgrade is the one thing that invalidates
           # how that build is produced.
           key: cargo-mutants-27.1.0
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2
         with:
           tool: cargo-mutants@27.1.0
           # No fallback to `cargo install`: a silent 20-minute source build of the tool would make

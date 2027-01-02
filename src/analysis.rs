@@ -250,8 +250,10 @@ pub fn threshold_passed(result: &AnalysisResult, config: &Config) -> bool {
 /// The error-level duplication rate the quality gate reads: distinct error cases over eligible
 /// cases, as a percentage. `None` when no case is eligible, so no rate exists.
 pub fn gate_percentage(result: &AnalysisResult) -> Option<f64> {
-    (result.eligible_cases > 0)
-        .then(|| result.error_cases as f64 / result.eligible_cases as f64 * 100.0)
+    if result.eligible_cases == 0 {
+        return None;
+    }
+    Some(result.error_cases as f64 / result.eligible_cases as f64 * 100.0)
 }
 
 /// Determines the process exit code for one analysis run, per the contract [`ExitCode`] documents.
