@@ -33,9 +33,10 @@ impl<'s> Module<'s> {
                 .find_map(|statement| self.static_project_module(statement))?;
             let spelling = tree.text(provider, "value")?;
             (!self.evaluates
-                && self.registration_receivers_have_tracked_uses(|node| {
-                    self.untracked_provider_link(node, spelling)
-                }))
+                && self.registration_receivers_have_tracked_uses(
+                    |node| self.untracked_provider_link(node, spelling),
+                    None,
+                ))
             .then_some(provider)
         });
         tree.text(provider?, "value")

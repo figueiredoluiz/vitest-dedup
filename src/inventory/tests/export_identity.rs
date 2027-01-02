@@ -1,6 +1,93 @@
 //! Registration-site controls for terminal API binding identity and explicit precedence.
 use super::*;
 
+/// A selected terminal test member keeps a derived site through the default export.
+#[test]
+fn default_test_member_preserves_derived_calls() {
+    for api in ["test", "it"] {
+        for member in ["concurrent", "skip"] {
+            for (alias, receiver) in [("", "base"), ("const alias = base;", "alias")] {
+                for expression in [
+                    format!("{receiver}.{member}"),
+                    format!("(({receiver} as typeof base).{member}) satisfies unknown"),
+                ] {
+                    let helper = format!(
+                        "import {{ {api} as base }} from 'vitest'; {alias} export default {expression};"
+                    );
+                    let (inventory, parsed) = inventory_with_tree(
+                        "import chosen from './helper'; import { test } from 'vitest';\n\
+                         chosen('linked', () => {}); test('direct', () => {});",
+                        &[("helper.ts", &helper)],
+                        false,
+                    );
+                    assert_eq!(parsed.parse_errors, 0);
+                    assert_eq!(inventory.sites.len(), 2, "{helper}");
+                    assert_eq!(inventory.sites[0].kind, SiteKind::Wrapper(Reach::Tasks));
+                    assert_eq!(inventory.sites[0].provenance, Provenance::Derived);
+                    assert_eq!(inventory.sites[1].title.as_deref(), Some("direct"));
+                    assert_eq!(
+                        inventory.sites[1].kind,
+                        SiteKind::Registers(Registers::Test)
+                    );
+                    assert!(inventory.loads.is_empty(), "{helper}");
+                }
+            }
+        }
+    }
+}
+
+/// Scalars, builders, and unstable inputs do not establish a new default registration.
+#[test]
+fn default_test_member_refuses_unproved_values() {
+    let framework = "import { test as base } from 'vitest';";
+    for (header, expression, suffix) in [
+        (framework, "base.name", ""),
+        (framework, "base.length", ""),
+        (framework, "base.each", ""),
+        (framework, "base.extend", ""),
+        (framework, "base.skipIf", ""),
+        (framework, "base.missing", ""),
+        (framework, "alias.concurrent", "const alias = base;"),
+        ("const base = { concurrent() {} };", "base.concurrent", ""),
+        (
+            "import type { test as base } from 'vitest';",
+            "base.concurrent",
+            "",
+        ),
+        (
+            "declare const base: typeof import('vitest').test;",
+            "base.concurrent",
+            "",
+        ),
+        (
+            "import { test as base } from 'vitest'; base.concurrent = () => {};",
+            "base.concurrent",
+            "",
+        ),
+        (
+            "import { test as base } from 'vitest'; setup(base);",
+            "base.concurrent",
+            "",
+        ),
+    ] {
+        let helper = format!("{header} export default {expression}; {suffix}");
+        let (inventory, parsed) = inventory_with_tree(
+            "import chosen from './helper'; import { test } from 'vitest';\n\
+             chosen('absent', () => {}); test('retained', () => {});",
+            &[("helper.ts", &helper)],
+            false,
+        );
+        assert_eq!(parsed.parse_errors, 0);
+        assert_eq!(inventory.sites.len(), 1, "{helper}: {inventory:?}");
+        assert_eq!(inventory.sites[0].title.as_deref(), Some("retained"));
+        assert_eq!(
+            inventory.sites[0].kind,
+            SiteKind::Registers(Registers::Test)
+        );
+        assert!(inventory.loads.is_empty(), "{helper}");
+    }
+}
+
 /// A default conditional can transport the same proved callable read on either arm.
 #[test]
 fn default_conditional_preserves_the_same_registration_binding() {

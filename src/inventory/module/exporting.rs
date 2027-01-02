@@ -199,9 +199,17 @@ impl<'s> Module<'s> {
             .or_else(|| {
                 self.exported_registration(self.conditional_registration_binding(declaration))
             })
-            .or_else(|| match self.value_origin(declaration) {
-                Some(Origin::Wrapper(reach)) => Some(Export::Wrapper(reach)),
-                _ => None,
-            })
+            .or_else(|| self.default_expression_export(declaration))
+    }
+
+    /// A member snapshot exports callability while keeping its effects opaque to importers.
+    fn default_expression_export(&self, declaration: NodeId) -> Option<Export> {
+        let resolved = self.resolve(declaration)?;
+        if let Origin::Wrapper(reach) = resolved.value {
+            return Some(Export::Wrapper(reach));
+        }
+        (self.terminal_test_member(declaration, &resolved)
+            && self.default_member_receiver_is_tracked(declaration))
+        .then_some(Export::Derived(Registers::Test))
     }
 }

@@ -1,6 +1,7 @@
 //! Application of registration callee chains.
 
 use super::*;
+use crate::framework::{Holder, Presence};
 
 impl<'s> Module<'s> {
     /// Whether chaining `member` builds another registration function rather than registering.
@@ -209,6 +210,19 @@ impl<'s> Module<'s> {
     /// `test.extend({...})`, `v.describe`), or the namespace.
     pub(super) fn value_origin(&self, node: NodeId) -> Option<Origin> {
         self.resolve(node).map(|callee| callee.value)
+    }
+
+    /// A single present modifier of a proved test binding still registers a test when called.
+    pub(super) fn terminal_test_member(&self, node: NodeId, resolved: &ResolvedCallee<'s>) -> bool {
+        let [Step::Member(member)] = resolved.steps.as_slice() else {
+            return false;
+        };
+        let dialect = self.setting.dialect;
+        resolved.registration == Some(SiteKind::Registers(Registers::Test))
+            && dialect.chain_member(member).is_some()
+            && dialect.presence(Holder::Test, member, self.setting.major) == Presence::Present
+            && callee_link(self.tree, node)
+                .is_some_and(|link| self.proved_registration_binding(link.input).is_some())
     }
 
     /// The member expression of a test function `callee` registers through (`test.skip.describe`

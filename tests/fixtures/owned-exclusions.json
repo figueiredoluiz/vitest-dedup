@@ -765,6 +765,11 @@
       "otherReasons": [],
       "testsExcluded": 2
     },
+    "oracle/default-registration/member.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
     "oracle/conditional-registration/order.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
