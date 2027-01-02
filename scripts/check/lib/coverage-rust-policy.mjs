@@ -176,6 +176,8 @@ export const RUST_MODULES = {
   'src/normal.rs': 96,
   'src/normal/form.rs': 90,
   'src/normal/identity.rs': 90,
+  'src/normal/identity/declarations.rs': 98, // 164/167 lines.
+  'src/normal/identity/exports.rs': 100, // 108/108 lines.
   'src/normal/rows.rs': 90,
   'src/normal/row_identity.rs': 95,
   // Loop and iteration-callback populations: first measured 241/249 lines (96.79%).
