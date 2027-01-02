@@ -72,7 +72,7 @@ impl ManifestResolver {
         root: &Path,
     ) -> Result<Resolution, LookupError> {
         self.lookup((file, Some(root)), |this| {
-            super::nuxt::resolve_file(&this.resolver, &this.fs, file, specifier, root)
+            super::nuxt::resolve_file(&this.resolver, &this.fs, (file, specifier), root)
         })
     }
 

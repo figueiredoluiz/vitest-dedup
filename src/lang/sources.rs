@@ -372,7 +372,7 @@ impl Sources {
         // A verbatim Windows prefix contains `?`, which the resolver parses as a query.
         // Use the catalog's identity; supplied caller text may have no catalog entry.
         let from = tree.canonicalize(from).unwrap_or_else(|_| from.to_owned());
-        let file = match super::nuxt::resolve_file(&resolver, &fs, &from, specifier, root) {
+        let file = match super::nuxt::resolve_file(&resolver, &fs, (&from, specifier), root) {
             Ok(file) => file.into_path_buf(),
             Err(
                 error @ (ResolveError::NotFound(_)

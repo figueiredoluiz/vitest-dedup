@@ -38,14 +38,17 @@ pub(super) trait ManifestText: FileSystem {
     }
 }
 
+/// The importer and specifier whose configuration selects one resolution request.
+pub(super) type ImportRequest<'a> = (&'a Path, &'a str);
+
 /// Preserve automatic discovery first; only an unconfigured Nuxt project gets a fallback.
 pub(super) fn resolve_file<F: ManifestText + Clone + 'static>(
     resolver: &ResolverGeneric<F>,
     fs: &F,
-    from: &Path,
-    specifier: &str,
+    request: ImportRequest<'_>,
     root: &Path,
 ) -> Result<Resolution, ResolveError> {
+    let (from, specifier) = request;
     let from = resolver_path(from);
     let from = from.as_ref();
     if fs.discover(|| resolver.find_tsconfig(from))?.is_some() {
@@ -158,37 +161,49 @@ fn project<F: ManifestText>(
         .ancestors()
         .take_while(|path| path.starts_with(&root))
     {
-        // An existing user config remains authoritative even when it excludes this file or
-        // could not be read by automatic discovery. No generated config overrides that choice.
-        let config = directory.join("tsconfig.json");
-        match fs.symlink_metadata(&config) {
-            Err(error) if is_absent(fs, &config, &error) => {}
-            _ => return Ok(None),
-        }
-        for name in CONFIG_NAMES {
-            if is_file(fs, &directory.join(name))? {
-                return Ok(Some(directory.to_owned()));
-            }
-        }
-        let manifest = directory.join("package.json");
-        if is_file(fs, &manifest)? {
-            let text = fs.manifest_text(&manifest)?;
-            let nuxt = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .is_some_and(|value| {
-                    ["dependencies", "devDependencies", "optionalDependencies"]
-                        .into_iter()
-                        .any(|field| {
-                            value
-                                .get(field)
-                                .and_then(serde_json::Value::as_object)
-                                .is_some_and(|table| table.contains_key("nuxt"))
-                        })
-                });
+        if let Some(nuxt) = project_boundary(fs, directory)? {
             return Ok(nuxt.then(|| directory.to_owned()));
         }
     }
     Ok(None)
+}
+
+/// A boundary stops ascent; its value records whether that directory establishes Nuxt ownership.
+fn project_boundary<F: ManifestText>(fs: &F, directory: &Path) -> io::Result<Option<bool>> {
+    // An existing user config remains authoritative even when it excludes this file or
+    // could not be read by automatic discovery. No generated config overrides that choice.
+    let config = directory.join("tsconfig.json");
+    match fs.symlink_metadata(&config) {
+        Err(error) if is_absent(fs, &config, &error) => {}
+        _ => return Ok(Some(false)),
+    }
+    for name in CONFIG_NAMES {
+        if is_file(fs, &directory.join(name))? {
+            return Ok(Some(true));
+        }
+    }
+    let manifest = directory.join("package.json");
+    if is_file(fs, &manifest)? {
+        let text = fs.manifest_text(&manifest)?;
+        return Ok(Some(declares_nuxt(&text)));
+    }
+    Ok(None)
+}
+
+/// Only the supported dependency tables establish Nuxt package ownership.
+fn declares_nuxt(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .is_some_and(|value| {
+            ["dependencies", "devDependencies", "optionalDependencies"]
+                .into_iter()
+                .any(|field| {
+                    value
+                        .get(field)
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|table| table.contains_key("nuxt"))
+                })
+        })
 }
 
 /// Foreign metadata error kinds need independent absence evidence from the same source view.
