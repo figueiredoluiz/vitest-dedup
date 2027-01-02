@@ -321,7 +321,7 @@ jobs:
           prefix-key: llvm-cov
       # A SHA pin carries no tool name, so `tool:` must name it: without it the action installs
       # nothing and the binary exists only when the cache above restores it.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
