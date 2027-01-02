@@ -173,23 +173,29 @@ export function changedPaths(root, { update, env = process.env } = {}) {
   } catch { return { paths: null, reason: 'no readable baseline' } }
 }
 
+/** The first matching path rule owns the scope. */
+const HOOK_PATH_SCOPES = [
+  ['docs', path => path === 'LICENSE' || /^(?:README|CONTRIBUTING|CHANGELOG|SECURITY)\.md$|^(?:docs|skills)\/.+\.md$/.test(path)],
+  // The action's subtree takes precedence over the enclosing CI directory.
+  ['action', path => path === 'action.yml' || path.startsWith('.github/actions/vitest-dedup/')],
+  ['ci', path => path === 'codecov.yml' || path.startsWith('.github/')],
+  ['npm', path => /^(?:npm|scripts\/release)\//.test(path)],
+  ['tooling', path => /^scripts\/dev\/|^\.githooks\/pre-(?:commit|push)$/.test(path)],
+  ['gates', path => /^scripts\/(?:check|vitest-harness)\//.test(path)],
+  ['fixtures', path => path.startsWith('fixtures/')],
+  ['node', path => path === 'package.json' || path === 'package-lock.json'],
+  ['rust', path => /^(?:src|tests|examples|benches)\/.+\.rs$|^Cargo\.(?:toml|lock)$|^tests\/fixtures\//.test(path)],
+]
+
 /** Classify each path by the surface it can affect; an unknown path keeps full verification. */
 export function hookScope(paths) {
   if (paths === null) return ['full']
   const scopes = new Set()
   for (const path of paths) {
-    if (/^(?:README|CONTRIBUTING|CHANGELOG|SECURITY)\.md$/.test(path) || path === 'LICENSE' || /^(?:docs|skills)\/.+\.md$/.test(path)) scopes.add('docs')
-    else if (path.startsWith('.github/actions/vitest-dedup/') || path === 'action.yml') scopes.add('action')
-    else if (path.startsWith('.github/') || path === 'codecov.yml') scopes.add('ci')
-    else if (path.startsWith('npm/') || path.startsWith('scripts/release/')) scopes.add('npm')
-    else if (path.startsWith('scripts/dev/') || /^\.githooks\/pre-(?:commit|push)$/.test(path)) scopes.add('tooling')
-    else if (path.startsWith('scripts/check/') || path.startsWith('scripts/vitest-harness/')) scopes.add('gates')
-    else if (path.startsWith('fixtures/')) scopes.add('fixtures')
-    // The npm manifests define every npm gate and pin the Vitest the oracle runs; no Rust test reads them.
-    else if (path === 'package.json' || path === 'package-lock.json') scopes.add('node')
-    // Rust integration tests read `tests/fixtures/`, and nothing else does.
-    else if (/^(?:src|tests|examples|benches)\/.+\.rs$/.test(path) || /^Cargo\.(?:toml|lock)$/.test(path) || path.startsWith('tests/fixtures/')) scopes.add('rust')
-    else return ['full']
+    const rule = HOOK_PATH_SCOPES.find(([, matches]) => matches(path))
+    if (!rule) return ['full']
+    const [scope] = rule
+    scopes.add(scope)
   }
   return [...scopes].sort()
 }
@@ -209,6 +215,40 @@ const RUST_COVERAGE_INPUTS = [
   'scripts/check/lib/coverage-platform.mjs', 'scripts/check/lib/coverage-rust-policy.mjs',
 ]
 
+/** Keep the commit plan static, with formatting when the staged paths require it. */
+function commitCommands(scopes, paths, docDiff) {
+  const steps = staticCommands(docDiff)
+  const format = scopes.includes('full') ? rustChanged(paths ?? []) : scopes.includes('rust')
+  if (format) steps.push(FORMAT)
+  return steps
+}
+
+/** Checks in execution order, with the predicate for each command group. */
+const SCOPED_HOOK_CHECKS = [
+  [({ has }) => has('rust'), () => [[...FORMAT]]],
+  [({ chain }) => chain, () => [['npm', 'run', 'check']]],
+  [({ chain, has }) => !chain && has('action'), () => [['npm', 'run', 'test:action']]],
+  [({ chain, has }) => !chain && has('npm', 'ci', 'node'), () => [['npm', 'test']]],
+  [({ chain, has }) => !chain && has('npm'), () => [['npm', 'run', 'pack:check']]],
+  [({ chain, has }) => !chain && has('ci', 'tooling', 'gates', 'fixtures', 'node'), () => [['npm', 'run', 'test:dev-checks']]],
+  // The library suite also runs the release comparison tests.
+  [({ chain, has }) => !chain && has('npm', 'tooling', 'gates', 'fixtures', 'node'), () => [['npm', 'run', 'test:check-lib']]],
+  [({ push, has }) => push && has('rust'), () => [[...CLIPPY], [...RUSTDOC]]],
+  [({ suite }) => suite, ({ coverage }) => [coverage ? RUST_COVERAGE : RUST_TESTS]],
+  [({ push, chain, has }) => push && !chain && has('rust', 'gates', 'fixtures'), () => CORPUS_GATES],
+  [({ push, chain, has }) => push && !chain && has('action', 'npm', 'tooling', 'gates', 'fixtures', 'rust'), () => [['npm', 'run', 'check:duplication']]],
+  [({ push, chain, has }) => push && !chain && has('action', 'npm', 'tooling', 'gates', 'fixtures'), () => [['npm', 'run', 'check:coverage:js']]],
+  [({ coverage, suite }) => coverage && !suite, () => [RUST_COVERAGE]],
+]
+
+/** Select the scope-dependent checks, including checks exclusive to a push. */
+function scopedHookChecks(mode, scopes, paths) {
+  const push = mode === 'pre-push'
+  const has = (...owners) => owners.some(owner => scopes.includes(owner))
+  const selection = { push, has, chain: push && has('node'), coverage: push && rustChanged(paths), suite: push && has('rust', 'fixtures') }
+  return SCOPED_HOOK_CHECKS.flatMap(([applies, commands]) => (applies(selection) ? commands(selection) : []))
+}
+
 /**
  * Select local hook checks by what the change can affect, keeping CI whole.
  * Pre-commit stays compilation-free. Pre-push adds the compiled checks of a surface: Rust gets
@@ -221,43 +261,9 @@ const RUST_COVERAGE_INPUTS = [
  */
 export function hookCommands(mode, paths, docDiff) {
   const scopes = hookScope(paths)
-  if (mode === 'pre-commit') {
-    const steps = staticCommands(docDiff)
-    if (scopes.includes('rust') || (scopes.includes('full') && rustChanged(paths ?? []))) steps.push(FORMAT)
-    return steps
-  }
+  if (mode === 'pre-commit') return commitCommands(scopes, paths, docDiff)
   if (scopes.includes('full')) return commands('full', true, docDiff)
-  const has = scope => scopes.includes(scope)
-  const push = mode === 'pre-push'
-  const chain = push && has('node')
-  const steps = staticCommands(docDiff)
-  if (has('rust')) steps.push(['cargo', 'fmt', '--all', '--check'])
-  if (chain) steps.push(['npm', 'run', 'check'])
-  else {
-    if (has('action')) steps.push(['npm', 'run', 'test:action'])
-    if (has('npm') || has('ci') || has('node')) steps.push(['npm', 'test'])
-    if (has('npm')) steps.push(['npm', 'run', 'pack:check'])
-    if (['ci', 'tooling', 'gates', 'fixtures', 'node'].some(has)) steps.push(['npm', 'run', 'test:dev-checks'])
-    // `test:check-lib` also holds `scripts/release/release-comparison.test.mjs`, which nothing else runs.
-    if (['npm', 'tooling', 'gates', 'fixtures', 'node'].some(has)) steps.push(['npm', 'run', 'test:check-lib'])
-  }
-  if (!push) return steps
-  if (has('rust')) {
-    steps.push(
-      ['cargo', 'clippy', '--all-targets', '--all-features', '--locked'],
-      ['cargo', 'doc', '--no-deps', '--document-private-items', '--locked'],
-    )
-  }
-  const coverage = rustChanged(paths)
-  const suite = has('rust') || has('fixtures')
-  if (suite) steps.push(coverage ? RUST_COVERAGE : RUST_TESTS)
-  if (!chain) {
-    if (['rust', 'gates', 'fixtures'].some(has)) steps.push(...CORPUS_GATES)
-    if (['action', 'npm', 'tooling', 'gates', 'fixtures', 'rust'].some(has)) steps.push(['npm', 'run', 'check:duplication'])
-    if (['action', 'npm', 'tooling', 'gates', 'fixtures'].some(has)) steps.push(['npm', 'run', 'check:coverage:js'])
-  }
-  if (coverage && !suite) steps.push(RUST_COVERAGE)
-  return steps
+  return [...staticCommands(docDiff), ...scopedHookChecks(mode, scopes, paths)]
 }
 
 /**
