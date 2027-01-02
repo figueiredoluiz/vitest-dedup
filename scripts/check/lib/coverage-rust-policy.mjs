@@ -94,12 +94,13 @@ export const RUST_MODULES = {
   'src/reporters/sarif.rs': 99,
   'src/reporters/shared.rs': 100,
   'src/reporters/terminal.rs': 96,
-  // Whole instrumented modules, including inline test diagnostics: 1852/1899 and 3078/3152
-  // lines on Rust 1.100. Earlier production-only percentages no longer describe this population.
+  // Whole instrumented modules include inline test diagnostics: configuration covers 1852/1899
+  // lines. Earlier production-only percentages no longer describe this population.
   'src/framework/vitest/config.rs': 97,
-  // Residual conservative parse guards and filesystem refusals remain in the measured scope.
-  // Pre-upgrade floors were 98% and 100%; retain explicit current measurements until restored.
-  'src/framework/vitest/projects.rs': 97.6,
+  // Comparison-scope controls cover 3087/3152 lines (97.94%), restoring the pre-upgrade 98% floor
+  // under the unchanged shared instrumentation allowance. No measured paths are excluded.
+  'src/framework/vitest/projects.rs': 98,
+  // Version detection still covers 254/255 lines; its pre-upgrade 100% floor remains a follow-up.
   'src/framework/vitest/version.rs': 99.6,
   // The framework seam and the Vitest adapter's dialect: every runtime line is exercised by the
   // dialect's own tests and by the extractor reading it.
