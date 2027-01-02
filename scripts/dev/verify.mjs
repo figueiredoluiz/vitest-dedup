@@ -373,46 +373,171 @@ function windowsForRange(root, paths, range, scanner, diff) {
   } catch { return true }
 }
 
-/**
- * Select the Rust tests of what changed: the unit tests of each changed library module, the binary's
- * unit and subprocess tests for its own modules, and the changed integration targets.
- * @param {string[]|null} paths Changed paths, or null when the scope is unknown.
- * @param {ReturnType<typeof crateLayout>} layout Which root owns each source file, and the
- *   integration target names.
- * @param {boolean} [wholeLibrary] Run the whole library suite beside the other selections, as an
- *   unknown path does.
- * @returns {string[][]} `cargo-tests.mjs` invocations.
- */
-export function quickRustTests(paths, { bin, lib, testTargets }, wholeLibrary = false) {
-  if (paths === null) return [[...CARGO_TESTS, 'lib']]
-  const modules = new Set()
-  const targets = new Set()
-  let binary = false
+const EMPTY_RUST_TEST_SELECTION = { wholeLibrary: false, binary: false, modules: [], targets: [] }
+const WHOLE_LIBRARY_SELECTION = { ...EMPTY_RUST_TEST_SELECTION, wholeLibrary: true }
+
+/** Sources outside the known crate roots still need the full library suite. */
+function isRustSource(path) {
+  return path.startsWith('src/') && path.endsWith('.rs')
+}
+
+/** A shared integration input can be read by any existing test target. */
+function integrationTargets(path, testTargets) {
+  const test = /^tests\/([^/]+?)(?:\.rs|\/.+)$/.exec(path)?.[1]
+  if (!test) return []
+  return testTargets.includes(test) ? [test] : testTargets
+}
+
+/** Changes to shared library setup require its whole test suite. */
+function requiresWholeLibrary(path, modules) {
+  return /^Cargo\.(?:toml|lock)$/.test(path) || path === 'src/lib.rs' || modules.includes('testing')
+}
+
+/** Preserve known crate owners before considering source and integration fallbacks. */
+function rustTestsForPath(path, { bin, lib, testTargets }) {
+  const modules = lib.filter(entry => owns(entry.paths, path)).map(entry => entry.module)
+  const binary = owns(bin, path)
+  if (requiresWholeLibrary(path, modules)) return WHOLE_LIBRARY_SELECTION
+  if (binary || modules.length) return { ...EMPTY_RUST_TEST_SELECTION, binary, modules }
+  return unownedRustTests(path, testTargets)
+}
+
+/** Select the appropriate fallback for a path outside the known crate roots. */
+function unownedRustTests(path, testTargets) {
+  if (isRustSource(path)) return WHOLE_LIBRARY_SELECTION
+  return { ...EMPTY_RUST_TEST_SELECTION, targets: integrationTargets(path, testTargets) }
+}
+
+/** Accumulate unique module and target names even for repeated shared inputs. */
+function collectRustTests(paths, layout, wholeLibrary) {
+  const selection = { wholeLibrary, binary: false, modules: new Set(), targets: new Set() }
   for (const path of paths) {
-    const test = /^tests\/([^/]+?)(?:\.rs|\/.+)$/.exec(path)?.[1]
-    // Ownership over-approximates, so every module and root that may hold a file runs its tests.
-    const owners = lib.filter(entry => owns(entry.paths, path)).map(entry => entry.module)
-    const inBinary = owns(bin, path)
-    if (/^Cargo\.(?:toml|lock)$/.test(path) || path === 'src/lib.rs' || owners.includes('testing')) wholeLibrary = true
-    else if (inBinary || owners.length) {
-      binary ||= inBinary
-      for (const owner of owners) modules.add(owner)
-    }
-    // A source file neither root declares is reached some other way; the library suite runs.
-    else if (path.startsWith('src/') && path.endsWith('.rs')) wholeLibrary = true
-    else if (test && testTargets.includes(test)) targets.add(test)
-    // `tests/support/` and `tests/fixtures/` are read by integration targets this cannot name.
-    else if (test) for (const target of testTargets) targets.add(target)
+    const selected = rustTestsForPath(path, layout)
+    selection.wholeLibrary ||= selected.wholeLibrary
+    selection.binary ||= selected.binary
+    selected.modules.forEach(module => selection.modules.add(module))
+    selected.targets.forEach(target => selection.targets.add(target))
   }
-  const steps = []
-  if (wholeLibrary) steps.push([...CARGO_TESTS, 'lib'])
-  else if (modules.size) steps.push([...CARGO_TESTS, 'lib', ...[...modules].sort()])
+  return selection
+}
+
+/** Render the library selection as one command when tests are needed. */
+function libraryTestCommands({ wholeLibrary, modules }) {
+  if (wholeLibrary) return [[...CARGO_TESTS, 'lib']]
+  return modules.size ? [[...CARGO_TESTS, 'lib', ...[...modules].sort()]] : []
+}
+
+/** Keep the library, binary and integration test commands in execution order. */
+function rustTestCommands(selection, testTargets) {
+  const { binary, targets } = selection
+  const steps = libraryTestCommands(selection)
   if (binary) {
     steps.push([...CARGO_TESTS, 'bin'])
-    for (const target of CLI_PROCESS_TESTS) if (testTargets.includes(target)) targets.add(target)
+    for (const target of CLI_PROCESS_TESTS.filter(name => testTargets.includes(name))) targets.add(target)
   }
   if (targets.size) steps.push([...CARGO_TESTS, 'test', ...[...targets].sort()])
   return steps
+}
+
+/** Select tests for known crate owners and preserve the whole-library fallback. */
+export function quickRustTests(paths, layout, wholeLibrary = false) {
+  if (paths === null) return [[...CARGO_TESTS, 'lib']]
+  return rustTestCommands(collectRustTests(paths, layout, wholeLibrary), layout.testTargets)
+}
+
+/** Prepend the source inventory advisory where the quick plan reads Rust source. */
+function quickRustInventory(paths, full) {
+  return full || paths.some(path => path === RUST_INVENTORY[1] || isRustSource(path)) ? [RUST_INVENTORY] : []
+}
+
+/** The quick lane runs JS coverage when the corresponding push plan would. */
+function quickJsCoverage(paths, docDiff) {
+  const push = hookCommands('pre-push', paths, docDiff).map(step => step.join(' '))
+  return push.includes('npm run check:coverage:js') || push.includes('npm run check')
+    ? [['npm', 'run', 'check:coverage:js']]
+    : []
+}
+
+/** Assemble the common quick checks before compiled verification. */
+function quickPreamble(paths, scopes, docDiff) {
+  const full = scopes.includes('full')
+  const checks = full ? [...staticCommands(docDiff), FORMAT, ...JS_TESTS] : hookCommands('quick', paths, docDiff)
+  return [
+    ...quickRustInventory(paths, full),
+    ...checks,
+    ...(scopes.some(scope => scope !== 'docs') ? [['npm', 'run', 'check:duplication']] : []),
+    ...quickJsCoverage(paths, docDiff),
+  ]
+}
+
+/** Shared fixtures require the full Rust suite during a focused push. */
+function quickFixtureSuite(paths, scopes, focused) {
+  return focused && (scopes.includes('fixtures') || paths.some(path => path.startsWith('tests/fixtures/')))
+}
+
+/** The owned exclusions need validation when their pins or fixture inputs change. */
+function quickOwnedExclusions(paths, scopes) {
+  return scopes.includes('full') || scopes.includes('fixtures') || paths.includes(EXCLUSION_PINS)
+}
+
+/** Derive the scope decisions shared by the quick Rust and corpus checks. */
+function quickSelection(paths, scopes, options) {
+  const full = scopes.includes('full')
+  return {
+    ...options,
+    full,
+    rust: full || scopes.includes('rust'),
+    fixtureSuite: quickFixtureSuite(paths, scopes, options.focused),
+    owned: quickOwnedExclusions(paths, scopes),
+  }
+}
+
+/** Select targeted tests unless the focused fixture suite already runs them. */
+function quickSelectedRustTests(paths, layout, { rust, full, fixtureSuite }) {
+  if (!rust || fixtureSuite) return []
+  return quickRustTests(paths && paths.filter(path => path !== EXCLUSION_PINS), layout, full)
+}
+
+/** Keep Rust lints before tests, with cross-compilation for full or Windows-sensitive scope. */
+function quickRustLints({ full, rust, windows }) {
+  if (!rust) return []
+  return [CLIPPY, RUSTDOC, ...(full || windows ? [WINDOWS_CHECK] : [])]
+}
+
+/** Run fixture validation once when the selected targets do not already include it. */
+function quickFixtureChecks({ fixtureSuite, owned }, rustTests) {
+  if (fixtureSuite) return [RUST_TESTS]
+  const includesExclusions = rustTests.some(([, , kind, ...targets]) => kind === 'test' && targets.includes('excluded_files'))
+  return owned && !includesExclusions ? [OWNED_EXCLUSIONS] : []
+}
+
+/** A test command that exercises the binary also builds it for the corpus checks. */
+function quickBuildsBinary({ fixtureSuite, owned }, rustTests) {
+  return fixtureSuite || owned || rustTests.some(([, , kind]) => kind === 'bin' || kind === 'test')
+}
+
+/** Append corpus and recall in order, building the debug binary only when needed. */
+function quickCorpusChecks(paths, selection, rustTests) {
+  const { full, focused } = selection
+  const recall = focused || full || paths.some(path => path.startsWith('fixtures/recall/') || path === RECALL || path === 'scripts/check/next-duplicates-known.json')
+  if (!recall) return []
+  return corpusCommandList(focused, quickBuildsBinary(selection, rustTests))
+}
+
+/** Spell the debug binary consistently across platforms. */
+function corpusCommandList(focused, built) {
+  const binary = join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')
+  return [
+    ...(built ? [] : [['cargo', 'build', '--locked']]),
+    ...(focused ? [['node', CORPUS, binary]] : []),
+    ['node', RECALL, binary],
+  ]
+}
+
+/** Apply the quick lane's existing optional Windows and focused settings. */
+function quickOptions(paths, diff, options = {}) {
+  const { focused = false, windows = windowsSensitive(paths, diff) } = options
+  return { focused, windows }
 }
 
 /**
@@ -423,42 +548,21 @@ export function quickRustTests(paths, { bin, lib, testTargets }, wholeLibrary = 
  * binary. Focused pushes run the full Rust suite for shared fixture changes.
  * @param {string[]|null} paths Changed paths, or null when the scope is unknown.
  * @param {string} diff Unified diff of the change.
- * @param {string} [docDiff] File holding that diff, for the docstring check.
- * @param {ReturnType<typeof crateLayout>} [layout] Crate layout for test selection.
- * @param {{focused?: boolean, windows?: boolean}} [options] Focused push and Windows selection.
+ * @param {[docDiff?: string, layout?: ReturnType<typeof crateLayout>, options?: {focused?: boolean, windows?: boolean}]} args Optional docstring diff file, crate layout and verification settings, in that order.
  * @returns {string[][]} Commands in execution order.
  */
-export function quickCommands(paths, diff, docDiff, layout = { bin: [], lib: [], testTargets: [] }, { focused = false, windows = windowsSensitive(paths, diff) } = {}) {
+export function quickCommands(paths, diff, ...args) {
+  const [docDiff, layout = { bin: [], lib: [], testTargets: [] }, options] = args
   const scopes = hookScope(paths)
-  const full = scopes.includes('full')
-  const rust = full || scopes.includes('rust')
-  const steps = full ? [...staticCommands(docDiff), FORMAT, ...JS_TESTS] : hookCommands('quick', paths, docDiff)
-  if (full || paths.some(path => path === RUST_INVENTORY[1] || (path.startsWith('src/') && path.endsWith('.rs')))) steps.unshift(RUST_INVENTORY)
-  if (full || scopes.some(scope => scope !== 'docs')) steps.push(['npm', 'run', 'check:duplication'])
-  // JavaScript coverage runs wherever the push hook runs it, on its own or inside `npm run check`;
-  // Rust coverage never runs here.
-  const push = hookCommands('pre-push', paths, docDiff).map(step => step.join(' '))
-  if (push.includes('npm run check:coverage:js') || push.includes('npm run check')) steps.push(['npm', 'run', 'check:coverage:js'])
-  // Both the library and integration tests read fixtures, including through computed paths.
-  const fixtureSuite = focused && (scopes.includes('fixtures') || paths.some(path => path.startsWith('tests/fixtures/')))
-  const rustTests = rust && !fixtureSuite ? quickRustTests(paths?.filter(path => path !== EXCLUSION_PINS) ?? null, layout, full) : []
-  if (rust) {
-    steps.push(CLIPPY, RUSTDOC)
-    if (full || windows) steps.push(WINDOWS_CHECK)
-    // An unknown path adds the whole library suite and keeps what the known paths select.
-    steps.push(...rustTests)
-  }
-  const owned = full || scopes.includes('fixtures') || paths.includes(EXCLUSION_PINS)
-  if (fixtureSuite) steps.push(RUST_TESTS)
-  else if (owned && !rustTests.some(([, , kind, ...targets]) => kind === 'test' && targets.includes('excluded_files'))) steps.push(OWNED_EXCLUSIONS)
-  if (focused || full || paths.some(path => path.startsWith('fixtures/recall/') || path === RECALL || path === 'scripts/check/next-duplicates-known.json')) {
-    const binary = join('target', 'debug', process.platform === 'win32' ? 'vitest-dedup.exe' : 'vitest-dedup')
-    // The fixture suite, integration tests and binary-test wrapper already build the standalone binary.
-    if (!fixtureSuite && !owned && !rustTests.some(([, , kind]) => kind === 'bin' || kind === 'test')) steps.push(['cargo', 'build', '--locked'])
-    if (focused) steps.push(['node', CORPUS, binary])
-    steps.push(['node', RECALL, binary])
-  }
-  return steps
+  const selection = quickSelection(paths, scopes, quickOptions(paths, diff, options))
+  const rustTests = quickSelectedRustTests(paths, layout, selection)
+  return [
+    ...quickPreamble(paths, scopes, docDiff),
+    ...quickRustLints(selection),
+    ...rustTests,
+    ...quickFixtureChecks(selection, rustTests),
+    ...quickCorpusChecks(paths, selection, rustTests),
+  ]
 }
 
 /**
