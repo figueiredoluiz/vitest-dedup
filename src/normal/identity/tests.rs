@@ -1,6 +1,7 @@
 //! Identities shared by the normalization of multiple files.
 
-use super::*;
+use super::exports::exported;
+use crate::normal::Setting;
 use std::fs;
 
 /// Refused export queries must not retain an incomplete identity in the shared cache.
