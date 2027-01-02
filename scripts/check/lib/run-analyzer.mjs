@@ -63,6 +63,12 @@ export function runAnalyzerJsonl(binary, args, env = {}, { timeoutMs } = {}) {
     ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, killSignal: 'SIGKILL' }),
   })
 
+  assertCompleted(result, binary, timeoutMs)
+  return { records: parseJsonl(result.stdout, binary), stderr: result.stderr ?? '' }
+}
+
+/** Validate process completion before interpreting any emitted records. */
+function assertCompleted(result, binary, timeoutMs) {
   if (result.error?.code === 'ETIMEDOUT') {
     throw new Error(`${binary} did not finish within ${timeoutMs / 1000} s and was stopped`)
   }
@@ -80,13 +86,25 @@ export function runAnalyzerJsonl(binary, args, env = {}, { timeoutMs } = {}) {
     throw error
   }
 
-  return { records: parseJsonl(result.stdout), stderr: result.stderr ?? '' }
 }
 
 /** The records of a JSONL report. */
-export function parseJsonl(stdout) {
+export function parseJsonl(stdout, source = 'analyzer') {
   return stdout
     .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line))
+    .flatMap((line, index) => line.trim() === '' ? [] : [parseRecord(line, index + 1, source)])
+}
+
+/** Reject malformed framing before a caller can mistake an untyped value for a report record. */
+function parseRecord(line, number, source) {
+  let record
+  try {
+    record = JSON.parse(line)
+  } catch (cause) {
+    throw new Error(`${source}: JSONL line ${number} is invalid JSON: ${JSON.stringify(line.slice(0, 200))}`, { cause })
+  }
+  if (record === null || typeof record !== 'object' || Array.isArray(record) || typeof record.type !== 'string') {
+    throw new Error(`${source}: JSONL line ${number} is not a typed record`)
+  }
+  return record
 }

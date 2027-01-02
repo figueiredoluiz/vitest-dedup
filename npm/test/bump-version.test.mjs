@@ -12,12 +12,7 @@ import { dirname, join } from "node:path";
 import { BUMPED_FILES, applyBump, planBump } from "../../scripts/release/bump-version.mjs";
 import { TARGETS } from "../lib/targets.mjs";
 import { platformManifest } from "../../scripts/release/platform-package.mjs";
-import {
-  cargoLockVersion,
-  cargoVersion,
-  releaseWorkflowVersion,
-  readmeVersionSites,
-} from "../../scripts/release/version-sites.mjs";
+import { cargoLockVersion, cargoVersion, releaseWorkflowVersion, readmeVersionSites } from "../../scripts/release/version-sites.mjs";
 
 /** Build an in-memory release tree so version planning can be tested without file writes. */
 const targets = Object.values(TARGETS);
@@ -99,13 +94,34 @@ test("a failed write restores all version files", async (t) => {
   let writes = 0;
   const write = async (path, content) => {
     writes += 1;
-    if (writes === 4) throw new Error("injected write failure");
+    if (writes === 4) {
+      await writeFile(path, "partial write");
+      throw new Error("injected write failure");
+    }
     await writeFile(path, content);
   };
   await assert.rejects(applyBump("0.2.0", { rootDir, write }), /injected write failure/);
   for (const [path, content] of Object.entries(files)) {
     assert.equal(await readFile(join(rootDir, path), "utf8"), content, `${path} was not restored`);
   }
+});
+
+test("a bump preserves CRLF bytes and reports rollback failures", async (t) => {
+  const { rootDir, files } = await fixtureTree(t);
+  for (const path of ["Cargo.toml", "package.json"]) {
+    await writeFile(join(rootDir, path), files[path].replaceAll("\n", "\r\n"));
+  }
+  await applyBump("0.2.0", { rootDir });
+  for (const path of ["Cargo.toml", "package.json"]) {
+    const text = await readFile(join(rootDir, path), "utf8");
+    assert.equal(text, files[path].replaceAll("0.1.0", "0.2.0").replaceAll("\n", "\r\n"));
+  }
+  let writes = 0;
+  const write = async () => {
+    writes += 1;
+    throw new Error(writes === 1 ? "original write failure" : "rollback unavailable");
+  };
+  await assert.rejects(applyBump("0.3.0", { rootDir, write }), /original write failure[\s\S]*rollback errors:[\s\S]*rollback unavailable/);
 });
 
 test("a patch bump rewrites every site including the exact Action ref", () => {
@@ -265,7 +281,8 @@ async function repositoryToday() {
     ),
   );
   const current = cargoVersion(files["Cargo.toml"]);
-  const next = `${current.split(".").slice(0, 2).join(".")}.${Number(current.split(".")[2]) + 1}`;
+  const [major, minor, patch] = current.split("-")[0].split(".").map(Number);
+  const next = `${major}.${minor}.${patch + 1}`;
   return { files, current, next };
 }
 

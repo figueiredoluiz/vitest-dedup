@@ -57,6 +57,7 @@
     the modelled and tainted shapes respectively, and the
     `fixtures/duplicates/not-duplicates-mock-then-unmock*` pair, which asserts the mocked and
     mocked-then-unmocked contexts are compared and found different rather than excluded.
-    `[status: current]`.
+    `[status: current]`. Owned checks: [fixture: vitest-api-nested-mock-refused] and
+    [fixture: vitest-api-hoisted-guard-mock-refused].
 
 Back to the [Vitest surface index](../vitest-surface.md).

@@ -55,20 +55,8 @@ test('adds two values', () => {
 })
 `
 
-test('the packed distribution installs and runs from node_modules', async (t) => {
-  if (!existsSync(builtBinary)) {
-    assert.ok(!required, `VITEST_DEDUP_REQUIRE_INSTALL_SIM=1 but ${builtBinary} is missing`)
-    return t.skip('run `cargo build --release` first')
-  }
-
-  const target = targetFor(
-    process.platform,
-    process.arch,
-    process.platform === 'linux' ? 'gnu' : undefined,
-  )
-  assert.ok(target, `no release target for ${process.platform}-${process.arch}`)
-
-  const scratch = await mkdtemp(join(tmpdir(), 'vitest-dedup-install-'))
+/** Prepare and later restore the owned host platform package used by npm pack. */
+async function stagePackage(t, target, scratch) {
   const platformRoot = join(root, 'npm', 'platforms', target.packageDirectory)
   const binDirectory = join(platformRoot, 'bin')
   const generated = [join(platformRoot, 'README.md'), join(platformRoot, 'LICENSE'),
@@ -95,6 +83,11 @@ test('the packed distribution installs and runs from node_modules', async (t) =>
   const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version
   await writePlatformPackage({ root, target, version, binary: builtBinary })
 
+  return platformRoot
+}
+
+/** Produce the exact distribution tarballs the install exercises. */
+function packDistribution(platformRoot, scratch) {
   const packed = {}
   for (const [label, directory] of [['platform', platformRoot], ['launcher', root]]) {
     const result = npm(['pack', '--pack-destination', scratch, '--json'], directory)
@@ -106,6 +99,11 @@ test('the packed distribution installs and runs from node_modules', async (t) =>
   // 2. Install both into a throwaway project. `--omit=optional` keeps npm from reaching for the
   //    seven platform packages this host cannot use (and which are not published yet); the host's
   //    own package is installed explicitly, which is the state npm produces for a real user.
+  return packed
+}
+
+/** Install both locally packed artifacts without fetching optional platforms. */
+async function installProject(packed, scratch, target) {
   const project = join(scratch, 'project')
   await mkdir(project, { recursive: true })
   await writeFile(
@@ -133,11 +131,31 @@ test('the packed distribution installs and runs from node_modules', async (t) =>
   const shim = join(project, 'node_modules', '.bin', 'vitest-dedup')
   assert.ok(existsSync(shim) || existsSync(`${shim}.cmd`), 'npm did not create the bin shim')
 
+  return { project, shim }
+}
+
+test('the packed distribution installs and runs from node_modules', async (t) => {
+  if (!existsSync(builtBinary)) {
+    assert.ok(!required, `VITEST_DEDUP_REQUIRE_INSTALL_SIM=1 but ${builtBinary} is missing`)
+    return t.skip('run `cargo build --release` first')
+  }
+
+  const target = targetFor(
+    process.platform,
+    process.arch,
+    process.platform === 'linux' ? 'gnu' : undefined,
+  )
+  assert.ok(target, `no release target for ${process.platform}-${process.arch}`)
+
+  const scratch = await mkdtemp(join(tmpdir(), 'vitest-dedup-install-'))
+  const platformRoot = await stagePackage(t, target, scratch)
+  const packed = packDistribution(platformRoot, scratch)
+  const { project, shim } = await installProject(packed, scratch, target)
+
   const cli = (args, cwd = project) =>
-    spawnSync(process.execPath, [join(project, 'node_modules', 'vitest-dedup', 'npm', 'bin', 'vitest-dedup.js'), ...args], {
-      cwd,
-      encoding: 'utf8',
-    })
+    process.platform === 'win32'
+      ? npm(['exec', '--offline', '--prefix', project, '--', 'vitest-dedup', ...args], cwd)
+      : spawnSync(shim, args, { cwd, encoding: 'utf8' })
 
   // 3. Exit code 0: an analyzed tree with no findings. An empty directory is intentionally not
   //    the control here: zero analyzed tests is an operational error, because it cannot prove the

@@ -2,6 +2,8 @@
 
 use assert_cmd::Command;
 use std::path::Path;
+#[path = "support/git.rs"]
+mod fixture_git;
 
 /// Two tests with identical bodies, so every copy of the file duplicates every other.
 const SOURCE: &str = "import { test, expect } from 'vitest';\n\
@@ -10,19 +12,7 @@ const SOURCE: &str = "import { test, expect } from 'vitest';\n\
 
 /// Runs a fixture Git command without inheriting a hook's repository variables.
 fn git(root: &Path, args: &[&str]) {
-    let mut command = std::process::Command::new("git");
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-        "GIT_CEILING_DIRECTORIES",
-    ] {
-        command.env_remove(variable);
-    }
+    let mut command = fixture_git::command(root);
     let status = command.current_dir(root).args(args).status().unwrap();
     assert!(status.success(), "git {args:?} failed");
 }
@@ -75,4 +65,53 @@ fn an_unchanged_commit_is_its_own_complete_baseline() {
         assert_eq!(report["modes"]["baselined"], findings, "{config}");
         assert_eq!(report["modes"]["newFindings"], 0, "{config}");
     }
+}
+
+/// An excluded base file cannot donate accepted findings to a newly admitted working file.
+#[test]
+fn an_excluded_base_file_does_not_hide_a_new_working_finding() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join(".vitest-dedup.json"),
+        r#"{"include":["src/included.test.ts"]}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/excluded.test.ts"), SOURCE).unwrap();
+    std::fs::write(
+        root.join("src/included.test.ts"),
+        "import { test, expect } from 'vitest'; test('ordinary', () => expect(9).toBe(9));",
+    )
+    .unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "initial"]);
+    std::fs::write(root.join("src/included.test.ts"), SOURCE).unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let prefix = output.path().join("report");
+    let result = Command::cargo_bin("vitest-dedup")
+        .unwrap()
+        .arg(root)
+        .args([
+            "--baseline-from-ref",
+            "HEAD",
+            "--reporters",
+            "json",
+            "--output",
+        ])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(prefix.with_extension("json")).unwrap())
+            .unwrap();
+    assert_eq!(report["filesAnalyzed"], 1);
+    assert_eq!(report["testsAnalyzed"], 2);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(report["modes"]["baselined"], 0);
+    assert_eq!(report["modes"]["newFindings"], 1);
 }

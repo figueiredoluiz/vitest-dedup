@@ -137,6 +137,10 @@ pub(crate) fn with_symlink(target: &Path, link: &Path, body: impl FnOnce()) {
 }
 
 #[cfg(test)]
+#[path = "confine/contracts.rs"]
+mod contracts;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;

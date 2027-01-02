@@ -1,5 +1,25 @@
 use super::*;
 
+/// A successful buffered write can still fail when bytes are flushed to its destination.
+#[test]
+fn flush_failure_keeps_the_io_cause_and_destination() {
+    struct FailedFlush;
+    impl Write for FailedFlush {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "owned flush failure",
+            ))
+        }
+    }
+    let error = flush(&mut FailedFlush, Path::new("report.json")).unwrap_err();
+    assert_eq!(error.to_string(), "flushing report.json");
+    assert_eq!(error.root_cause().to_string(), "owned flush failure");
+}
+
 /// Both a new output and a previous report receive the full successfully flushed content.
 #[test]
 fn replaces_only_after_complete_content_is_ready() {

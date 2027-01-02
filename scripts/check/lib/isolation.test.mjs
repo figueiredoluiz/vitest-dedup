@@ -1,30 +1,17 @@
-// Unit tests for the parts of `isolation.mjs` that do not need a built binary.
-//
-// `collectFingerprintRecords` shells out to the analyzer, so it is exercised end to end by
-// `check-fixture-isolation.mjs`. What is tested here is the indexing decision that gate depends on
-// and cannot observe: that a file/line key holds EVERY hook declared there, not the last one.
+// Real record collection and dimensional verdicts, with owned JSONL inputs and no release binary.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkExpectation, tallyExpectation } from './isolation.mjs'
 
 /**
- * The indexing `collectFingerprintRecords` performs for `"hook"` records, in isolation.
- *
- * Kept as a local mirror rather than exported from the module: the module's own version is reached
- * through a subprocess run of the analyzer, and the property under test is about the Map shape, not
- * about the analyzer. If the two ever diverge, `check-fixture-isolation.mjs` fails loudly against a
- * real fixture -- this test exists to catch the shape regression first, with a readable message.
+ * The hook index returned by the real collector, without a second implementation of its keys.
  */
 function indexHooks(records) {
-  const byHookLine = new Map()
-  for (const record of records) {
-    if (record.type !== 'hook') continue
-    const key = `${record.path}\n${record.line}`
-    if (!byHookLine.has(key)) byHookLine.set(key, [])
-    byHookLine.get(key).push(record)
-  }
-  return byHookLine
+  return collected(records).byHookLine
 }
+
+/** Drive the exported collector with an owned JSONL producer, including on Windows. */
+import { collected } from '../../../npm/test/support/isolation.mjs'
 
 test('two hooks declared on one line are both retained', () => {
   // `beforeEach(() => {...}); afterEach(() => {...})` on one line is two declarations. The
@@ -33,8 +20,8 @@ test('two hooks declared on one line are both retained', () => {
   // the beforeEach be rejected for the afterEach's kind -- or, for two hooks of the same kind,
   // silently compared against the wrong body.
   const index = indexHooks([
-    { type: 'hook', path: 't.test.ts', line: 4, column: 1, kind: 'beforeEach', alpha: 'aaa' },
-    { type: 'hook', path: 't.test.ts', line: 4, column: 39, kind: 'afterEach', alpha: 'bbb' },
+    { type: 'hook', path: 'nested/t.test.ts', line: 4, column: 1, kind: 'beforeEach', alpha: 'aaa' },
+    { type: 'hook', path: 'nested/t.test.ts', line: 4, column: 39, kind: 'afterEach', alpha: 'bbb' },
   ])
   const onLine4 = index.get('t.test.ts\n4')
   assert.equal(onLine4.length, 2, 'both hooks on the line must survive indexing')

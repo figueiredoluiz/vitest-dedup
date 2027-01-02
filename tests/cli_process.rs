@@ -1,5 +1,8 @@
 //! Process-level CLI contracts use Cargo's executable path for integration tests.
 
+#[path = "support/git.rs"]
+mod fixture_git;
+
 #[path = "cli_process"]
 mod tests {
     use vitest_dedup::cli::ExitCode;
@@ -13,6 +16,7 @@ mod tests {
     mod discovery_contracts;
     mod empty_run_contracts;
     mod file_baseline_contracts;
+    mod globals_conflicts;
     mod hook_support;
     mod hooks_contracts;
     mod import_limits_contracts;

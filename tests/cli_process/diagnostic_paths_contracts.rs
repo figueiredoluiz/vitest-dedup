@@ -79,10 +79,10 @@ fn no_stderr_line_contains_the_analysis_root_prefix() {
     let dir = diagnostic_sweep_project();
 
     let stderr = run_stderr(dir.path(), ExitCode::Success);
-    let root = dir.path().display().to_string();
+    let root = dir.path().display().to_string().replace('\\', "/");
     let offenders: Vec<&str> = stderr
         .lines()
-        .filter(|line| line.contains(root.as_str()))
+        .filter(|line| line.replace('\\', "/").contains(root.as_str()))
         .collect();
     assert!(
         offenders.is_empty(),

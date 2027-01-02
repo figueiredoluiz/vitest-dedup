@@ -9,6 +9,7 @@
 // Files are enumerated here and passed explicitly, and the run is held to a floor on how many
 // tests actually executed.
 import { execFileSync } from 'node:child_process'
+import { judgeTestSummary } from './lib/test-summary.mjs'
 import { readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,49 +17,43 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const directory = join(root, 'npm', 'test')
 
-const files = readdirSync(directory)
-  .filter((name) => name.endsWith('.test.mjs'))
-  .sort()
-  .map((name) => join('npm', 'test', name))
+export const MIN_NPM_FILES = 15 // At least 80% of the measured eighteen distribution suites.
+export const MIN_NPM_TESTS = 172 // At least 80% of the measured 214-test population, including one skip.
 
-const MIN_FILES = 7
-const MIN_TESTS = 40 // 50 today; a floor that catches wholesale loss, not every added test.
 
-if (files.length < MIN_FILES) {
-  console.error(`found ${files.length} npm test file(s) in ${directory}, expected >= ${MIN_FILES}`)
-  process.exit(1)
+/** Enumerate distribution suites and enforce their executed work floor. */
+export function runNpmTests({ read = readdirSync, run = execFileSync, write = text => process.stdout.write(text), error = console.error } = {}) {
+  const files = read(directory)
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => join('npm', 'test', name))
+
+
+  if (files.length < MIN_NPM_FILES) {
+    error(`found ${files.length} npm test file(s) in ${directory}, expected >= ${MIN_NPM_FILES}`)
+    return 1
+  }
+
+  let output
+  let failed = false
+  try {
+    output = run(process.execPath, ['--test', ...files], { cwd: root, encoding: 'utf8' })
+  } catch (error) {
+    if (error.stdout === undefined) throw error
+    output = error.stdout
+    failed = true
+  }
+  write(output)
+
+  const result = judgeTestSummary(output, { failed, minimumTests: MIN_NPM_TESTS, allowSkipped: true })
+  if (result.problem) {
+    error(`\nFAIL: ${result.problem}`)
+    return 1
+  }
+  write(`\nok: ${files.length} npm test files, ${result.pass} passed, ${result.skipped} skipped\n`)
+  return 0
 }
 
-let output
-let failed = false
-try {
-  output = execFileSync(process.execPath, ['--test', ...files], { cwd: root, encoding: 'utf8' })
-} catch (error) {
-  if (error.stdout === undefined) throw error
-  output = error.stdout
-  failed = true
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  process.exitCode = runNpmTests()
 }
-process.stdout.write(output)
-
-const count = (label) => Number(output.match(new RegExp(`^. ${label} (\\d+)$`, 'm'))?.[1] ?? NaN)
-const pass = count('pass')
-const skipped = count('skip')
-const fail = count('fail')
-
-if (!Number.isFinite(pass) || !Number.isFinite(fail)) {
-  console.error('\ncould not read a pass/fail summary from the test output')
-  process.exit(1)
-}
-if (failed || fail > 0) {
-  console.error(`\n${fail} npm test(s) failed`)
-  process.exit(1)
-}
-
-// Skipped counts toward the floor: the install simulation legitimately skips without a release
-// build, and it must not be able to drag the suite below its floor by doing so.
-const ran = pass + (Number.isFinite(skipped) ? skipped : 0)
-if (ran < MIN_TESTS) {
-  console.error(`\nonly ${ran} npm test(s) ran, expected at least ${MIN_TESTS}`)
-  process.exit(1)
-}
-console.log(`\nok: ${files.length} npm test files, ${pass} passed, ${skipped || 0} skipped`)

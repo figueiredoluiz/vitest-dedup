@@ -6,15 +6,17 @@ use vitest_dedup::modes::load_baseline;
 #[test]
 fn a_bare_baseline_filename_is_written_in_the_cli_working_directory() {
     let directory = tempfile::tempdir().unwrap();
+    let analysis = directory.path().join("analysis");
+    std::fs::create_dir(&analysis).unwrap();
     std::fs::write(
-        directory.path().join("a.test.ts"),
+        analysis.join("a.test.ts"),
         "import {test, expect} from 'vitest'; test('a', () => expect(1).toBe(1));\n",
     )
     .unwrap();
     let output = assert_cmd::Command::cargo_bin("vitest-dedup")
         .unwrap()
         .current_dir(directory.path())
-        .arg(directory.path())
+        .arg(&analysis)
         .args(["--baseline", "baseline.json", "--update-baseline"])
         .output()
         .unwrap();
@@ -29,11 +31,59 @@ fn a_bare_baseline_filename_is_written_in_the_cli_working_directory() {
             .total(),
         0
     );
+    assert!(!analysis.join("baseline.json").exists());
 }
 
 const DUPLICATES: &str = "import {test, expect} from 'vitest';\n\
     test('a', () => { expect(1).toBe(1); });\n\
     test('b', () => { expect(1).toBe(1); });\n";
+
+/// The CLI applies suppression before recording debt, retaining the unsuppressed pair.
+#[test]
+fn suppressed_pairs_never_enter_the_updated_baseline() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = "import {test, expect} from 'vitest';\n\
+        test('a', () => { expect(1).toBe(1); });\n\
+        test('b', () => { expect(1).toBe(1); });\n\
+        test('c', () => { expect(1).toBe(1); });\n";
+    let path = root.join("a.test.ts");
+    std::fs::write(&path, source).unwrap();
+    let plain = run_with_report(root, &["--rule", "duplicate-test=error"]).unwrap();
+    assert_eq!(plain["testsAnalyzed"], 3);
+    let original = plain["findings"].as_array().unwrap();
+    assert_eq!(original.len(), 2, "{plain}");
+    assert_eq!(original[0]["rule"], "duplicate-test");
+    assert_eq!(original[0]["titles"], serde_json::json!(["a", "b"]));
+    assert_eq!(original[1]["titles"], serde_json::json!(["b", "c"]));
+    let needle = "test('a'";
+    assert_eq!(source.matches(needle).count(), 1);
+    std::fs::write(
+        &path,
+        source.replacen(
+            needle,
+            "// vitest-dedup-disable-next-line intentional pair\ntest('a'",
+            1,
+        ),
+    )
+    .unwrap();
+    let report = run_with_report(
+        root,
+        &[
+            "--rule",
+            "duplicate-test=error",
+            "--baseline",
+            "base.json",
+            "--update-baseline",
+        ],
+    )
+    .unwrap();
+    assert_eq!(report["testsAnalyzed"], 3);
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["titles"], serde_json::json!(["b", "c"]));
+    assert_eq!(load_baseline(&root.join("base.json")).unwrap().total(), 1);
+}
 
 /// Runs the binary in `cwd` with `args` and returns the JSON report it wrote to `out.json`.
 fn run_with_report(cwd: &std::path::Path, args: &[&str]) -> Option<serde_json::Value> {

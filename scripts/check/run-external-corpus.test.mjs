@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { gitEnvironment } from '../../npm/test/support/git.mjs'
+
 import { ALL_RULES } from './lib/fixture-directives.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -14,7 +16,7 @@ const figures = (tests) => ({ tests, files: 1, reasons: { 'unresolved-context': 
 /** Give the owned project a pinned commit without depending on the checkout's history or hooks. */
 function pinProject(path) {
   mkdirSync(path)
-  const git = (args, input) => execFileSync('git', args, { cwd: path, input, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }).trim()
+  const git = (args, input) => execFileSync('git', args, { cwd: path, env: gitEnvironment(), input, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }).trim()
   git(['init', '--quiet'])
   const tree = git(['mktree'], '')
   const commit = git(['hash-object', '-t', 'commit', '-w', '--stdin'],
@@ -24,7 +26,7 @@ function pinProject(path) {
 }
 
 /** Run the real gate against isolated manifests and local Node programs emitting owned summaries. */
-function runGate(specs, update = true) {
+function runGate(specs, update = true, manifestChanges = {}) {
   const root = mkdtempSync(join(tmpdir(), 'external-corpus-update-'))
   try {
     cpSync(join(here, 'lib'), join(root, 'lib'), { recursive: true })
@@ -41,7 +43,8 @@ function runGate(specs, update = true) {
         ...spec.summary,
       }
       // Node accepts a directory with index.js as its program, avoiding platform-specific shebangs.
-      writeFileSync(join(path, 'index.js'), `console.log(${JSON.stringify(JSON.stringify(summary))});\n`)
+      const records = [...(spec.findings ?? []), summary]
+      writeFileSync(join(path, 'index.js'), records.map(record => `console.log(${JSON.stringify(JSON.stringify(record))});`).join('\n'))
       return {
         repo: `owned/project-${index}`, commit, expectedGlobalsDetection: 'disabled', maxGlobalsUndeterminedFiles: 0,
         knownTruePositives: [], ...spec.project,
@@ -54,6 +57,7 @@ function runGate(specs, update = true) {
       aggregate: { tests: projects.length * 10, unresolved: projects.reduce((sum, project) => sum + project.baseline.unresolved, 0) },
       retentionAbsences: Object.fromEntries([...ALL_RULES].filter((rule) => !rulesWithPositives.includes(rule)).map((rule) =>
         [rule, 'Scanned the owned summary-only fixture; re-take when it emits findings.'])),
+      ...manifestChanges,
     }
     const manifestPath = join(root, 'corpus-projects.json')
     writeFileSync(manifestPath, JSON.stringify(manifest))
@@ -63,7 +67,7 @@ function runGate(specs, update = true) {
     })
     assert.ifError(run.error)
     assert.equal(run.signal, null)
-    assert.match(run.stdout, /excluded from comparison: 2 of 10 tests|10 tests, 0E 0W, 2 unresolved/)
+    assert.match(run.stdout, /excluded from comparison: 2 of 10 tests|10 tests, \d+E \d+W, 2 unresolved/)
     return { before, after: JSON.parse(readFileSync(manifestPath, 'utf8')), status: run.status, output: run.stdout + run.stderr }
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -138,4 +142,39 @@ test('a run without --update never changes its manifest', () => {
   const { before, after, status } = runGate([{}], false)
   assert.equal(status, 1)
   assert.deepEqual(after, before)
+})
+
+/** A real emitted finding covers the exact declaration named by the hand-reviewed entry. */
+const positive = {
+  project: { knownTruePositives: ['case.test.ts:1 (duplicate-test, redundant)'] },
+  findings: [{ type: 'finding', rule: 'duplicate-test', severity: 'warning', titles: ['a', 'b'],
+    locations: [{ path: 'case.test.ts', line: 1, column: 1 }, { path: 'case.test.ts', line: 2, column: 1 }] }],
+  summary: { warnings: 1 },
+}
+
+test('a retained known positive permits the real update and is recorded by finding identity', () => {
+  const result = runGate([positive])
+  assert.equal(result.status, 1, 'recording a reviewed update still reports drift')
+  assert.match(result.output, /baselines updated/)
+  assert.match(result.output, /retention accounted for every implemented rule/)
+  assert.equal(result.after.projects[0].baseline.findingIds.length, 1)
+  assert.deepEqual(result.after.projects[0].knownTruePositives, positive.project.knownTruePositives)
+})
+
+for (const [name, absences, diagnostic] of [
+  ['missing', {}, /no knownTruePositives entry/],
+  ['unknown', { unknown: 'Scanned the owned input; re-take after adding another rule.' }, /does not implement/],
+  ['unexplained', Object.fromEntries([...ALL_RULES].map(rule => [rule, 'too short'])), /no recorded absence/],
+]) test(`the retention census refuses ${name} rule coverage`, () => {
+  const result = runGate([{}], true, { retentionAbsences: absences })
+  assert.equal(result.status, 1)
+  assert.match(result.output, diagnostic)
+})
+
+test('a named positive makes its old recorded absence stale', () => {
+  const absences = Object.fromEntries([...ALL_RULES].map(rule =>
+    [rule, 'Scanned the owned summary-only fixture; re-take when it emits findings.']))
+  const result = runGate([positive], true, { retentionAbsences: absences })
+  assert.equal(result.status, 1)
+  assert.match(result.output, /recorded absence.*knownTruePositives|retentionAbsences records/)
 })

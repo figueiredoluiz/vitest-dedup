@@ -11,53 +11,12 @@
 // Run directly: `node --test scripts/check/lib/fixture-directives.test.mjs` (also part of
 // `npm run test:check-lib`).
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
-import {
-  ALL_RULES,
-  enumerateFixtures,
-  OFF_BY_DEFAULT_RULES,
-  parseFixture,
-  VERDICT_RULE,
-} from './fixture-directives.mjs'
+import { VERDICT_RULE } from './fixture-directives.mjs'
 
 // Every parse in this file runs against the same fictional directory, so cross-file participant
 // references and the extension set are exercised without touching a real fixture corpus.
-const OWN_FILE = 'a.test.ts'
-const KNOWN_FILES = new Set([
-  'a.test.ts',
-  'b.test.ts',
-  'sibling.spec.js',
-  'component.test.tsx',
-  'weight.bench.ts',
-  'units.ts',
-  'legacy.test.mjs',
-])
-
-/** Parses `lines` (comment bodies, without the leading `//`) as one fixture's directives. */
-function parse(lines) {
-  const source = ['// fixture header prose', ...lines.map((line) => `// ${line}`)].join('\n')
-  return parseFixture(source, OWN_FILE, KNOWN_FILES)
-}
-
-/** The smallest well-formed `rule=none` expectation: two participants, one isolation claim. */
-const NEGATIVE = [
-  '@vitest-dedup:extracted 2',
-  '@vitest-dedup:expect rule=none verdict=distinct severity=none',
-  '@vitest-dedup:isolates literal',
-  '@vitest-dedup:participant L10 "first"',
-  '@vitest-dedup:participant L20 "second"',
-]
-
-/** The smallest well-formed positive expectation. */
-const POSITIVE = [
-  '@vitest-dedup:extracted 2',
-  '@vitest-dedup:expect rule=duplicate-test verdict=redundant severity=error',
-  '@vitest-dedup:participant L10 "first"',
-  '@vitest-dedup:participant L20 "second"',
-]
+import { OWN_FILE, parse, NEGATIVE, POSITIVE } from '../../../npm/test/support/fixture-directives.mjs'
 
 test('a minimal well-formed block parses to the documented shape', () => {
   const result = parse(NEGATIVE)
@@ -115,13 +74,13 @@ test('every verdict accepts exactly its own rule set and rejects every other rul
 })
 
 test('an unknown rule, verdict, or severity is a parse error', () => {
-  for (const bad of [
-    'rule=telepathy verdict=redundant severity=error',
-    'rule=duplicate-test verdict=redundantt severity=error',
-    'rule=duplicate-test verdict=redundant severity=catastrophic',
+  for (const [bad, message] of [
+    ['rule=telepathy verdict=redundant severity=error', /unknown rule "telepathy"/],
+    ['rule=duplicate-test verdict=redundantt severity=error', /unknown verdict "redundantt"/],
+    ['rule=duplicate-test verdict=redundant severity=catastrophic', /unknown severity "catastrophic"/],
   ]) {
     const result = parse(['@vitest-dedup:extracted 2', `@vitest-dedup:expect ${bad}`, ...POSITIVE.slice(2)])
-    assert.ok(result.error, bad)
+    assert.match(result.error, message, bad)
   }
 })
 
@@ -262,65 +221,6 @@ test('isolation-violation requires a reason and cannot repeat', () => {
 // pending: per-expectation binding, the ratchet's input
 // ---------------------------------------------------------------------------------------------
 
-test('pending requires a reason', () => {
-  const result = parse([...NEGATIVE.slice(0, 2), '@vitest-dedup:pending', ...NEGATIVE.slice(2)])
-  assert.match(result.error, /requires a reason/)
-})
-
-test('pending before any expect is rejected: it marks one expectation, not the file', () => {
-  const result = parse(['@vitest-dedup:extracted 2', '@vitest-dedup:pending waiting on a fix', ...NEGATIVE.slice(1)])
-  assert.match(result.error, /before any @vitest-dedup:expect/)
-  assert.match(result.error, /marks ONE expectation/)
-})
-
-test('a second pending line under one expectation is rejected', () => {
-  const result = parse([
-    ...NEGATIVE.slice(0, 2),
-    '@vitest-dedup:pending waiting on a fix',
-    '@vitest-dedup:pending another fix',
-    ...NEGATIVE.slice(2),
-  ])
-  assert.match(result.error, /duplicate @vitest-dedup:pending/)
-})
-
-test('pending binds per expectation, so a live twin can sit beside a waiting pair', () => {
-  const result = parse([
-    '@vitest-dedup:extracted 2',
-    ...NEGATIVE.slice(1),
-    '@vitest-dedup:pending S5 fires today; remove when the idempotence fix lands',
-    ...POSITIVE.slice(1),
-  ])
-  assert.equal(result.error, undefined)
-  assert.equal(result.expectations[0].pending, 'S5 fires today; remove when the idempotence fix lands')
-  assert.equal(result.expectations[1].pending, null)
-})
-
-// ---------------------------------------------------------------------------------------------
-// not-runnable: file-level metadata
-// ---------------------------------------------------------------------------------------------
-
-test('not-runnable is file-level metadata and requires a reason', () => {
-  const bare = parse(['@vitest-dedup:not-runnable', ...NEGATIVE])
-  assert.match(bare.error, /requires a reason/)
-  const beforeExpects = parse(['@vitest-dedup:not-runnable Vitest would refuse to run this file', ...NEGATIVE])
-  assert.equal(beforeExpects.error, undefined)
-  assert.equal(beforeExpects.notRunnable, 'Vitest would refuse to run this file')
-})
-
-// ---------------------------------------------------------------------------------------------
-// extracted: exactly one, and an integer
-// ---------------------------------------------------------------------------------------------
-
-test('extracted must appear exactly once and be a non-negative integer', () => {
-  assert.match(parse(NEGATIVE.slice(1)).error, /missing @vitest-dedup:extracted/)
-  assert.match(parse([...NEGATIVE, '@vitest-dedup:extracted 3']).error, /duplicate .*extracted/)
-  for (const bad of ['two', '-1', '2.5', '']) {
-    const result = parse([`@vitest-dedup:extracted ${bad}`, ...NEGATIVE.slice(1)])
-    assert.ok(result.error, `extracted "${bad}" must be rejected`)
-    assert.match(result.error, /non-negative integer/)
-  }
-})
-
 test('a block with no expectations at all is rejected', () => {
   const result = parse(['@vitest-dedup:extracted 1'])
   assert.match(result.error, /missing @vitest-dedup:expect block/)
@@ -369,82 +269,5 @@ test('the extension set admits every script suffix discovery reaches, not only .
     ])
     assert.equal(result.error, undefined, `${file} must be nameable: ${result.error ?? ''}`)
     assert.equal(result.expectations[0].participants[0].file, file)
-  }
-})
-
-/**
- * The rule ids `Rule::id` returns, read from the Rust source: every `Self::Variant => "kebab-id"`
- * arm inside `pub fn id(&self)`. The match is exhaustive, so the arms ARE `Rule::ALL`'s names.
- */
-function rustRuleIds(source) {
-  const start = source.indexOf('pub fn id(&self)')
-  assert.ok(start >= 0, 'src/model.rs no longer has `pub fn id(&self)`; the parity source moved')
-  const end = source.indexOf('\n    }\n', start)
-  assert.ok(end > start, 'src/model.rs: could not find the end of `Rule::id`; an unmatched marker would slice the whole file')
-  const body = source.slice(start, end)
-  return [...body.matchAll(/Self::\w+ => "([a-z-]+)"/g)].map((m) => m[1])
-}
-
-/** Rule ids whose `default_severity` match arm returns `Severity::Off`. */
-function rustOffRuleIds(source) {
-  const variants = new Map()
-  const idStart = source.indexOf('pub fn id(&self)')
-  const idEnd = source.indexOf('\n    }\n', idStart)
-  for (const match of source.slice(idStart, idEnd).matchAll(/Self::(\w+) => "([a-z-]+)"/g)) {
-    variants.set(match[1], match[2])
-  }
-
-  const severityStart = source.indexOf('pub fn default_severity(&self)')
-  assert.ok(severityStart >= 0, 'src/model.rs no longer has `pub fn default_severity(&self)`')
-  const severityEnd = source.indexOf('\n    }\n', severityStart)
-  assert.ok(severityEnd > severityStart, 'src/model.rs: could not find the end of `Rule::default_severity`')
-  const body = source.slice(severityStart, severityEnd)
-  return [...body.matchAll(/Self::(\w+) => Severity::Off/g)].map((match) => {
-    const id = variants.get(match[1])
-    assert.ok(id, `default severity names unknown rule variant ${match[1]}`)
-    return id
-  })
-}
-
-test('the extractor reads every id arm and nothing else', () => {
-  const ids = rustRuleIds(
-    'impl Rule {\n    pub fn id(&self) -> &str {\n        match self {\n' +
-      '            Self::A => "rule-a",\n            Self::B => "rule-b",\n        }\n    }\n' +
-      '    pub fn other(&self) -> &str {\n        match self {\n            Self::A => "not-a-rule",\n        }\n    }\n}\n',
-  )
-  assert.deepEqual(ids, ['rule-a', 'rule-b'])
-})
-
-test('the JS rule table mirrors Rule::ALL exactly, so no Rust rule can escape the JS gates', () => {
-  // `ALL_RULES` feeds the recall floor and the external-corpus retention floor. A rule added to
-  // `Rule::ALL` without a verdict here would be invisible to both: neither floor could name it as
-  // uncovered. The reverse -- a JS rule Rust no longer has -- would make a fixture expectation
-  // parse for a rule that cannot fire. Both directions are one set comparison.
-  const rust = rustRuleIds(readFileSync(new URL('../../../src/model.rs', import.meta.url), 'utf8'))
-  assert.ok(rust.length >= 9, `premise: Rust has at least nine rules, read ${rust.length}`)
-  assert.deepEqual(new Set(rust), new Set(ALL_RULES))
-  assert.equal(new Set(rust).size, rust.length, 'Rule::id maps two variants to one id')
-})
-
-test('the JS off-by-default set mirrors Rust so supplemental retention cannot mask regressions', () => {
-  const source = readFileSync(new URL('../../../src/model.rs', import.meta.url), 'utf8')
-  assert.deepEqual(new Set(rustOffRuleIds(source)), OFF_BY_DEFAULT_RULES)
-})
-
-test('enumerateFixtures admits every test-named extension and keeps helpers as known siblings only', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fixture-enum-'))
-  try {
-    const files = ['b.spec.tsx', 'a.test.ts', 'c.bench.mjs', 'd.test.cjs', 'helper.ts', 'notes.md', 'e.test.ts.bak']
-    for (const name of files) writeFileSync(join(dir, name), '')
-    mkdirSync(join(dir, 'sub.test.ts'))
-    const { fixtureNames, knownFiles } = enumerateFixtures(dir)
-    assert.equal(fixtureNames.length, 4, 'four test-named files are fixtures')
-    assert.deepEqual(fixtureNames, ['a.test.ts', 'b.spec.tsx', 'c.bench.mjs', 'd.test.cjs'])
-    assert.ok(knownFiles.has('helper.ts'), 'a helper sibling is a nameable participant file')
-    assert.ok(!fixtureNames.includes('helper.ts'), 'a helper is never parsed as a fixture')
-    assert.ok(!knownFiles.has('notes.md') && !knownFiles.has('e.test.ts.bak'))
-    assert.ok(!knownFiles.has('sub.test.ts'), 'a directory named like a test is not a file')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -2,7 +2,7 @@
 // the launcher's optional dependencies.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, readFile, writeFile, chmod, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, chmod, mkdir, readdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -111,6 +111,10 @@ test('preparing a package writes exactly the allowlisted files, binary executabl
   for (const entry of written.files) {
     assert.ok(existsSync(join(packageRoot, entry)), `${entry} must exist`)
   }
+  assert.deepEqual((await readdir(packageRoot)).sort(), ['LICENSE', 'README.md', 'bin', 'package.json'])
+  assert.deepEqual(await readdir(join(packageRoot, 'bin')), [target.binaryName])
+  assert.equal(await readFile(join(packageRoot, 'LICENSE'), 'utf8'), await readFile(join(root, 'LICENSE'), 'utf8'))
+  assert.equal(await readFile(join(packageRoot, 'README.md'), 'utf8'), renderPlatformReadme(written))
   if (process.platform !== 'win32') {
     const { mode } = await import('node:fs/promises').then((fs) =>
       fs.stat(join(packageRoot, 'bin', target.binaryName)))
@@ -150,10 +154,22 @@ test('a complete build assembles all eight validated workspaces', async (t) => {
     const directory = join(root, 'npm', 'platforms', target.packageDirectory)
     assert.ok(existsSync(join(directory, 'bin', target.binaryName)))
     assert.ok(existsSync(join(directory, 'README.md')))
+    assert.equal(await readFile(join(directory, 'bin', target.binaryName), 'utf8'), 'native binary\n')
+    assert.equal(await readFile(join(directory, 'LICENSE'), 'utf8'), 'MIT\n')
     assert.deepEqual(JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')),
       platformManifest(target, '9.9.9'))
   }
 })
+
+for (const extra of [false, true]) {
+  test(`workspace enumeration rejects ${extra ? 'extra' : 'missing'} platform directories before assembly`, async t => {
+    const { root, artifacts } = await completeSetFixture(t, () => '9.9.9')
+    if (extra) await mkdir(join(root, 'npm', 'platforms', 'extra-platform'))
+    else await rm(join(root, 'npm', 'platforms', 'darwin-arm64'), { recursive: true })
+    await assert.rejects(prepareAll({ root, artifacts, version: '9.9.9' }), /platform workspaces differ/)
+    assert.equal(existsSync(join(root, 'npm', 'platforms', 'linux-x64-gnu', 'bin')), false)
+  })
+}
 
 test('a stale later manifest refuses the whole set before any package is assembled', async (t) => {
   const { root, artifacts } = await completeSetFixture(t,

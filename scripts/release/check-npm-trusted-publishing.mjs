@@ -9,6 +9,7 @@
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
+import { npmInvocation } from './publish-npm-packages.mjs'
 
 export const MINIMUM_TRUSTED_PUBLISHING_NPM = '11.5.1'
 
@@ -32,8 +33,9 @@ export function supportsTrustedPublishing(version) {
 }
 
 /** Read the installed npm version through the supplied runner; throw on command failure or an unsupported version. */
-export function installedNpmVersion(run = spawnSync) {
-  const result = run('npm', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+export function installedNpmVersion(run = spawnSync, invocation = npmInvocation()) {
+  const { executable, prefixArguments } = invocation
+  const result = run(executable, [...prefixArguments, '--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   if (result.error) {
     throw result.error
   }

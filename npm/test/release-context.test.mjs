@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+
+import { fixtureGit, gitEnvironment } from './support/git.mjs'
 
 import { remoteTagCommit, validateReleaseContext } from '../../scripts/release/validate-release-context.mjs'
 
@@ -84,7 +86,7 @@ test('publication rechecks a live remote tag and rejects movement or deletion', 
   const repo = join(root, 'source')
   const origin = join(root, 'origin.git')
   /** Executes Git only inside the disposable release-test repositories. */
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const git = (cwd, ...args) => fixtureGit(cwd, args)
   try {
     git(root, 'init', '--bare', '-q', origin)
     git(root, 'init', '-q', repo)
@@ -98,7 +100,7 @@ test('publication rechecks a live remote tag and rejects movement or deletion', 
     git(repo, 'tag', '-a', 'v0.2.0', '-m', 'release')
     git(repo, 'push', '-q', 'origin', 'refs/tags/v0.2.0')
     const script = fileURLToPath(new URL('../../scripts/release/validate-release-context.mjs', import.meta.url))
-    const env = { ...process.env, PUBLISH_RELEASE: 'true', RELEASE_TAG: 'v0.2.0',
+    const env = { ...gitEnvironment(), PUBLISH_RELEASE: 'true', RELEASE_TAG: 'v0.2.0',
       EVENT_REF: 'refs/tags/v0.2.0', EVENT_SHA: releaseSha, RELEASE_SHA: releaseSha }
     /** Invokes the same live-tag check as the publish job against the disposable origin. */
     const run = (overrides = {}) => spawnSync(process.execPath, [script, '--remote'],
@@ -114,7 +116,10 @@ test('publication rechecks a live remote tag and rejects movement or deletion', 
       /reachable from origin\/main/)
     assert.match(run().stderr, /release tag must exist at the checked-out commit/)
     git(repo, 'push', '-q', 'origin', ':refs/tags/v0.2.0')
-    assert.notEqual(run().status, 0)
+    const deleted = run()
+    assert.equal(deleted.status, 1)
+    assert.equal(deleted.signal, null)
+    assert.match(deleted.stderr, /Release context rejected: Command failed: git ls-remote --exit-code origin refs\/tags\/v0\.2\.0/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

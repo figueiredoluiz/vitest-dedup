@@ -56,3 +56,23 @@ test('a chained call (`test.each(table)(title, fn)`) still finds the depth-1 sep
   const source = "test.each([1, 2])('row %s', (n) => {\n  expect(n).toBeGreaterThan(0)\n})"
   assert.equal(headerOf(source), '( n ) =>')
 })
+
+test('tokens preserve literal forms and source lines while discarding comments', () => {
+  const source = '// ignored\nlet a = 1e-3 + .5; /* } */\na >>>= 2; const b = `x${a}`;'
+  assert.deepEqual(tokenize(source).map(({ kind, value, line }) => [kind, value, line]), [
+    ['ident', 'let', 2], ['ident', 'a', 2], ['punct', '=', 2], ['number', '1e-3', 2],
+    ['punct', '+', 2], ['number', '.5', 2], ['punct', ';', 2],
+    ['ident', 'a', 3], ['punct', '>>>=', 3], ['number', '2', 3], ['punct', ';', 3],
+    ['ident', 'const', 3], ['ident', 'b', 3], ['punct', '=', 3],
+    ['string', '`x${a}`', 3], ['punct', ';', 3],
+  ])
+  assert.deepEqual(tokenize('"a\\\"b"\nfalse').map(token => token.value), ['"a\\\"b"', 'false'])
+})
+
+test('callback extraction fails closed on missing or incomplete declarations', () => {
+  assert.match(findCallback(tokenize('test("a", () => {})'), 2).error, /no token/)
+  assert.match(findCallback(tokenize('test("a", () => {'), 1).error, /unterminated declaration/)
+  assert.match(findCallback(tokenize('test("a", callback)'), 1).error, /no callback body/)
+  const callback = findCallback(tokenize('test("a", { setup() {} }, () => { last() })'), 1)
+  assert.deepEqual(callback.body.map(token => token.value), ['last', '(', ')'])
+})

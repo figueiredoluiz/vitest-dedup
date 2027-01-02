@@ -163,5 +163,18 @@ mod tests {
         assert!(budget.charge(2));
         assert!(!budget.charge(2));
         assert!(budget.charge(0));
+        assert!(!budget.charge(1));
+    }
+
+    /// An exact charge fits; a failed charge consumes the remainder even when a smaller one follows.
+    #[test]
+    fn pair_budget_exact_fit_and_post_failure_are_distinct_boundaries() {
+        let mut exact = PairBudget::new(3);
+        assert!(exact.charge(3));
+        assert!(!exact.charge(1));
+        let mut failed = PairBudget::new(3);
+        assert!(!failed.charge(4));
+        assert!(!failed.charge(1));
+        assert!(failed.charge(0));
     }
 }

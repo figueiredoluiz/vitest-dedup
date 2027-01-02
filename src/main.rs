@@ -270,3 +270,7 @@ fn enable_stdout_ansi() -> bool {
 #[cfg(test)]
 #[path = "tests/cli/mod.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/cli/output_quality.rs"]
+mod output_quality;

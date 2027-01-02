@@ -6,11 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import {
-  describeMatcher,
-  findingMatches,
-  observeRecallCase,
-} from './recall-runner.mjs'
+import { describeMatcher, findingMatches, observeRecallCase } from './recall-runner.mjs'
 
 /** A one-participant-pair finding shaped like a jsonl finding record. */
 function finding(overrides = {}) {
@@ -36,6 +32,10 @@ test('findingMatches compares rule, optional severity, and sorted title and loca
     locations: ['src/b.test.ts:20', 'src/a.test.ts:10'],
   }
   assert.equal(findingMatches(finding(), expected), true)
+  assert.equal(findingMatches(finding({ titles: ['suite > b', 'suite > a'],
+    locations: [{ path: 'src/b.test.ts', line: 20 }, { path: 'src/a.test.ts', line: 10 }] }),
+  { rule: 'duplicate-test', titles: ['suite > a', 'suite > b'],
+    locations: ['src/a.test.ts:10', 'src/b.test.ts:20'] }), true)
   assert.equal(findingMatches(finding({ rule: 'name-collision' }), expected), false)
   assert.equal(findingMatches(finding({ severity: 'warning' }), expected), false)
   // An unspecified severity widens the match rather than requiring absence.
@@ -100,6 +100,21 @@ test('observeRecallCase reports a sourceless directory as a fact and never runs 
   assert.deepEqual(observed.sourceFiles, [])
   assert.equal(observed.records, null)
   assert.equal(observed.summary, null)
+})
+
+test('a file is not a case directory and source suffixes must end at the extension', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'recall-runner-'))
+  writeFileSync(join(scratch, 'a.test.ts'), 'export {}')
+  const file = observeRecallCase({ binary: '/nonexistent/vitest-dedup', root: scratch,
+    testCase: { name: 'file', path: 'a.test.ts' } })
+  assert.equal(file.directoryPresent, false)
+  mkdirSync(join(scratch, 'empty'))
+  writeFileSync(join(scratch, 'empty', 'a.test.ts.bak'), 'export {}')
+  const suffix = observeRecallCase({ binary: '/nonexistent/vitest-dedup', root: scratch,
+    testCase: { name: 'suffix', path: 'empty' } })
+  assert.equal(suffix.directoryPresent, true)
+  assert.deepEqual(suffix.sourceFiles, [])
+  assert.equal(suffix.records, null)
 })
 
 /** A stand-in binary that prints fixed jsonl, then a summary echoing the arguments it received. */
@@ -170,7 +185,7 @@ test('observeRecallCase propagates an operational run failure instead of swallow
         root: scratch,
         testCase: { name: 'runs', path: '.' },
       }),
-    /ENOENT|vitest-dedup/,
+    /ENOENT/,
     'a missing binary is an operational failure the gate dies on, never "zero findings"',
   )
 })

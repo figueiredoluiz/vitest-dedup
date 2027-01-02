@@ -7,13 +7,13 @@ export const RUST_TOTALS = [
   { kind: 'regions', floor: 96, read: totals => totals.regions?.percent },
   { kind: 'functions', floor: 95, read: totals => totals.functions?.percent },
 ]
-export const RUST_MIN_TESTS = 600 // Work-performed floor, not the current suite size.
-export const RUST_MIN_INSTRUMENTED_LINES = 12_000 // Minimum instrumented source population.
+export const RUST_MIN_TESTS = 1_828 // 80% of the measured 2,286-test baseline.
+export const RUST_MIN_INSTRUMENTED_LINES = 35_950 // 80% of 44,938 instrumented baseline lines.
 
 export const RUST_MODULES = {
   'src/analysis.rs': 84,
-  // Rust 1.100 and Oxc 0.159 baseline: 85.71% (previous floor 95%).
-  'src/atomic_write.rs': 85.7,
+  // Flush and replacement failure controls restore the pre-upgrade floor (22/23 lines).
+  'src/atomic_write.rs': 95,
   'src/pairs.rs': 100,
   'src/cli.rs': 98,
   'src/config.rs': 98,
@@ -21,6 +21,8 @@ export const RUST_MODULES = {
   // no-existing-ancestor fallback of `soft_canonicalize`, the `.` and root-`..` arms of lexical
   // normalization, and the symlink-unavailable skip in the test helper.
   'src/confine.rs': 94,
+  // Confinement boundary controls are instrumented as a separate test-support module.
+  'src/confine/contracts.rs': 100,
   // Extracted CLI rendering: measured at 98.72% (308/312 instrumented lines).
   'src/diagnostics.rs': 98,
   'src/exclusions.rs': 100,
@@ -37,9 +39,8 @@ export const RUST_MODULES = {
   'src/lang/manifest_fs.rs': 99,
   // Installable-package classification: first measured at 100% (51/51).
   'src/lang/packages.rs': 100,
-  // Moving CLI subprocess tests into integration targets changes which lines count here.
-  // The combined upgrade measured 95.70% (912/953, previous floor 97%).
-  'src/main.rs': 95.7,
+  // Public CLI controls restore the pre-upgrade floor: 129/133 lines, unchanged 0.2pp tolerance.
+  'src/main.rs': 97,
   // CLI stage owners: initial full-suite line measurements (covered/instrumented).
   'src/baseline_update.rs': 96, // 25/26.
   'src/file_settings.rs': 100, // 33/33.
@@ -93,29 +94,11 @@ export const RUST_MODULES = {
   'src/reporters/sarif.rs': 99,
   'src/reporters/shared.rs': 100,
   'src/reporters/terminal.rs': 96,
-  // Raised together after a pass driven by llvm-cov's own uncovered-line list rather than by
-  // guesswork, so what is left is named rather than merely unmeasured. Measured by this gate at
-  // 97.04% (885/912) and 98.89% (2494/2522).
-  //
-  // `framework/vitest/config.rs`: 97.64% of its PRODUCTION lines. The 12 that are not covered are two
-  // blocks that no input can reach. `detect_globals`'s `TestObject::Malformed` arm needs a
-  // `test: {` whose `}` is missing, but that arm only runs inside an object literal whose own
-  // closing brace has already been matched, and brace depth cannot fall from that literal's
-  // opening level to zero without passing through the level that closes the inner `test: {` on
-  // the way -- so `locate_test_object` always answers `Found` there. (The arm itself is pinned by
-  // a direct call in `locate_test_object_reports_malformed_when_the_test_brace_never_closes`.)
-  // `read_bounded`'s post-read length check is the losing side of a deliberate stat/read race: it
-  // fires only if the file grows between `metadata()` and `read_to_end`, which no deterministic
-  // test can arrange. The remaining gap to the reported figure is this file's own inline test
-  // module -- 12 never-taken `panic!` arms in tests that predate this pass, exactly the effect
-  // caveat 1 above describes.
+  // Whole instrumented modules, including inline test diagnostics: 1852/1899 and 3078/3152
+  // lines on Rust 1.100. Earlier production-only percentages no longer describe this population.
   'src/framework/vitest/config.rs': 97,
-  // `framework/vitest/projects.rs`: 99.83% of its PRODUCTION lines. The two that are not covered are the
-  // `MAX_GLOB_WALK_ENTRIES` break in `expand_project_path` (20,000 filesystem entries to trip,
-  // which is not worth putting in a unit test) and the `i >= element.end` guard at the top of
-  // `resolve_project_entry`, which re-does a `skip_trivia` that `split_top_level` has already
-  // used to filter the element out -- it cannot be true.
-  // Rust 1.100 and Oxc 0.159 baseline: 97.65% and 99.61% (previous floors 98% and 100%).
+  // Residual conservative parse guards and filesystem refusals remain in the measured scope.
+  // Pre-upgrade floors were 98% and 100%; retain explicit current measurements until restored.
   'src/framework/vitest/projects.rs': 97.6,
   'src/framework/vitest/version.rs': 99.6,
   // The framework seam and the Vitest adapter's dialect: every runtime line is exercised by the
@@ -125,8 +108,8 @@ export const RUST_MODULES = {
   'src/framework/vitest.rs': 100,
   'src/framework/lifecycle.rs': 100, // Intrinsic meanings: 6/6 lines.
   'src/framework/vitest/titles.rs': 87,
-  // Placeholder recognition: 91.25% on Rust 1.100 and Oxc 0.159 (previous floor 92%).
-  'src/framework/vitest/stub.rs': 91.2,
+  // Parsed placeholder and ordinary-body controls restore the pre-upgrade floor (75/80 lines).
+  'src/framework/vitest/stub.rs': 92,
   // The next core, measured when it landed. What stays uncovered is mostly a `None` arm for a
   // node shape the ESTree serialization never produces (a specifier without `local`, a member
   // without `property`).
@@ -207,8 +190,8 @@ export const RUST_MODULES = {
   'src/normal/hooks/ownership.rs': 96, // 29/30 lines.
   // Statement completions: the wrapper, measured at 100% (33/33 lines).
   'src/normal/completion.rs': 100,
-  // The completion evaluator: 96.41% on Rust 1.100 and Oxc 0.159 (previous floor 96.7%).
-  'src/lang/completion.rs': 96.4,
+  // Real parsed completion controls restore the pre-upgrade floor (360/368 lines).
+  'src/lang/completion.rs': 96.7,
   'src/lang/proof.rs': 100,
   'src/lang/ownership.rs': 100,
   // Shared operand construction/completion: first measured 191/199 lines (95.98%).

@@ -161,7 +161,7 @@ fn globals_true_announcement_matches_the_string_the_corpus_gate_greps_for() {
                 "#,
         )
         .unwrap();
-        let (_, _, stderr) = run_cli(
+        let (code, stdout, stderr) = run_cli(
             directory.path(),
             &[
                 "--reporters",
@@ -170,6 +170,7 @@ fn globals_true_announcement_matches_the_string_the_corpus_gate_greps_for() {
                 directory.path().join("report").to_str().unwrap(),
             ],
         );
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         stderr
     };
 

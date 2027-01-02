@@ -34,10 +34,12 @@ const { version: vitestVersion } = require("vitest/package.json");
  *
  * @returns {{ report: object | undefined, status: number | undefined, stderr: string }}
  */
-function runVitest() {
+export function runVitest({ env = process.env, spawn = spawnSync } = {}) {
   const work = mkdtempSync(join(tmpdir(), "vitest-dedup-behavior-runtime-"));
+  // External workers must not contribute partial fragments to the parent gate's measurement.
+  const { NODE_V8_COVERAGE: _coverage, ...childEnv } = env;
   try {
-    const result = spawnSync(
+    const result = spawn(
       process.execPath,
       [
         join(ROOT, "node_modules", "vitest", "vitest.mjs"),
@@ -47,7 +49,7 @@ function runVitest() {
         join(work, "out.json"),
         resolve(ROOT, DIR),
       ],
-      { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20, timeout: 300_000 },
+      { cwd: ROOT, env: childEnv, encoding: "utf8", maxBuffer: 64 << 20, timeout: 300_000 },
     );
     const report = readReport(join(work, "out.json"));
     return { report, status: result.status, stderr: result.stderr ?? "" };
@@ -63,6 +65,17 @@ function readReport(path) {
   } catch {
     return undefined;
   }
+}
+
+/** Index the reporter's recorded outcomes, preserving order and its full-name fallback. */
+function reportedOutcomes(report) {
+  const outcomes = new Map();
+  for (const file of report.testResults ?? []) {
+    for (const assertion of file.assertionResults ?? []) {
+      outcomes.set(assertion.fullName ?? assertion.title, assertion.status);
+    }
+  }
+  return outcomes;
 }
 
 /**
@@ -81,30 +94,8 @@ export function runCli({ expected = readExpected(), run = runVitest } = {}) {
       lines: [`vitest run produced no report (exit ${status}): ${stderr}`.slice(-2000)],
     };
   }
-  const outcomes = new Map();
-  for (const file of report.testResults ?? []) {
-    for (const assertion of file.assertionResults ?? []) {
-      outcomes.set(assertion.fullName ?? assertion.title, assertion.status);
-    }
-  }
-  const lines = [`vitest ${vitestVersion}, node ${process.version}`];
-  const failures = [];
-  let passes = 0;
-  let fails = 0;
-  for (const [name, wanted] of Object.entries(expected.cases)) {
-    const got = outcomes.get(name);
-    if (got === undefined) {
-      failures.push(`${name}: no result; vitest reported ${outcomes.size} cases`);
-      continue;
-    }
-    const normalized = got === "passed" ? "pass" : got === "failed" ? "fail" : got;
-    if (normalized !== wanted) {
-      failures.push(`${name}: expected ${wanted}, vitest reported ${got}`);
-    }
-    lines.push(`  ${got}: ${name}`);
-    if (normalized === "pass") passes += 1;
-    if (normalized === "fail") fails += 1;
-  }
+  const outcomes = reportedOutcomes(report);
+  const { lines, failures, passes, fails } = compareOutcomes(expected.cases, outcomes);
   const extra = [...outcomes.keys()].filter((name) => !(name in expected.cases));
   for (const name of extra) {
     failures.push(
@@ -122,6 +113,29 @@ export function runCli({ expected = readExpected(), run = runVitest } = {}) {
       : `FAIL: ${failures.length} runtime case(s) disagree.`,
   );
   return { status: failures.length === 0 ? 0 : 1, lines: [...lines, ...failures] };
+}
+
+/** Compare each expected case with its recorded result and retain the completed work counts. */
+function compareOutcomes(cases, outcomes) {
+  const lines = [`vitest ${vitestVersion}, node ${process.version}`];
+  const failures = [];
+  let passes = 0;
+  let fails = 0;
+  for (const [name, wanted] of Object.entries(cases)) {
+    const got = outcomes.get(name);
+    if (got === undefined) {
+      failures.push(`${name}: no result; vitest reported ${outcomes.size} cases`);
+      continue;
+    }
+    const normalized = got === "passed" ? "pass" : got === "failed" ? "fail" : got;
+    if (normalized !== wanted) {
+      failures.push(`${name}: expected ${wanted}, vitest reported ${got}`);
+    }
+    lines.push(`  ${got}: ${name}`);
+    if (normalized === "pass") passes += 1;
+    if (normalized === "fail") fails += 1;
+  }
+  return { lines, failures, passes, fails };
 }
 
 /** The fixture's pinned outcomes. */

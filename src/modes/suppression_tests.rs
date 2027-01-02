@@ -105,14 +105,16 @@ fn a_directive_suppresses_exactly_the_next_line_of_its_file() {
     assert_eq!(suppressions[0].reason, "this pair is intentional");
 
     let mut findings = vec![
+        finding("src/a.test.ts", 4),
         finding("src/a.test.ts", 5),
         finding("src/a.test.ts", 6),
         finding("src/other.test.ts", 5),
     ];
     let removed = apply_inline_suppressions(&mut findings, &suppressions);
     assert_eq!(removed, 1);
-    assert_eq!(findings.len(), 2);
-    assert_eq!(findings[0].locations[0].span.start.line, 6);
+    assert_eq!(findings.len(), 3);
+    assert_eq!(findings[0].locations[0].span.start.line, 4);
+    assert_eq!(findings[1].locations[0].span.start.line, 6);
     assert_eq!(
         findings[0].locations[0].path,
         PathBuf::from("src/a.test.ts")
