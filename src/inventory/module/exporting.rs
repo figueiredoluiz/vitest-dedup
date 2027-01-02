@@ -62,12 +62,20 @@ impl<'s> Module<'s> {
     pub(super) fn exports(
         &mut self,
         lookup: &mut ExportLookup<'_>,
-        found: &[Found],
-        stored_builders: &HashSet<SymbolId>,
+        registrations: &ModuleRegistrations,
+        tracked_effects: bool,
     ) -> RecordedExports {
+        let ModuleRegistrations {
+            sites,
+            stored_builders,
+            eager,
+        } = registrations;
         let tree = self.tree;
-        let reaches = ReachIndex::new(found.iter().map(|(_, span, kind, ..)| (*span, *kind)));
-        let mut state = ExportTable::new(self.spelled_exports());
+        let reaches = ReachIndex::new(sites.iter().map(|(_, span, kind, ..)| (*span, *kind)));
+        let namespaces = (lookup.depth == 0 && tracked_effects)
+            .then(|| self.root_namespace_edges())
+            .flatten();
+        let mut state = ExportTable::new(self.spelled_exports(), namespaces.is_some());
         for statement in tree.list(tree.root(), "body").into_iter().flatten() {
             if type_only(tree, statement) {
                 continue;
@@ -89,12 +97,12 @@ impl<'s> Module<'s> {
             self.linked.is_empty(),
             "linked summaries remain after exports"
         );
-        if lookup.depth == 0 {
-            self.record_root_namespace_load(lookup);
-        }
-        let safe_links = std::mem::take(&mut state.safe_links);
-        let recorded = state.finish();
-        self.safe_links.extend(safe_links);
+        self.safe_links
+            .extend(std::mem::take(&mut state.safe_links));
+        let root_loads =
+            namespaces.and_then(|edges| self.root_namespace_loads(lookup, edges, &mut state));
+        let mut recorded = state.finish(root_loads);
+        self.record_eager_export(sites, *eager, &mut recorded.names);
         recorded
     }
 
@@ -191,9 +199,17 @@ impl<'s> Module<'s> {
             .or_else(|| {
                 self.exported_registration(self.conditional_registration_binding(declaration))
             })
-            .or_else(|| match self.value_origin(declaration) {
-                Some(Origin::Wrapper(reach)) => Some(Export::Wrapper(reach)),
-                _ => None,
-            })
+            .or_else(|| self.default_expression_export(declaration))
+    }
+
+    /// A member snapshot exports callability while keeping its effects opaque to importers.
+    fn default_expression_export(&self, declaration: NodeId) -> Option<Export> {
+        let resolved = self.resolve(declaration)?;
+        if let Origin::Wrapper(reach) = resolved.value {
+            return Some(Export::Wrapper(reach));
+        }
+        (self.terminal_test_member(declaration, &resolved)
+            && self.default_member_receiver_is_tracked(declaration))
+        .then_some(Export::Derived(Registers::Test))
     }
 }

@@ -1,8 +1,10 @@
 {
   "files": {
     "oracle/eager-local-wrapper/eager.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/root-namespace-load/conditional.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 3 },
     "oracle/root-namespace-load/eager.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/root-namespace-load/imported-barrel.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
+    "oracle/root-namespace-load/links.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 3 },
     "oracle/root-namespace-load/mixed.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 2 },
     "oracle/root-namespace-load/same-producer.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
     "oracle/root-namespace-load/side-effect.test.ts": { "reason": "registered-elsewhere", "otherReasons": [], "testsExcluded": 1 },
@@ -759,6 +761,11 @@
       "testsExcluded": 4
     },
     "oracle/default-registration/exact.test.ts": {
+      "reason": "registered-elsewhere",
+      "otherReasons": [],
+      "testsExcluded": 2
+    },
+    "oracle/default-registration/member.test.ts": {
       "reason": "registered-elsewhere",
       "otherReasons": [],
       "testsExcluded": 2

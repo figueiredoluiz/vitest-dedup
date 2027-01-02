@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::lang::operands::OperandProof;
+use std::collections::BTreeMap;
 
 /// Shared local binding-proof work for a module's eager wrapper candidates.
 const EAGER_WRAPPER_PROOF_WORK: usize = 65_536;
@@ -32,9 +33,10 @@ impl<'s> Module<'s> {
                 .find_map(|statement| self.static_project_module(statement))?;
             let spelling = tree.text(provider, "value")?;
             (!self.evaluates
-                && self.registration_receivers_have_tracked_uses(|node| {
-                    self.untracked_provider_link(node, spelling)
-                }))
+                && self.registration_receivers_have_tracked_uses(
+                    |node| self.untracked_provider_link(node, spelling),
+                    None,
+                ))
             .then_some(provider)
         });
         tree.text(provider?, "value")
@@ -120,10 +122,10 @@ impl<'s> Module<'s> {
         )
     }
 
-    /// Select a single runtime project namespace re-export in a proved test root.
-    pub(super) fn selected_root_namespace_edge(&self) -> Option<(NodeId, &'s str)> {
+    /// Collect bounded relative namespace re-exports without following their sources.
+    pub(super) fn root_namespace_edges(&self) -> Option<BTreeMap<NodeId, &'s str>> {
         let tree = self.tree;
-        let mut links = tree
+        let links: BTreeMap<_, _> = tree
             .list_entries(tree.root(), "body")
             .flatten()
             .filter(|&statement| {
@@ -132,41 +134,31 @@ impl<'s> Module<'s> {
             })
             .filter(|statement| !self.erased_links.contains(statement))
             .filter_map(|statement| {
-                self.static_project_module(statement)
-                    .map(|source| (statement, source))
-            });
-        let (statement, source) = links.next()?;
-        if links.next().is_some() {
-            return None;
-        }
-        let source = tree.text(source, "value")?;
-        let relative = source.starts_with("./") || source.starts_with("../");
-        (relative
-            && crate::lang::query(source).is_empty()
-            && self.selects_root_namespace_load(statement))
-        .then_some((statement, source))
+                let source = tree.text(self.static_project_module(statement)?, "value")?;
+                let relative = source.starts_with("./") || source.starts_with("../");
+                (relative && crate::lang::query(source).is_empty()).then_some((statement, source))
+            })
+            .take(MAX_TRACKED_PROVIDERS + 1)
+            .collect();
+        (!links.is_empty() && links.len() <= MAX_TRACKED_PROVIDERS).then_some(links)
     }
 
-    /// Prove ordinary root collection with only the candidate and proved side-effect imports.
-    fn selects_root_namespace_load(&self, link: NodeId) -> bool {
-        if self.root_conditional != ConditionalLoad::None
-            || self
-                .loads
-                .iter()
-                .any(|load| !load.recorded || !matches!(load.events.paths(), Some([_])))
-        {
-            return false;
-        }
-        !self.has_untracked_loads()
-            && self.selected_module_expressions(
-                |statement| {
-                    statement == link
-                        || self.erased_links.contains(&statement)
-                        || (self.safe_links.contains(&statement)
-                            && self.parsed.is_bare_import(self.tree.span(statement).start))
-                },
-                |expression| self.plain_test_call(expression),
-            ) == Some(ModuleExpressions::Unconditional)
+    /// Prove ordinary root collection with admitted links and the namespace candidates.
+    pub(super) fn selects_root_namespace_loads(
+        &self,
+        edges: &BTreeMap<NodeId, &str>,
+        bare_imports_only: bool,
+    ) -> bool {
+        self.selected_module_expressions(
+            |statement| {
+                edges.contains_key(&statement)
+                    || self.erased_links.contains(&statement)
+                    || (self.safe_links.contains(&statement)
+                        && (!bare_imports_only
+                            || self.parsed.is_bare_import(self.tree.span(statement).start)))
+            },
+            |expression| self.plain_test_call(expression),
+        ) == Some(ModuleExpressions::Unconditional)
     }
 
     /// Apply the existing module-completion prerequisites to an expression proof.

@@ -131,7 +131,7 @@ const PUSH_ONLY = ['cargo build --release', 'cargo test', 'cargo llvm-cov', 'npm
 
 export const QUICK_INVENTORY = 'node scripts/check/check-coverage.mjs --rust-inventory'
 
-export const QUICK_EXCLUSIONS = 'node scripts/dev/cargo-tests.mjs test excluded_files -- the_analyzer_reads_the_owned_fixtures --exact'
+export const QUICK_EXCLUSIONS = 'node scripts/dev/cargo-tests.mjs test excluded_files -- cases6::the_analyzer_reads_the_owned_fixtures --exact'
 
 export const assertQuick = steps => {
   for (const command of steps.flatMap(reached)) {

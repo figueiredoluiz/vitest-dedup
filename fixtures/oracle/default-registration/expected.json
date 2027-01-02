@@ -16,6 +16,14 @@
         "reasons": ["registered-elsewhere"],
         "testsExcluded": 2
       }
+    },
+    "member.test.ts": {
+      "tasks": 4,
+      "wrapperSites": ["wrapper@4", "wrapper@5"],
+      "next": {
+        "reasons": ["registered-elsewhere"],
+        "testsExcluded": 2
+      }
     }
   },
   "blindUnderCurrent": ["case.test.ts"]

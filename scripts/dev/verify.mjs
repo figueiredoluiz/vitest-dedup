@@ -279,7 +279,7 @@ const CARGO_TESTS = ['node', 'scripts/dev/cargo-tests.mjs']
 const CLI_PROCESS_TESTS = ['cli_process', 'imported_delivery']
 const RUST_INVENTORY = ['node', 'scripts/check/check-coverage.mjs', '--rust-inventory']
 const EXCLUSION_PINS = 'tests/fixtures/owned-exclusions.json'
-const OWNED_EXCLUSIONS = [...CARGO_TESTS, 'test', 'excluded_files', '--', 'the_analyzer_reads_the_owned_fixtures', '--exact']
+const OWNED_EXCLUSIONS = [...CARGO_TESTS, 'test', 'excluded_files', '--', 'cases6::the_analyzer_reads_the_owned_fixtures', '--exact']
 const RECALL = 'scripts/check/check-recall.mjs'
 const CORPUS = 'scripts/check/check-duplicates-corpus.mjs'
 // The compilation-free JavaScript suites, all of which an unknown scope runs.

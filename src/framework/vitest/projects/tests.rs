@@ -331,6 +331,7 @@ mod glob_budget;
 mod glob_ignore;
 
 mod benchmark_lookup;
+mod comparison_scope;
 mod config_exports;
 mod config_exports_2;
 mod configuration_defaults;

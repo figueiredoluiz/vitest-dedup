@@ -1,5 +1,15 @@
 {
   "files": {
+    "conditional.test.ts": {
+      "tasks": 5,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 3 }
+    },
+    "links.test.ts": {
+      "tasks": 4,
+      "wrapperSites": [],
+      "next": { "reasons": ["registered-elsewhere"], "testsExcluded": 3 }
+    },
     "eager.test.ts": {
       "tasks": 3,
       "wrapperSites": [],

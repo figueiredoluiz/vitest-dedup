@@ -246,6 +246,15 @@ struct RecordedExports {
     names: HashMap<String, Export>,
     conditional: ConditionalLoad,
     load_events: Option<BTreeSet<PathBuf>>,
+    /// Exact root offsets after the shared effect and all-link proofs.
+    root_loads: Option<CollectionLoads>,
+}
+
+/// Registration and builder facts collected after module links settle.
+struct ModuleRegistrations {
+    sites: Vec<Found>,
+    stored_builders: HashSet<SymbolId>,
+    eager: bool,
 }
 
 /// The analysis of one module.
