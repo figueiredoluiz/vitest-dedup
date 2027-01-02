@@ -88,7 +88,12 @@ fn foreign_metadata_failures_distinguish_absence_from_unreadable_user_configs() 
         }
         let resolver =
             ResolverGeneric::new_with_file_system(fs.clone(), super::super::resolve::options());
-        let result = resolve_file(&resolver, &fs, &root.join("run.test.ts"), "~/helper", &root);
+        let result = resolve_file(
+            &resolver,
+            &fs,
+            (&root.join("run.test.ts"), "~/helper"),
+            &root,
+        );
         assert_eq!(result.is_ok(), !user_config, "{result:?}");
         if let Ok(result) = result {
             assert_eq!(
@@ -122,7 +127,7 @@ fn resolve_direct(root: &Path, from: &str, specifier: &str) -> Result<Resolution
     let fs = FileSystemOs::new();
     let resolver =
         ResolverGeneric::new_with_file_system(fs.clone(), super::super::resolve::options());
-    resolve_file(&resolver, &fs, &root.join(from), specifier, root)
+    resolve_file(&resolver, &fs, (&root.join(from), specifier), root)
 }
 
 /// Every supported Nuxt marker routes aliases through one shared discovery policy.
