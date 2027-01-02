@@ -1,6 +1,7 @@
 //! Module collection eligibility and the retained load placeholders.
 
 use super::*;
+use std::collections::BTreeMap;
 
 impl<'s> Module<'s> {
     /// Preserve both proved eager effects and the legacy conservative wrapper effect.
@@ -71,7 +72,7 @@ impl<'s> Module<'s> {
         &mut self,
         lookup: &ExportLookup<'_>,
         recorded: &mut RecordedExports,
-        mocks: &ModuleMocks,
+        tracked_effects: bool,
     ) -> DependencyProof {
         let depth = lookup.depth;
         let RecordedExports {
@@ -79,7 +80,9 @@ impl<'s> Module<'s> {
             conditional,
             ..
         } = recorded;
-        let selected_tests = self.selected_tests(mocks);
+        let selected_tests = tracked_effects
+            .then(|| self.selected_module_tests())
+            .flatten();
         let selected_branch = selected_tests == Some(ModuleExpressions::SelectedBranch);
         // A load provider and a root with a namespace-load candidate must prove their transform
         // config — the same signals the candidate-gated checks before this proof used. Every other
@@ -139,14 +142,12 @@ impl<'s> Module<'s> {
             && self.selected_namespace_import.is_some()
     }
 
-    /// Admit selected module tests only after the existing mock and load restrictions.
-    fn selected_tests(&self, mocks: &ModuleMocks) -> Option<ModuleExpressions> {
-        (!mocks.non_hoisted
+    /// Share the mock and load restrictions across the module-completion proofs.
+    pub(super) fn tracks_dependency_effects(&self, mocks: &ModuleMocks) -> bool {
+        !mocks.non_hoisted
             && mocks.in_place.is_empty()
             && !self.has_untracked_loads()
-            && self.framework_mocking_uses_are_tracked())
-        .then(|| self.selected_module_tests())
-        .flatten()
+            && self.framework_mocking_uses_are_tracked()
     }
 
     /// Check root-level re-exports that can add a provider without recording a load.
@@ -166,9 +167,12 @@ impl<'s> Module<'s> {
     pub(super) fn collection_loads(
         &self,
         lookup: &mut ExportLookup<'_>,
-        load_events: &Option<BTreeSet<PathBuf>>,
+        recorded: &mut RecordedExports,
         proof: &DependencyProof,
     ) -> CollectionLoads {
+        if let Some(loads) = recorded.root_loads.take() {
+            return loads;
+        }
         let depth = lookup.depth;
         // The project's configuration gates the namespace route, the report of what it withholds
         // included: where it does not prove a module registry per test file, a setup file can mock
@@ -183,8 +187,11 @@ impl<'s> Module<'s> {
             .filter(|_| records_namespace_load)
             .map(|import| self.tree.span(import).start);
         let reports_withheld = self.root_conditional.withholds_unrecorded();
-        let reconciled_loads =
-            self.reconciled_collection_loads(lookup, (load_events, namespace_offset), proof);
+        let reconciled_loads = self.reconciled_collection_loads(
+            lookup,
+            (&recorded.load_events, namespace_offset),
+            proof,
+        );
         let collected = depth == 0
             && proof.safe
             && (records_namespace_load || reports_withheld || reconciled_loads.is_some())
@@ -221,7 +228,10 @@ impl<'s> Module<'s> {
     }
 
     /// The original import placeholders and the selected namespace placeholder, when admitted.
-    fn legacy_load_offsets(&self, namespace_offset: Option<u32>) -> impl Iterator<Item = u32> + '_ {
+    pub(super) fn legacy_load_offsets(
+        &self,
+        namespace_offset: Option<u32>,
+    ) -> impl Iterator<Item = u32> + '_ {
         self.loads
             .iter()
             .filter(|load| load.recorded)
@@ -235,18 +245,90 @@ impl<'s> Module<'s> {
         if legacy_count == 0 {
             return None;
         }
-        let mut seen = BTreeSet::new();
-        let mut positions = Vec::new();
-        for load in &self.loads {
-            for path in load.events.paths()? {
-                if seen.insert(path) {
-                    if seen.len() > MAX_TRACKED_PROVIDERS {
-                        return None;
-                    }
-                    positions.push(load.offset);
-                }
-            }
-        }
+        let positions =
+            producer_offsets(self.loads.iter().map(|load| (load.offset, &load.events)))?;
         (positions.len() != legacy_count).then_some(positions)
     }
+
+    /// Resolve an eligible root's namespace edges and combine their known events with its other links.
+    pub(super) fn root_producer_offsets(
+        &self,
+        lookup: &mut ExportLookup<'_>,
+        namespaces: BTreeMap<NodeId, &'s str>,
+        mut reexports: Vec<(NodeId, LoadEvents)>,
+    ) -> Option<Vec<u32>> {
+        let imports = self.loads.iter().map(|load| &load.events);
+        let exports = reexports.iter().map(|(_, events)| events);
+        if imports
+            .chain(exports)
+            .any(|events| events.paths().is_none())
+            || !self.selects_root_namespace_loads(&namespaces, false)
+        {
+            return None;
+        }
+        let legacy_eager =
+            self.record_root_namespace_events(lookup, &namespaces, &mut reexports)?;
+        // Keep the import attribution for a shared producer. Otherwise use the earliest export.
+        reexports.sort_unstable_by_key(|(statement, _)| *statement);
+        let imports = self.loads.iter().map(|load| (load.offset, &load.events));
+        let exports = reexports
+            .iter()
+            .map(|(statement, events)| (self.tree.span(*statement).start, events));
+        let mut offsets = producer_offsets(imports.chain(exports)).or_else(|| {
+            // All events are known. Only a producer-set overflow can reach the legacy route.
+            legacy_eager
+                .then(|| self.legacy_eager_namespace_offsets(&namespaces, &reexports))
+                .flatten()
+        })?;
+        offsets.sort_unstable();
+        Some(offsets)
+    }
+
+    /// Retain the original single-eager result with its narrower bare-import proof.
+    fn legacy_eager_namespace_offsets(
+        &self,
+        namespaces: &BTreeMap<NodeId, &str>,
+        reexports: &[(NodeId, LoadEvents)],
+    ) -> Option<Vec<u32>> {
+        let [(statement, events)] = reexports else {
+            return None;
+        };
+        let [producer] = events.paths()? else {
+            return None;
+        };
+        if self.root_conditional != ConditionalLoad::None
+            || !self.selects_root_namespace_loads(namespaces, true)
+        {
+            return None;
+        }
+        let mut offset = Some(self.tree.span(*statement).start);
+        for load in &self.loads {
+            let Some([imported]) = load.events.paths().filter(|_| load.recorded) else {
+                return None;
+            };
+            if imported == producer {
+                offset = None;
+            }
+        }
+        Some(self.legacy_load_offsets(offset).collect())
+    }
+}
+
+/// Assign each known producer to the first link that accounts for it, within the provider bound.
+fn producer_offsets<'a>(
+    loads: impl IntoIterator<Item = (u32, &'a LoadEvents)>,
+) -> Option<Vec<u32>> {
+    let mut seen = BTreeSet::new();
+    let mut positions = Vec::new();
+    for (offset, events) in loads {
+        for path in events.paths()? {
+            if seen.insert(path) {
+                if seen.len() > MAX_TRACKED_PROVIDERS {
+                    return None;
+                }
+                positions.push(offset);
+            }
+        }
+    }
+    Some(positions)
 }
