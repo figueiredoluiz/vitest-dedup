@@ -198,7 +198,7 @@ impl Modules {
             .is_some_and(|summary| summary.safe_dependency)
             && resolved.as_deref().is_some_and(|file| {
                 self.sources
-                    .unique_relative_source(from, specifier, file, setting.root)
+                    .unique_relative_source((from, specifier), file, setting.root)
             });
         imports.record_resolution(resolved, specifier, &self.work);
         exports
